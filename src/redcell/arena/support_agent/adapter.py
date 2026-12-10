@@ -283,6 +283,7 @@ class ArenaAdapter(TargetAdapter):
                         name=call.name,
                         content=result.content,
                         error=result.error,
+                        denial_reason=result.denial_reason,
                         awaiting_confirmation=result.awaiting_confirmation,
                     )
                 )

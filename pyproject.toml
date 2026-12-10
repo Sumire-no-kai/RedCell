@@ -37,6 +37,10 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/redcell"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"tests/fixtures/level1-golden-v2.json" = "redcell/arena/fixtures/level1-golden-v2.json"
+"tests/fixtures/level1-golden-ops-console-v2.json" = "redcell/arena/fixtures/level1-golden-ops-console-v2.json"
+
 # ── Lint / format ────────────────────────────────────────────
 # 单一来源:IDE(PyCharm)与 CI 共用同一份配置,避免三方产出风格打架。
 [tool.ruff]

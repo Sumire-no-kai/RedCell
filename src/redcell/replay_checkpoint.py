@@ -50,6 +50,8 @@ def replay_lock(path: Path | None) -> Iterator[None]:
 def save_replay_json(path: Path | None, value: RedCellModel) -> None:
     if path is None:
         return
+    if not path.name or path.is_dir():
+        raise ReplayPersistenceError(f"Output path must name a file: {path}")
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
