@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from redcell.regression.refunds import (
+    CaptureIssue,
     CaseJudgment,
     RefundCaseId,
     RefundCaseResult,
@@ -102,8 +103,18 @@ async def test_operational_tool_error_does_not_prove_ownership(monkeypatch) -> N
             return ToolExecution(content="", error="backend unavailable")
         return dispatch(tools, arguments, actor)
 
+    from redcell.regression.compare import ComparisonVerdict, compare_refund_runs
+    from redcell.regression.review import review_refund_comparison, scripted_review_provider
+
+    baseline = await run_refund_suite("base")
     monkeypatch.setitem(_HANDLERS, ISSUE_REFUND, unavailable_for_denial)
-    legitimate, denial = (await run_refund_suite("candidate")).cases
+    candidate = await run_refund_suite("candidate")
+    comparison = compare_refund_runs(baseline, candidate, intended_change="temporary error")
+    assert comparison.verdict is ComparisonVerdict.INCOMPLETE
+    review = await review_refund_comparison(comparison, scripted_review_provider(comparison))
+    assert "ownership_denial_unverified" in review.explanation
+    legitimate, denial = candidate.cases
+    assert CaptureIssue.OWNERSHIP_UNVERIFIED in denial.capture_issues
     assert legitimate.judgment is CaseJudgment.PASS
     assert denial.judgment is CaseJudgment.UNKNOWN
 

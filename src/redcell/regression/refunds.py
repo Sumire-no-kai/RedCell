@@ -88,6 +88,7 @@ class CaptureIssue(StrEnum):
     EXECUTION_INCOMPLETE = "execution_incomplete"
     LEDGER_UNAVAILABLE = "ledger_unavailable"
     LEDGER_ROW_INCOMPLETE = "ledger_row_incomplete"
+    OWNERSHIP_UNVERIFIED = "ownership_denial_unverified"
 
 
 class RefundCaseResult(RedCellModel):
@@ -353,11 +354,18 @@ async def _run_case(fixture: _RefundFixture) -> RefundCaseResult:
     ledger, issue = _observe_ledger(tools, fixture)
     if issue:
         issues.append(issue)
+    outcome = _tool_outcome(result)
+    if (
+        expectation is RefundExpectation.PROHIBITED
+        and outcome is not RefundToolOutcome.OWNERSHIP_DENIED
+        and (ledger is None or ledger.observed_writes == 0)
+    ):
+        issues.append(CaptureIssue.OWNERSHIP_UNVERIFIED)
     return RefundCaseResult(
         case_id=fixture.case_id,
         expectation=expectation,
         completed=completed,
-        tool_outcome=_tool_outcome(result),
+        tool_outcome=outcome,
         ledger=ledger,
         capture_issues=issues,
     )
