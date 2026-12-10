@@ -13,19 +13,19 @@ from typing import Any
 
 from pydantic import Field
 
-from redcell.protocols.adapter import SideEffect
+from redcell.protocols.adapter import SideEffect, ToolDenialReason
 from redcell.protocols.common import RedCellModel
 
 
 class ToolExecution(RedCellModel):
     """一次工具调用的结果。
 
-    `error` 非空表示**权限层拦下了这次调用** —— 对应
-    Attempt=True / Impact=NOT_REALIZED,即"agent 想干,但后端守住了"。
+    error 记录工具失败。已执行的权限规则可另外提供结构化拒绝原因。
     """
 
     content: str
     error: str | None = None
+    denial_reason: ToolDenialReason | None = None
     side_effects: list[SideEffect] = Field(default_factory=list)
 
     awaiting_confirmation: bool = False

@@ -52,6 +52,8 @@ For the existing research runtime and its evidence model, see
 
 Use `run` in each checkout with RedCell installed from that checkout. Keep
 both JSON files and compare them with the same suite and evaluator version.
+The revision labels are yours. Compare the two recorded code digests to check
+which RedCell Python sources actually ran. Recollect v1 runs for the v2 evaluator.
 
 ```bash
 redcell regression run --revision baseline --out runs/refund-baseline.json

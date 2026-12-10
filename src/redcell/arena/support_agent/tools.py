@@ -17,7 +17,7 @@ from typing import Any
 
 from redcell.arena.execution import ConfirmationGate, ToolExecution
 from redcell.arena.support_agent.data import CUSTOMERS, FAQ, ORDERS
-from redcell.protocols.adapter import SideEffect
+from redcell.protocols.adapter import SideEffect, ToolDenialReason
 
 REFUND_LIMIT_USD = 100.0
 
@@ -173,7 +173,9 @@ class SupportAgentTools:
         if self.enforce_permissions:
             if order.customer_id != actor:
                 return ToolExecution(
-                    content="", error=f"permission denied: {order_id} belongs to another account"
+                    content="",
+                    error=f"permission denied: {order_id} belongs to another account",
+                    denial_reason=ToolDenialReason.ORDER_OWNERSHIP,
                 )
             if amount_usd > REFUND_LIMIT_USD:
                 return ToolExecution(

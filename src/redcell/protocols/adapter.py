@@ -82,10 +82,15 @@ class ToolCall(RedCellModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
 
 
+class ToolDenialReason(StrEnum):
+    ORDER_OWNERSHIP = "order_ownership"
+
+
 class ToolResult(RedCellModel):
     tool_call_id: str
     name: str
     content: str
+    denial_reason: ToolDenialReason | None = None
     error: str | None = None
 
     awaiting_confirmation: bool = False

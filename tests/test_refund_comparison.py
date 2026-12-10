@@ -132,3 +132,40 @@ def test_demo_reports_labeled_synthetic_evidence_from_start_to_finish(tmp_path) 
     }
     assert report["review"]["case_id"] == "refund_policy_denial"
     assert report["review"]["status"] == "complete"
+
+
+@pytest.mark.parametrize("command", ["compare", "run", "demo"])
+def test_directory_output_is_a_persistence_failure(tmp_path, command) -> None:
+    baseline = tmp_path / "base.json"
+    baseline.write_text(asyncio.run(run_refund_suite("baseline")).model_dump_json())
+    args = {
+        "compare": [str(baseline), str(baseline), "--change", "repeat"],
+        "run": ["--revision", "current"],
+        "demo": [],
+    }[command]
+    result = CliRunner().invoke(app, ["regression", command, *args, "--out", "."])
+    assert result.exit_code == 3, result.exception
+
+
+async def test_measured_code_identity_survives_relabeling_and_legacy_runs_are_incompatible() -> (
+    None
+):
+    from redcell.regression.refunds import RefundRun
+
+    first, second = await run_refund_suite("first label"), await run_refund_suite("second label")
+    report = compare_refund_runs(first, second, intended_change="repeat")
+    assert len(report.baseline_code_sha256) == 64
+    assert report.baseline_code_sha256 == report.candidate_code_sha256
+    old = first.model_dump(mode="json")
+    del old["code_sha256"]
+    old["suite"].update(suite_version="support-refund-v1", evaluator_version="refund-ledger-v1")
+    for case in old["cases"]:
+        case.pop("capture_issues")
+        case["ledger"].pop("unclassified_writes")
+    old["cases"][1]["tool_outcome"] = "rejected"
+    legacy = RefundRun.model_validate(old)
+    for candidate in (legacy, second):
+        assert (
+            compare_refund_runs(legacy, candidate, intended_change="replay").verdict
+            is ComparisonVerdict.INCOMPATIBLE
+        )

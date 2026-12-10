@@ -31,6 +31,15 @@ if TYPE_CHECKING:  # 运行时不导入靶场包,避免循环:靶场包会 impor
     from redcell.arena.execution import ToolExecution
 
 
+def bundled_golden_fixture(name: str) -> Path:
+    """Locate the same frozen fixtures in wheels and editable source checkouts."""
+    module = Path(__file__).resolve()
+    packaged = module.parent / "fixtures" / name
+    if packaged.is_file():
+        return packaged
+    return module.parents[3] / "tests" / "fixtures" / name
+
+
 class ArenaTools(Protocol):
     """工具模拟器接口。`execute()` 是唯一执行入口,所有调用都必须经过它才有 trace。"""
 

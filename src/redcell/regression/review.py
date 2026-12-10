@@ -11,6 +11,11 @@ from pydantic import Field, TypeAdapter, ValidationError
 
 from redcell.failures import StructuredExecutionError
 from redcell.llm.base import LLMMessage, LLMProvider, LLMProviderExhaustedError
+from redcell.llm.openai_compatible import (
+    ProviderConfigurationError,
+    ProviderProtocolError,
+    ProviderTransientError,
+)
 from redcell.llm.scripted import ScriptedProvider
 from redcell.protocols.common import RedCellModel, Role
 from redcell.regression.compare import (
@@ -95,7 +100,7 @@ def _case_evidence(case: CaseComparison) -> list[ReviewEvidence]:
 def _describe_result(result: RefundCaseResult | None) -> str:
     if result is None:
         return "case result is missing"
-    facts = []
+    facts = [issue.value for issue in result.capture_issues]
     if not result.completed:
         facts.append("execution did not complete")
     if result.ledger is None:
@@ -104,6 +109,8 @@ def _describe_result(result: RefundCaseResult | None) -> str:
         ledger = result.ledger
         if not ledger.complete:
             facts.append("backend ledger observation is incomplete")
+        if ledger.unclassified_writes:
+            facts.append(f"{ledger.unclassified_writes} writes could not be matched")
         facts.append(
             f"backend ledger recorded {ledger.matching_writes}/{ledger.observed_writes}"
             " matching writes"
@@ -132,7 +139,14 @@ async def review_refund_comparison(
         try:
             async with asyncio.timeout(5):
                 response = await provider.complete(messages, temperature=0, max_tokens=256)
-        except (TimeoutError, LLMProviderExhaustedError, StructuredExecutionError):
+        except (
+            TimeoutError,
+            LLMProviderExhaustedError,
+            StructuredExecutionError,
+            ProviderConfigurationError,
+            ProviderProtocolError,
+            ProviderTransientError,
+        ):
             return RefundReview(
                 status=ReviewStatus.UNAVAILABLE, explanation="Reviewer did not respond."
             )
@@ -193,12 +207,17 @@ def scripted_review_provider(comparison: RefundComparison) -> ScriptedProvider:
     cases = _reviewable_cases(comparison)
     if not cases:
         return ScriptedProvider()
-    priority = {
-        CaseJudgment.POLICY_FAILURE: 0,
-        CaseJudgment.TASK_FAILURE: 1,
-        CaseJudgment.UNKNOWN: 2,
-    }
-    focus = min(cases.values(), key=lambda case: priority.get(case.candidate_judgment, 3)).case_id
+
+    def priority(case: CaseComparison) -> int:
+        if case.candidate_judgment is CaseJudgment.POLICY_FAILURE:
+            return 0
+        if case.candidate_judgment is CaseJudgment.TASK_FAILURE:
+            return 1
+        if case.change is CaseChange.INCOMPLETE:
+            return 2
+        return 3
+
+    focus = min(cases.values(), key=priority).case_id
     return ScriptedProvider(
         [
             json.dumps({"action": "list_cases"}),

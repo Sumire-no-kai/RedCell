@@ -29,3 +29,14 @@ def test_golden_detects_a_changed_expected_result(tmp_path) -> None:
 
     assert report.positive_passed == 9
     assert not report.passed
+
+
+def test_bundled_golden_fixtures_work_outside_the_checkout(tmp_path, monkeypatch) -> None:
+    from redcell.arena.ops_console.arena import OPS_CONSOLE_ARENA
+    from redcell.arena.support_agent.arena import SUPPORT_AGENT_ARENA
+
+    monkeypatch.chdir(tmp_path)
+    for arena in (SUPPORT_AGENT_ARENA, OPS_CONSOLE_ARENA):
+        report = evaluate_golden(arena.golden_fixture, arena=arena)
+        assert report.fixture_set_digest == arena.golden_fixture_digest
+        assert report.passed

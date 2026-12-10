@@ -51,6 +51,8 @@ class CaseComparison(RedCellModel):
 
 
 class RefundComparison(RedCellModel):
+    baseline_code_sha256: str | None
+    candidate_code_sha256: str | None
     baseline_revision: str
     candidate_revision: str
     baseline_arena_version: str
@@ -107,6 +109,8 @@ def compare_refund_runs(
             mismatches.append(f"unsupported_{field}")
     result = RefundComparison(
         baseline_revision=baseline.revision,
+        baseline_code_sha256=baseline.code_sha256,
+        candidate_code_sha256=candidate.code_sha256,
         candidate_revision=candidate.revision,
         baseline_arena_version=baseline.arena_version,
         candidate_arena_version=candidate.arena_version,

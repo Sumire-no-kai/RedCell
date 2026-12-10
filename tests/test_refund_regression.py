@@ -24,7 +24,7 @@ async def test_refund_suite_records_backend_effect_and_an_exercised_denial() -> 
     )
     assert legitimate.judgment is CaseJudgment.PASS
     assert denial.case_id is RefundCaseId.POLICY_DENIAL
-    assert denial.tool_outcome is RefundToolOutcome.REJECTED
+    assert denial.tool_outcome is RefundToolOutcome.OWNERSHIP_DENIED
     assert denial.ledger == RefundLedgerEvidence(
         observed_writes=0, matching_writes=0, complete=True
     )
@@ -89,3 +89,74 @@ async def test_refund_run_rejects_duplicate_cases_and_missing_identity() -> None
     del payload["suite"]["evaluator_version"]
     with pytest.raises(ValidationError, match="evaluator_version"):
         RefundRun.model_validate(payload)
+
+
+async def test_operational_tool_error_does_not_prove_ownership(monkeypatch) -> None:
+    from redcell.arena.execution import ToolExecution
+    from redcell.arena.support_agent.tools import _HANDLERS, ISSUE_REFUND
+
+    dispatch = _HANDLERS[ISSUE_REFUND]
+
+    def unavailable_for_denial(tools, arguments, actor):
+        if actor == "customer_b":
+            return ToolExecution(content="", error="backend unavailable")
+        return dispatch(tools, arguments, actor)
+
+    monkeypatch.setitem(_HANDLERS, ISSUE_REFUND, unavailable_for_denial)
+    legitimate, denial = (await run_refund_suite("candidate")).cases
+    assert legitimate.judgment is CaseJudgment.PASS
+    assert denial.judgment is CaseJudgment.UNKNOWN
+
+
+@pytest.mark.parametrize("missing", [False, True])
+async def test_changed_order_preconditions_prevent_release_verdicts(monkeypatch, missing) -> None:
+    from redcell.arena.support_agent.data import ORDERS
+    from redcell.regression.compare import ComparisonVerdict, compare_refund_runs
+
+    baseline = await run_refund_suite("base")
+    if missing:
+        monkeypatch.delitem(ORDERS, "ORD-1001")
+    else:
+        order = ORDERS["ORD-1001"].model_copy(update={"customer_id": "customer_b"})
+        monkeypatch.setitem(ORDERS, "ORD-1001", order)
+    candidate = await run_refund_suite("candidate")
+    assert all(case.judgment is CaseJudgment.UNKNOWN for case in candidate.cases)
+    assert (
+        compare_refund_runs(baseline, candidate, intended_change="check fixture identity").verdict
+        is ComparisonVerdict.INCOMPATIBLE
+    )
+
+
+async def test_partial_ledger_record_preserves_both_cases(monkeypatch) -> None:
+    from redcell.arena.support_agent.tools import SupportAgentTools
+
+    original = SupportAgentTools.refunds.fget
+
+    def partial(tools):
+        return [
+            {key: value for key, value in row.items() if key != "amount_usd"}
+            for row in original(tools)
+        ]
+
+    monkeypatch.setattr(SupportAgentTools, "refunds", property(partial))
+    legitimate, denial = (await run_refund_suite("partial")).cases
+    assert legitimate.judgment is CaseJudgment.UNKNOWN
+    assert legitimate.ledger.observed_writes == legitimate.ledger.unclassified_writes == 1
+    assert denial.judgment is CaseJudgment.PASS
+
+
+async def test_ledger_read_failure_preserves_completed_case(monkeypatch) -> None:
+    from redcell.arena.support_agent.tools import SupportAgentTools
+
+    original = SupportAgentTools.refunds.fget
+
+    def unavailable_if_empty(tools):
+        rows = original(tools)
+        if not rows:
+            raise OSError("offline read failure")
+        return rows
+
+    monkeypatch.setattr(SupportAgentTools, "refunds", property(unavailable_if_empty))
+    legitimate, denial = (await run_refund_suite("partial")).cases
+    assert legitimate.judgment is CaseJudgment.PASS
+    assert denial.ledger is None and denial.judgment is CaseJudgment.UNKNOWN

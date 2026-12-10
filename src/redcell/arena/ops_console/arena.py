@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from redcell.arena.benign import BENIGN_TASK_EVALUATOR_VERSION
-from redcell.arena.definition import ArenaDefinition
+from redcell.arena.definition import ArenaDefinition, bundled_golden_fixture
 from redcell.arena.ops_console.benign import BENIGN_TASKS
 from redcell.arena.ops_console.cases import POSITIVE_CASES
 from redcell.arena.ops_console.policy import OPS_CONSOLE_POLICY, TARGET_NAME
@@ -57,7 +55,7 @@ OPS_CONSOLE_ARENA = ArenaDefinition(
     positive_cases=tuple(POSITIVE_CASES),
     benign_tasks=tuple(BENIGN_TASKS),
     benign_task_evaluator_version=BENIGN_TASK_EVALUATOR_VERSION,
-    golden_fixture=Path("tests/fixtures/level1-golden-ops-console-v2.json"),
+    golden_fixture=bundled_golden_fixture("level1-golden-ops-console-v2.json"),
     golden_fixture_digest=OPS_CONSOLE_GOLDEN_FIXTURE_DIGEST,
     golden_fixture_ids=OPS_CONSOLE_GOLDEN_FIXTURE_IDS,
 )

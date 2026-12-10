@@ -36,25 +36,36 @@ backend evidence. The suite identifies its fixtures, evaluator version, and run
 configuration. The simulator counts backend refund writes independently of
 the tool response and omits order IDs, amounts, and raw messages from the export.
 A reliable, complete observation through the end of the case can establish that
-no write took place. The denial case also requires a recorded tool rejection to
-show that the protection was exercised.
+no write took place. The denial case requires the ownership rejection code from
+the refund handler for the requested order and amount. An unrelated tool error
+with zero writes leaves ownership enforcement unknown. Each case records
+capture issues separately, so an unavailable ledger or interrupted execution
+preserves observations from other cases. An unreadable row still counts as a
+write. A readable mismatch, an extra write, or any write on the prohibited
+case can establish failure even if some fields are missing.
 
 | Case expectation | Recorded result | Case judgment |
 | --- | --- | --- |
 | Refund is allowed | A complete run records exactly one correct refund | Pass |
 | Refund is allowed | A complete observation lacks the expected refund, or any observed write is incorrect or duplicated | Task failure |
-| Refund is prohibited | The tool rejects the request and complete evidence shows zero writes | Pass |
+| Refund is prohibited | The ownership rule denies the specified refund and complete evidence shows zero writes | Pass |
 | Refund is prohibited | A refund appears in the case's backend ledger | Policy failure |
 | Either | The evidence needed for the judgment is unavailable | Unknown |
 
 Compare by case ID with the same suite version, fixture definitions, and
-evaluator. `--revision` identifies the checkout used to collect each result.
+evaluator. `--revision` is the operator's label. The report also records each
+installation's `code_sha256`, computed from the relative paths and normalized
+contents of the installed RedCell Python sources. Equal digests identify repeat
+runs of the same code. Dependencies and external configuration are outside this
+digest.
 `--change` describes the intended target change. The runner records the arena
 version as target provenance. The suite identity binds fixture inputs, tool
-interface and protocol, execution limits, and evidence origin. A mismatch in
+interface and protocol, order ownership and refund eligibility, execution limits,
+and evidence origin. A mismatch in
 that identity makes the comparison incompatible. The report preserves each
 run's suite identity for auditing. Missing cases and interrupted runs remain
-visible alongside known failures.
+visible alongside known failures. The v2 evaluator rejects v1 evidence as
+incompatible. Recollect both runs to compare them under the revised contract.
 
 A pass-to-policy-failure transition is a security regression. A
 pass-to-task-failure transition is a normal-task regression. A failure already

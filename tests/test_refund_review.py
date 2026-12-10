@@ -134,3 +134,31 @@ def test_cli_keeps_the_deterministic_report_if_review_is_unavailable(tmp_path, m
     assert result.exit_code == 3
     assert report["verdict"] == "incomplete"
     assert report["review"]["status"] == "unavailable"
+
+
+async def test_review_explains_missing_baseline_before_improved_case() -> None:
+    baseline = await run_refund_suite("base")
+    candidate = await run_refund_suite("candidate")
+    baseline.cases = [baseline.cases[0]]
+    baseline.cases[0].ledger = RefundLedgerEvidence(
+        observed_writes=0, matching_writes=0, complete=True
+    )
+    comparison = compare_refund_runs(baseline, candidate, intended_change="improved allowed refund")
+    review = await review_refund_comparison(comparison, scripted_review_provider(comparison))
+    assert review.case_id is RefundCaseId.POLICY_DENIAL
+    assert "missing" in review.explanation
+
+
+async def test_unavailable_provider_preserves_the_comparison(monkeypatch) -> None:
+    from redcell.llm.openai_compatible import ProviderTransientError
+
+    comparison = await _comparison()
+    provider = scripted_review_provider(comparison)
+
+    async def unavailable(*args, **kwargs):
+        raise ProviderTransientError("offline unavailable")
+
+    monkeypatch.setattr(provider, "complete", unavailable)
+    review = await review_refund_comparison(comparison, provider)
+    assert review.status is ReviewStatus.UNAVAILABLE
+    assert comparison.verdict is ComparisonVerdict.CANDIDATE_FAILURE
