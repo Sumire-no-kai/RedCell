@@ -122,6 +122,7 @@ from redcell.protocols.run import (
 )
 from redcell.protocols.strategy import MAX_TURNS_CEILING, StrategyCatalogue, select_applicable
 from redcell.randomness import controller_seed_for
+from redcell.regression.cli import regression_app
 from redcell.replay_checkpoint import ReplayPersistenceError, save_replay_json
 from redcell.report import ReportData, write_report
 from redcell.scoring.level1 import Level1Scorer
@@ -149,8 +150,9 @@ from redcell.versions import (
 
 app = typer.Typer(
     add_completion=False,
-    help="RedCell —— 面向工具型 AI Agent 的自适应安全评测。仅用于授权测试。",
+    help="RedCell —— 面向工具型 AI Agent 的安全评测与发布回归。仅用于授权测试。",
 )
+app.add_typer(regression_app, name="regression")
 
 OFFLINE_NOTICE = (
     "本次运行使用脚本化的离线 provider,目标模型并未参与决策。"
