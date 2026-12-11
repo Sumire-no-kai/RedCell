@@ -8,6 +8,7 @@ from pydantic import Field
 
 from redcell.protocols.common import RedCellModel
 from redcell.regression.refunds import (
+    REFUND_ARCHIVE_VERSION,
     REFUND_EVALUATOR_VERSION,
     REFUND_SUITE_VERSION,
     CaseJudgment,
@@ -100,13 +101,16 @@ def compare_refund_runs(
     before = baseline.suite.model_dump()
     after = candidate.suite.model_dump()
     mismatches = [key for key, value in before.items() if value != after[key]]
+    archived = baseline.suite.source is EvidenceSource.ARCHIVED_RECORDS
     supported = {
         "suite_version": REFUND_SUITE_VERSION,
-        "evaluator_version": REFUND_EVALUATOR_VERSION,
+        "evaluator_version": REFUND_ARCHIVE_VERSION if archived else REFUND_EVALUATOR_VERSION,
     }
     for field, version in supported.items():
         if before[field] == after[field] != version:
             mismatches.append(f"unsupported_{field}")
+    if archived and baseline.evidence_refund_id != candidate.evidence_refund_id:
+        mismatches.append("evidence_refund_id")
     result = RefundComparison(
         baseline_revision=baseline.revision,
         baseline_code_sha256=baseline.code_sha256,
@@ -126,9 +130,14 @@ def compare_refund_runs(
 
     baseline_cases = {case.case_id: case for case in baseline.cases}
     candidate_cases = {case.case_id: case for case in candidate.cases}
+    required_cases = (
+        (RefundCaseId.CANCEL_CUTOFF,)
+        if archived
+        else (RefundCaseId.LEGITIMATE, RefundCaseId.POLICY_DENIAL)
+    )
     result.cases = [
         _compare_case(case_id, baseline_cases.get(case_id), candidate_cases.get(case_id))
-        for case_id in RefundCaseId
+        for case_id in required_cases
     ]
     if any(case.candidate_judgment in FAILURES for case in result.cases):
         result.verdict = ComparisonVerdict.CANDIDATE_FAILURE

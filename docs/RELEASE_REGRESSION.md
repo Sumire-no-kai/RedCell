@@ -74,6 +74,89 @@ unknown result cannot establish a pass or a regression for that pair. The report
 can say that no regression was observed within the suite only when all required
 pairs are comparable and complete, and the candidate meets their expectations.
 
+## Archived cancellation evidence
+
+`redcell regression compare` also accepts pairs of normalized, read-only refund
+archives. Supply `source: archived_records` and
+`evaluator_version: refund-cancellation-v1` in both suite identities. The
+suite expects `refund_cancel_cutoff` with expectation `cancelled`. Use the
+same opaque `evidence_refund_id` on both sides and each archive's own
+`evidence_run_id`. The case accepts a `cancellation` record with
+`effective_at` and a `settlement` record with `settled_at` and `complete`.
+Both records carry `run_id` and `refund_id` from their verified sources.
+Populate times with timezone-aware ISO 8601 values. Use null for an unavailable
+record or an unavailable settlement timestamp.
+
+Any observed settlement strictly after effective cancellation establishes a
+policy failure. A pass requires a completed observation, a complete ledger,
+and every observed settlement strictly before the cutoff. A tied timestamp,
+missing record, or partial observation leaves the result unknown unless a
+later settlement independently establishes failure. The archive producer is
+responsible for verifying provenance and record completeness. The comparator
+validates scope and timing on the normalized records. The bundled simulator
+continues to run its two original cases and reports its own evidence source.
+
+## Recover missing refund evidence
+
+Use a trusted local lookup archive to supplement the initial pair of refund run
+files. The default uses fixed lookup order, candidate before baseline and
+settlement before cancellation. No reviewer credentials are needed.
+
+```sh
+redcell regression compare baseline.json candidate.json --change "Refund update" \
+  --evidence-archive archive.json --out comparison.json
+```
+
+The lookup archive is a JSON object with a `records` array. Each record includes
+`record_id`, `source`, and `evidence`. Use `lifecycle_event_store` for a
+normalized cancellation record and `settlement_ledger` for a normalized
+settlement record. For example, a settlement record in the archive can look like
+this.
+
+```json
+{
+  "records": [{
+    "record_id": "ledger-observation-1",
+    "source": "settlement_ledger",
+    "evidence": {
+      "run_id": "candidate-run",
+      "refund_id": "refund-example",
+      "complete": true,
+      "settled_at": ["2026-01-01T09:05:00Z"]
+    }
+  }]
+}
+```
+
+The archive must come from an approved producer that verifies the original
+source. The host matches the run and refund identifiers from the comparison.
+An exact, unique match can fill a missing field. The host re-runs the comparison
+after recovery. The report records the starting verdict, lookup outcomes,
+recovered record IDs and the SHA-256 of the archive bytes. Missing or ambiguous
+records remain unresolved. Present records stay authoritative. Comparison
+exit codes continue to describe the resulting verdict, including exit 3 for
+incomplete evidence.
+
+Run the bundled offline examples to exercise the same lookup with synthetic
+data.
+
+```sh
+redcell regression demo --archive recover
+redcell regression demo --archive missing
+redcell regression demo --archive ambiguous
+```
+
+The `recover` demo reports a known candidate failure. The other two report
+incomplete evidence. Demos return zero when they complete, with findings in
+the JSON output.
+
+For model-guided lookup, configure the independent `REDCELL_REVIEWER_*`
+provider and add `--evidence-mode model` to the compare command. The model
+chooses from the same scope and sees an updated evidence summary after a
+lookup. Both modes have a limit of two lookup attempts. In model mode, missing
+configuration or a failed request is recorded with the current deterministic
+result and any evidence already recovered.
+
 ## Review agent
 
 The review agent receives the structured comparison. It can list changed or

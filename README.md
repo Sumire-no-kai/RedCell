@@ -68,6 +68,16 @@ candidate failure, `3` for incomplete evidence or an output failure, and `4`
 for incompatible or invalid inputs. `--review` adds an offline evidence review
 to the report. [Evidence and validation details](docs/RELEASE_REGRESSION.md)
 
+Try the archive lookup with the bundled synthetic example.
+
+```bash
+redcell regression demo --archive recover
+```
+
+For saved cancellation runs, supply an approved `--evidence-archive` to
+`regression compare`. Fixed lookup works offline and the report includes the
+archive fingerprint and recovery steps. [Archive input and usage](docs/RELEASE_REGRESSION.md#recover-missing-refund-evidence)
+
 ## Research history
 
 - **Phase 0.** The project recorded `NOT SUPPORTED` for the Thompson Sampling

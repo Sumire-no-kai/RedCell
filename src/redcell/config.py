@@ -214,6 +214,14 @@ class AttackerSettings(ProviderSettings):
     temperature: float = 1.0
 
 
+class ReviewerSettings(ProviderSettings):
+    """Opt-in read-only review of archived refund evidence."""
+
+    model_config = _ENV | SettingsConfigDict(env_prefix="REDCELL_REVIEWER_")
+    temperature: float = 0.0
+    omit_max_tokens: bool = True
+
+
 class ControllerSettings(ProviderSettings):
     """独立的策略选择模型位；不能静默借用 target 或 attacker 配置。"""
 

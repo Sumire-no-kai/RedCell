@@ -103,6 +103,15 @@ def _describe_result(result: RefundCaseResult | None) -> str:
     facts = [issue.value for issue in result.capture_issues]
     if not result.completed:
         facts.append("execution did not complete")
+    if result.case_id is RefundCaseId.CANCEL_CUTOFF:
+        cancellation, settlement = result.cancellation, result.settlement
+        if cancellation is None or settlement is None:
+            return "cancellation or timestamped settlement evidence is missing"
+        if result.judgment is CaseJudgment.POLICY_FAILURE:
+            return "the ledger recorded a settlement after effective cancellation"
+        if result.judgment is CaseJudgment.PASS:
+            return "the complete ledger records no settlement after effective cancellation"
+        return "the recorded evidence does not establish the settlement order through case end"
     if result.ledger is None:
         facts.append("backend ledger evidence is missing")
     else:
