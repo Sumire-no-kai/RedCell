@@ -1,7 +1,9 @@
 # Release regression design
 
-The release workflow reviews changes to the bundled refund simulator offline.
-The comparison and its scripted review use the same versioned evidence contract.
+This specification covers the offline refund simulator and archived
+cancellation records. The comparison and its scripted review use the same
+versioned evidence contract. See the [product roadmap](PRODUCT_ROADMAP.md)
+for the planned independent application, runtime controls and v0.1 criteria.
 
 ## Goal
 
@@ -15,7 +17,7 @@ suite twice and answer three questions before release.
 The initial deliverable is one reproducible refund comparison, with a
 machine-readable result and a review that links its conclusions to evidence.
 
-## First release scope
+## Bundled simulator scope
 
 Use `support-agent`, its simulated refund ledger, and a fixed set of cases.
 The legitimate case reuses the existing refund fixture. The denial case checks
@@ -173,7 +175,7 @@ renders the explanation from the structured comparison. For example,
 in the comparison. A skipped or unavailable review leaves the deterministic
 report usable. `--review` and `regression demo` use the scripted provider.
 
-## Development plan and acceptance
+## Refund workflow acceptance
 
 | Order | Task | Acceptance criteria |
 | --- | --- | --- |
@@ -189,6 +191,5 @@ format from Task 2. Task 4 verifies the complete workflow across all three.
 comparison and scripted review. Its expected report includes a candidate
 failure, while exit status `0` means the demonstration itself completed.
 
-The initial roadmap ends with the verified refund workflow. The adaptive search
-experiments and their recorded outcomes remain available in the
-[development log](DEVLOG.md).
+The [development log](DEVLOG.md) records the refund workflow checks and
+the earlier adaptive search experiments.

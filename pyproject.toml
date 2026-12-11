@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "redcell"
 version = "0.0.1"
-description = "Adaptive security evaluation for tool-using AI agents"
+description = "Security verification and regression review for tool-using AI agents"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
