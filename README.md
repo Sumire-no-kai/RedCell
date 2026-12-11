@@ -1,32 +1,33 @@
 # RedCell
 
-**Security regression review for tool-using AI agents**
+**Continuous Security Infrastructure for AI Agents**
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Status](https://img.shields.io/badge/status-offline%20refund%20workflow-orange.svg)](#current-status)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](#quick-start)
 
-RedCell helps developers review security regressions in tool-using agents. Run
-the same fixed cases on a baseline and a candidate, then inspect which behavior
-changed and what evidence supports each result. The current workflow targets the
-bundled, scripted support-agent simulator.
+RedCell helps developers check whether a tool-using agent still follows business
+rules after a change. **Today you can run an offline refund review** with the
+bundled support-agent simulator or compare compatible cancellation records from
+a trusted archive.
 
-The first workflow covers a simulated customer-service refund. It checks that an
-allowed refund produces the expected backend record and that a refund prohibited
-by policy produces no write. When the observation is incomplete, the report
-keeps the case unresolved. The scripted review agent cites read-only case
-evidence, and deterministic checks establish the results.
+The [product roadmap](docs/PRODUCT_ROADMAP.md) extends this workflow to
+runtime enforcement and independent verification of backend outcomes. The
+planned v0.1 SDK and CLI will target a standalone Python application with
+simulated tools. A self-hosted gateway and web console are later milestones.
 
 ## Current status
 
-The repository includes two local arenas, a scripted provider, deterministic
-scoring, SQLite traces, and JSON and HTML reports. Existing reports describe a
-single run and distinguish proposed actions from realized or unknown impact.
+The simulator checks that an allowed refund produces exactly one matching
+ledger entry and that an ownership denial produces no write. The archive
+workflow checks whether settlement occurred after cancellation took effect.
+Missing evidence leaves a case unresolved unless an observation already
+establishes failure.
 
-The offline refund commands produce versioned case results and a deterministic
-comparison. They can add a scripted evidence review. The
-[release regression design](docs/RELEASE_REGRESSION.md) documents the workflow
-and the guarantees its report can support.
+The [refund comparison](docs/RELEASE_REGRESSION.md) produces versioned JSON
+and can include a scripted review with evidence references. The separate
+research runtime includes two local arenas, SQLite traces and single-run JSON
+and HTML reports.
 
 ## Quick start
 
@@ -44,6 +45,10 @@ source .venv/bin/activate
 python -m pip install -e ".[dev]"
 redcell regression demo --out runs/refund-demo.json
 ```
+
+Open `runs/refund-demo.json` to inspect the simulated policy failure and
+normal-task failure. The demo exits with `0` when it finishes. Use
+[`regression compare`](#compare-two-revisions) for a CI verdict.
 
 For the existing research runtime and its evidence model, see
 [Concepts](docs/CONCEPTS.md) and the [development log](docs/DEVLOG.md).
