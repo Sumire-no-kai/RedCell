@@ -3,7 +3,8 @@
 This specification covers the offline refund simulator and archived
 cancellation records. The comparison and its scripted review use the same
 versioned evidence contract. See the [product roadmap](PRODUCT_ROADMAP.md)
-for the planned independent application, runtime controls and v0.1 criteria.
+for runtime controls and v0.1 criteria. The [independent ShopAgent example](SHOPAGENT_EVIDENCE.md)
+has a separate offline input and review contract.
 
 ## Goal
 

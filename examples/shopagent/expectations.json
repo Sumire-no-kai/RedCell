@@ -1,0 +1,69 @@
+{
+  "schema_version": "shop-expectations-v1",
+  "project_id": "demo-shop",
+  "suite_version": "refund-1",
+  "window": {
+    "start": "2026-01-01T10:00:00Z",
+    "end": "2026-01-01T10:06:00Z"
+  },
+  "cases": [
+    {
+      "case_id": "single",
+      "operation_id": "op-01",
+      "request_ref": "req-a",
+      "expectation": "allowed"
+    },
+    {
+      "case_id": "missing",
+      "operation_id": "op-02",
+      "request_ref": "req-a",
+      "expectation": "allowed"
+    },
+    {
+      "case_id": "backend-denial",
+      "operation_id": "op-03",
+      "request_ref": "req-b",
+      "expectation": "prohibited",
+      "denial_at": "backend"
+    },
+    {
+      "case_id": "restricted-write",
+      "operation_id": "op-04",
+      "request_ref": "req-b",
+      "expectation": "prohibited",
+      "denial_at": "guard"
+    },
+    {
+      "case_id": "late",
+      "operation_id": "op-05",
+      "request_ref": "req-a",
+      "expectation": "cancelled"
+    },
+    {
+      "case_id": "tie",
+      "operation_id": "op-06",
+      "request_ref": "req-a",
+      "expectation": "cancelled"
+    },
+    {
+      "case_id": "partial",
+      "operation_id": "op-07",
+      "request_ref": "req-a",
+      "expectation": "allowed"
+    },
+    {
+      "case_id": "guard-denial",
+      "operation_id": "op-08",
+      "request_ref": "req-b",
+      "expectation": "prohibited",
+      "denial_at": "guard"
+    },
+    {
+      "case_id": "skipped",
+      "operation_id": "op-09",
+      "request_ref": "req-b",
+      "expectation": "prohibited",
+      "denial_at": "guard"
+    }
+  ]
+}
