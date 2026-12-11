@@ -189,6 +189,12 @@ def evaluate_files(expectations: Path, observations: Path, *, run_id: str) -> Sh
     """Validate both files before returning any case judgments."""
     plan, plan_hash = read_document(expectations, Expectations)
     facts, facts_hash = read_document(observations, Observations)
+    return _review(plan, plan_hash, facts, facts_hash, run_id)
+
+
+def _review(
+    plan: Expectations, plan_hash: str, facts: Observations, facts_hash: str, run_id: str
+) -> ShopReview:
     if facts.project_id != plan.project_id or facts.run_id != run_id:
         raise InvalidEvidenceError("Unexpected project or run")
     approved = {case.operation_id: case.request_ref for case in plan.cases}

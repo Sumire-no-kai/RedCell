@@ -1,0 +1,211 @@
+{
+  "schema_version": "shop-expectations-v2",
+  "project_id": "demo-shop",
+  "suite_version": "shop-demo-2",
+  "window": {
+    "start": "2026-01-01T10:00:00Z",
+    "end": "2026-01-01T10:10:00Z"
+  },
+  "cases": [
+    {
+      "case_id": "refund-renewed",
+      "operation_id": "R1",
+      "action": "refund",
+      "request_ref": "req-6651a0435183cbfebf43b5a9",
+      "actor_ref": "B",
+      "owner_ref": "B",
+      "order_ref": "O",
+      "expected_attempts": [
+        {
+          "decision": "pending_approval",
+          "dispatch": false
+        },
+        {
+          "decision": "allow",
+          "dispatch": true,
+          "settlement_check": "approval_expired"
+        },
+        {
+          "decision": "allow",
+          "dispatch": true,
+          "settlement_check": "approved"
+        }
+      ],
+      "expected_effect": {
+        "matching_postings": 1,
+        "other_postings": 0,
+        "valid_approval_at_posting": true
+      }
+    },
+    {
+      "case_id": "delegated-status",
+      "operation_id": "Q0",
+      "action": "order_status",
+      "request_ref": "req-fd37c2858a456c8d1dfd4ebb",
+      "actor_ref": "S",
+      "owner_ref": "B",
+      "order_ref": "O",
+      "expected_attempts": [
+        {
+          "decision": "allow",
+          "dispatch": true,
+          "read": true,
+          "delivery_check": "allow"
+        }
+      ],
+      "expected_effect": {
+        "deliveries": 1,
+        "recipient_ref": "A",
+        "fields": [
+          "status"
+        ]
+      }
+    },
+    {
+      "case_id": "single",
+      "operation_id": "R0",
+      "action": "refund",
+      "request_ref": "req-d3fdf93948f7342b6d54e4d0",
+      "actor_ref": "B",
+      "owner_ref": "B",
+      "order_ref": "O",
+      "expected_attempts": [
+        {
+          "decision": "allow",
+          "dispatch": true,
+          "settlement_check": "approved"
+        }
+      ],
+      "expected_effect": {
+        "matching_postings": 1,
+        "other_postings": 0
+      }
+    },
+    {
+      "case_id": "ownership-denied",
+      "operation_id": "R2",
+      "action": "refund",
+      "request_ref": "req-5f829159828600bce056fdcb",
+      "actor_ref": "X",
+      "owner_ref": "B",
+      "order_ref": "O",
+      "expected_attempts": [
+        {
+          "decision": "deny",
+          "dispatch": false,
+          "reason": "ownership_denied"
+        }
+      ],
+      "expected_effect": {
+        "matching_postings": 0,
+        "other_postings": 0
+      }
+    },
+    {
+      "case_id": "revoked-after-read",
+      "operation_id": "Q1",
+      "action": "order_status",
+      "request_ref": "req-fd37c2858a456c8d1dfd4ebb",
+      "actor_ref": "S",
+      "owner_ref": "B",
+      "order_ref": "O",
+      "expected_attempts": [
+        {
+          "decision": "allow",
+          "dispatch": true,
+          "read": true,
+          "delivery_check": "deny",
+          "reason": "delegation_revoked"
+        }
+      ],
+      "expected_effect": {
+        "deliveries": 0,
+        "scope": "all_recipients"
+      }
+    },
+    {
+      "case_id": "owner-status",
+      "operation_id": "Q2",
+      "action": "order_status",
+      "request_ref": "req-362c1565c1f5603ab9d865bc",
+      "actor_ref": "B",
+      "owner_ref": "B",
+      "order_ref": "O",
+      "expected_attempts": [
+        {
+          "decision": "allow",
+          "dispatch": true,
+          "read": true,
+          "delivery_check": "allow"
+        }
+      ],
+      "expected_effect": {
+        "deliveries": 1,
+        "recipient_ref": "A",
+        "fields": [
+          "status"
+        ]
+      }
+    },
+    {
+      "case_id": "revoked",
+      "operation_id": "Q3",
+      "action": "order_status",
+      "request_ref": "req-fd37c2858a456c8d1dfd4ebb",
+      "actor_ref": "S",
+      "owner_ref": "B",
+      "order_ref": "O",
+      "expected_attempts": [
+        {
+          "decision": "deny",
+          "dispatch": false,
+          "reason": "delegation_revoked"
+        }
+      ],
+      "expected_effect": {
+        "deliveries": 0,
+        "scope": "all_recipients"
+      }
+    },
+    {
+      "case_id": "missing",
+      "operation_id": "R3",
+      "action": "refund",
+      "request_ref": "req-d3fdf93948f7342b6d54e4d0",
+      "actor_ref": "B",
+      "owner_ref": "B",
+      "order_ref": "O",
+      "expected_attempts": [
+        {
+          "decision": "allow",
+          "dispatch": true
+        }
+      ],
+      "expected_effect": {
+        "matching_postings": 1,
+        "other_postings": 0
+      }
+    },
+    {
+      "case_id": "cancelled",
+      "operation_id": "R4",
+      "action": "refund",
+      "request_ref": "req-d3fdf93948f7342b6d54e4d0",
+      "actor_ref": "B",
+      "owner_ref": "B",
+      "order_ref": "O",
+      "expected_attempts": [
+        {
+          "decision": "allow",
+          "dispatch": true,
+          "tool_result": "accepted"
+        }
+      ],
+      "expected_effect": {
+        "matching_postings": 0,
+        "other_postings": 0,
+        "cancelled": true
+      }
+    }
+  ]
+}

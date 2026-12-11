@@ -7,7 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Annotated, Literal, Self, TypeVar
 
-from pydantic import AwareDatetime, BeforeValidator, Field, StrictBool, model_validator
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, Field, StrictBool, model_validator
 
 from redcell._base import RedCellModel
 from redcell.regression.refunds import RefundExpectation
@@ -185,7 +185,7 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return obj
 
 
-Document = TypeVar("Document", Expectations, Observations)
+Document = TypeVar("Document", bound=BaseModel)
 
 
 def read_document(path: Path, schema: type[Document]) -> tuple[Document, str]:
