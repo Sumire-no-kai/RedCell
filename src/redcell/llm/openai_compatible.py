@@ -478,6 +478,7 @@ class OpenAICompatibleProvider(LLMProvider):
         raw: dict[str, Any] = {
             "provider": self._name,
             "finish_reason": choices[0].get("finish_reason"),
+            "reported_model": data.get("model") if isinstance(data.get("model"), str) else None,
             "usage": usage,
             "usage_accounting": {
                 "mode": self._usage_accounting_mode.value,

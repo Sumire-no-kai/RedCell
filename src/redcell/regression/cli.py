@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import sys
+from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Annotated
 
@@ -14,6 +16,15 @@ from redcell.regression.compare import (
     RefundComparison,
     compare_refund_runs,
     refund_demo_comparison,
+)
+from redcell.regression.examples import ArchiveExample, archive_demo
+from redcell.regression.investigation import (
+    ArchiveInputError,
+    EvidenceMode,
+    InvestigatedRegressionReport,
+    RefundInvestigation,
+    load_archive,
+    run_archive_investigation,
 )
 from redcell.regression.refunds import RefundRun, run_refund_suite
 from redcell.regression.review import (
@@ -66,24 +77,46 @@ def compare(
     change: Annotated[str, typer.Option(help="Describe the intended revision change.")],
     out: Annotated[Path | None, typer.Option(help="Write the comparison JSON to a file.")] = None,
     review: Annotated[bool, typer.Option(help="Add a scripted, offline evidence review.")] = False,
+    evidence_archive: Annotated[
+        Path | None,
+        typer.Option(help="Look up missing records in a trusted local refund archive."),
+    ] = None,
+    evidence_mode: Annotated[
+        EvidenceMode, typer.Option(help="Use fixed offline lookup or opt in to a model reviewer.")
+    ] = EvidenceMode.FIXED,
 ) -> None:
     """Compare two offline results. With no output file, emit JSON to stdout."""
     try:
-        clobbers_input = out is not None and out.resolve() in (
-            baseline.resolve(),
-            candidate.resolve(),
-        )
+        inputs = {path.resolve() for path in (baseline, candidate, evidence_archive) if path}
+        clobbers_input = out is not None and out.resolve() in inputs
     except (OSError, RuntimeError) as exc:
         typer.echo("Cannot resolve the comparison paths.", err=True)
         raise typer.Exit(4) from exc
     if clobbers_input:
-        typer.echo("The report path must differ from both input run paths.", err=True)
+        typer.echo("The report path must differ from input paths.", err=True)
         raise typer.Exit(4)
+    if evidence_mode is EvidenceMode.MODEL and evidence_archive is None:
+        typer.echo("Model evidence review requires an evidence archive.", err=True)
+        raise typer.Exit(4)
+    if out is not None and out.is_dir():
+        typer.echo("Cannot write comparison to a directory.", err=True)
+        raise typer.Exit(3)
     try:
-        comparison = compare_refund_runs(
-            _load_run(baseline), _load_run(candidate), intended_change=change
-        )
-        _emit_comparison(comparison, out=out, review=review)
+        baseline_run, candidate_run = _load_run(baseline), _load_run(candidate)
+        comparison = compare_refund_runs(baseline_run, candidate_run, intended_change=change)
+        investigation = None
+        if evidence_archive is not None:
+            archive, digest = load_archive(evidence_archive)
+            with redirect_stdout(sys.stderr):
+                comparison, investigation = asyncio.run(
+                    run_archive_investigation(
+                        baseline_run, candidate_run, comparison, archive, digest, mode=evidence_mode
+                    )
+                )
+        _emit_comparison(comparison, out=out, review=review, investigation=investigation)
+    except ArchiveInputError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(4) from exc
     except ValidationError as exc:
         typer.echo("Supply a description of the intended change (1–240 characters).", err=True)
         raise typer.Exit(4) from exc
@@ -105,18 +138,36 @@ def demo(
     out: Annotated[
         Path | None, typer.Option(help="Write the complete demo report as JSON.")
     ] = None,
+    archive: Annotated[
+        ArchiveExample | None, typer.Option(help="Show a synthetic archive lookup outcome.")
+    ] = None,
 ) -> None:
     """Show the offline review using labeled synthetic candidate evidence."""
     try:
-        comparison = asyncio.run(refund_demo_comparison())
-        _emit_comparison(comparison, out=out, review=True)
+        investigation = None
+        if archive is None:
+            comparison = asyncio.run(refund_demo_comparison())
+        else:
+            comparison, investigation = asyncio.run(archive_demo(archive))
+        _emit_comparison(comparison, out=out, review=True, investigation=investigation)
     except (OSError, ReplayPersistenceError) as exc:
         typer.echo(f"Cannot write demo report: {exc}", err=True)
         raise typer.Exit(3) from exc
 
 
-def _emit_comparison(comparison: RefundComparison, *, out: Path | None, review: bool) -> None:
-    report = RegressionReport(**comparison.model_dump())
+def _emit_comparison(
+    comparison: RefundComparison,
+    *,
+    out: Path | None,
+    review: bool,
+    investigation: RefundInvestigation | None = None,
+) -> None:
+    payload = comparison.model_dump()
+    report = (
+        RegressionReport(**payload)
+        if investigation is None
+        else InvestigatedRegressionReport(**payload, investigation=investigation)
+    )
     if review:
         provider = scripted_review_provider(comparison)
         report.review = asyncio.run(review_refund_comparison(comparison, provider))
