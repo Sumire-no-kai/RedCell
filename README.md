@@ -107,8 +107,15 @@ recorded cases, configuration, and available evidence. See the
 
 ## Contributing
 
-The test suite runs offline with scripted providers. Run the following checks
-before merging changes.
+The test suite runs offline with scripted providers. For a focused check of
+the refund workflow, run `python -m pytest -p no:cacheprovider tests/test_refund_*.py`
+in a shell that expands wildcards. These tests cover simulator evidence,
+cancellation records, comparisons, archive lookup and scripted review.
+
+The full suite also checks shared components and historical research protocols.
+Keep the seed plans in `docs/` available to the research tests. Both arenas
+load golden fixtures from `tests/fixtures/` in a source checkout and from
+the installed package in a wheel. Run all four checks before merging changes.
 
 ```bash
 python -m pytest -p no:cacheprovider
