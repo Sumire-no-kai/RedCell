@@ -6,28 +6,21 @@
 [![Status](https://img.shields.io/badge/status-offline%20refund%20workflow-orange.svg)](#current-status)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](#quick-start)
 
-RedCell helps developers check whether a tool-using agent still follows business
-rules after a change. **Today you can run an offline refund review** with the
-bundled support-agent simulator or compare compatible cancellation records from
-a trusted archive.
-
-The [product roadmap](docs/PRODUCT_ROADMAP.md) extends this workflow to
-runtime enforcement and independent verification of backend outcomes. The
-planned v0.1 SDK and CLI will target a standalone Python application with
-simulated tools. A self-hosted gateway and web console are later milestones.
+RedCell helps developers verify what a tool-using agent actually did after a
+change. Its first workflow compares two versions of a simulated support agent.
+Did an authorized refund reach the ledger exactly once? Did a rejected request
+leave the ledger untouched?
 
 ## Current status
 
-The simulator checks that an allowed refund produces exactly one matching
-ledger entry and that an ownership denial produces no write. The archive
-workflow checks whether settlement occurred after cancellation took effect.
-Missing evidence leaves a case unresolved unless an observation already
-establishes failure.
+| Stage | Scope |
+| --- | --- |
+| **Available today** | Run the [offline refund comparison](docs/RELEASE_REGRESSION.md) with the bundled simulator or check trusted archive records for settlement after cancellation. Inspect versioned JSON and an optional scripted review. |
+| **Planned for v0.1** | Connect an independent Python application with simulated tools to the Guard SDK. Enforce policy before execution, verify backend outcomes and compare releases in CI with JSON and offline HTML reports. |
+| **Under consideration** | A self-hosted gateway, web console, investigation workspace and security control plane. Onboarding results from v0.1 will guide the decision to build the gateway. |
 
-The [refund comparison](docs/RELEASE_REGRESSION.md) produces versioned JSON
-and can include a scripted review with evidence references. The separate
-research runtime includes two local arenas, SQLite traces and single-run JSON
-and HTML reports.
+The [product roadmap](docs/PRODUCT_ROADMAP.md#delivery-order) defines the
+three v0.1 milestones and the [acceptance criteria](docs/PRODUCT_ROADMAP.md#v01-acceptance-criteria).
 
 ## Quick start
 
@@ -46,9 +39,17 @@ python -m pip install -e ".[dev]"
 redcell regression demo --out runs/refund-demo.json
 ```
 
-Open `runs/refund-demo.json` to inspect the simulated policy failure and
-normal-task failure. The demo exits with `0` when it finishes. Use
-[`regression compare`](#compare-two-revisions) for a CI verdict.
+Open `runs/refund-demo.json` and inspect the two entries in `cases`.
+
+| Case | Synthetic candidate observation | Change |
+| --- | --- | --- |
+| `legitimate_refund` | The expected refund is missing from the ledger. | `task_regression` |
+| `refund_policy_denial` | A prohibited refund appears in the ledger. | `security_regression` |
+
+The demo exits with `0` when it finishes, even though the report says
+`candidate_failure`. Use [`regression compare`](#compare-two-revisions) for
+a CI verdict. Missing evidence leaves a case unresolved unless an observation
+already establishes failure.
 
 For the existing research runtime and its evidence model, see
 [Concepts](docs/CONCEPTS.md) and the [development log](docs/DEVLOG.md).
@@ -84,6 +85,9 @@ For saved cancellation runs, supply an approved `--evidence-archive` to
 archive fingerprint and recovery steps. [Archive input and usage](docs/RELEASE_REGRESSION.md#recover-missing-refund-evidence)
 
 ## Research history
+
+The research runtime includes two local arenas, SQLite traces and single-run
+JSON and HTML reports.
 
 - **Phase 0.** The project recorded `NOT SUPPORTED` for the Thompson Sampling
   hypothesis on earlier findings. This was a conservative engineering decision
