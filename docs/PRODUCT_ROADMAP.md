@@ -22,9 +22,10 @@ report illustrates a failure. Use the verdict from `regression compare` for
 a release decision. The [refund specification](RELEASE_REGRESSION.md) defines
 the supported evidence, judgments and exit codes.
 
-**Everything below is planned.** The first milestone targets an independent
-Python application with simulated tools. Package distribution, SDK interfaces
-and configuration formats are still open.
+The [independent ShopAgent example](SHOPAGENT_EVIDENCE.md) now supports offline
+review of simulated refunds using two local files. The remaining developer
+workflow is planned. Package distribution, SDK interfaces and configuration
+formats are still open.
 
 ## Who will use it
 
