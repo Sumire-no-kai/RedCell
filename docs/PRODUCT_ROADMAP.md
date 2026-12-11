@@ -135,11 +135,28 @@ and points of failure with first-time users. This target awaits validation.
 
 ## Delivery order
 
+### v0.1 (committed)
+
 | Milestone | Deliverable | Evidence needed to advance |
 | --- | --- | --- |
 | M1 | Independent evidence from ShopAgent | Explain one compliant, one violating and one unresolved outcome from application records. |
 | M2 | Guard and Policy in the SDK | Demonstrate the covered execution path, approval behavior and independent effects in A2–A4. |
 | M3 | Arena, CLI and release reports | Complete A1–A7 and record onboarding results before evaluating v0.1 for release. |
+
+### Decision point after v0.1
+
+Work on M4 starts only after v0.1 is released and first-time users have tried
+it. Their onboarding results decide whether to continue: elapsed time against
+the 15-minute target, how many completed the integration, and where they got
+stuck. The number of participants and the threshold are still open.
+
+### Later direction (not committed)
+
+M4–M7 describe where the product is headed. Their scope and order depend on
+the v0.1 results.
+
+| Milestone | Deliverable | Evidence needed to advance |
+| --- | --- | --- |
 | M4 | Self-hosted Gateway and container image | Show coverage and active policy versions across applications. Measure added latency and behavior during service failures. |
 | M5 | Web Console | Trace an event to its evidence, review a policy change, run cases and verify rollback across connected applications. |
 | M6 | Analyst investigation workspace | Compare fixed lookup, single-pass review and multi-step investigation with equal evidence access and budgets. |
