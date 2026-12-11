@@ -44,8 +44,9 @@ machine.
 
 ## Using RedCell safely
 
-RedCell is for authorized, defensive testing only — see the Authorization &
-Ethical Use notice in the [README](README.md). Run it against targets you own or
-have written permission to test. Tool execution defaults to simulation; the
+RedCell is for authorized, defensive testing only. See
+[Authorization and limitations](README.md#authorization-and-limitations).
+Run it against targets you own or have written permission to test.
+Tool execution defaults to simulation. The
 project ships no connectors that attack real production systems, and adding one
 would itself be out of scope for contributions.

@@ -34,7 +34,7 @@ from redcell.regression.review import (
 )
 from redcell.replay_checkpoint import ReplayPersistenceError, save_replay_json
 
-regression_app = typer.Typer(help="Run and compare the bundled offline refund cases.")
+regression_app = typer.Typer(help="Simulate refunds and compare simulator runs or archives.")
 
 
 @regression_app.command()
@@ -85,7 +85,7 @@ def compare(
         EvidenceMode, typer.Option(help="Use fixed offline lookup or opt in to a model reviewer.")
     ] = EvidenceMode.FIXED,
 ) -> None:
-    """Compare two offline results. With no output file, emit JSON to stdout."""
+    """Compare two refund runs from the same source. JSON goes to stdout by default."""
     try:
         inputs = {path.resolve() for path in (baseline, candidate, evidence_archive) if path}
         clobbers_input = out is not None and out.resolve() in inputs
@@ -142,7 +142,7 @@ def demo(
         ArchiveExample | None, typer.Option(help="Show a synthetic archive lookup outcome.")
     ] = None,
 ) -> None:
-    """Show the offline review using labeled synthetic candidate evidence."""
+    """Show a synthetic offline review. Exit 0 means the demo completed. See the JSON verdict."""
     try:
         investigation = None
         if archive is None:
