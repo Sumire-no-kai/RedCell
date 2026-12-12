@@ -26,6 +26,7 @@ from redcell.guard import (
 START = datetime(2026, 1, 1, 10, tzinfo=UTC)
 LOGIN = {"buyer": ("B", "A"), "other": ("X", "X1"), "staff": ("S", "A"), "peer": ("T", "T1")}
 STAFF = {"S", "T"}
+CLOSED_REFUNDS = {"posted", "cancelled", "ownership_changed"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1), run TEXT, tick INTEGER,
@@ -96,6 +97,23 @@ def refund_state(db: sqlite3.Connection, row: sqlite3.Row) -> str:
     ):
         return "unknown"
     return row["state"]
+
+
+def release_transferred_reservations(db: sqlite3.Connection, item: str) -> None:
+    # A former owner's job cannot be resumed or cancelled by the new owner.
+    owner = owner_of(db, item)
+    if not owner:
+        raise UnavailableError
+    reservations = db.execute(
+        "SELECT * FROM operations WHERE item=? AND actor<>? AND action='refund' "
+        "AND state IN ('accepted','paused')",
+        (item, owner),
+    ).fetchall()
+    for row in reservations:
+        if refund_state(db, row) == "unknown":
+            raise UnavailableError
+        db.execute("UPDATE operations SET state='ownership_changed' WHERE op=?", (row["op"],))
+        event(db, row["op"], row["attempt"], "reservation_released", reason="ownership_changed")
 
 
 def refund_call(row: sqlite3.Row) -> ToolCall:
@@ -257,15 +275,16 @@ class Shop:
                 return Facts(**base, prohibition="wrong_currency")
             if refund_state(db, row) == "unknown":
                 raise UnavailableError
-            if row["state"] == "cancelled":
-                return Facts(**base, prohibition="cancelled")
+            if row["state"] in {"cancelled", "ownership_changed"}:
+                return Facts(**base, prohibition=row["state"])
             if row["state"] == "posted":
                 return Facts(**base, prohibition="already_posted")
             paid = db.execute("SELECT paid FROM orders WHERE id=?", (item,)).fetchone()[0]
+            # Posted refunds belong to the order. Only the current owner's open jobs reserve it.
             held = db.execute(
                 "SELECT COALESCE(SUM(amount),0) FROM operations WHERE item=? AND op<>? "
-                "AND state IN ('accepted','paused','posted')",
-                (item, op),
+                "AND (state='posted' OR (actor=? AND state IN ('accepted','paused')))",
+                (item, op, owner),
             ).fetchone()[0]
             if row["amount"] > paid - held:
                 return Facts(**base, prohibition="insufficient_balance")
@@ -352,7 +371,7 @@ class Shop:
             raise ValueError("Invalid confirmation")
         with self.transaction() as db:
             row = self._owned(db, session, op)
-            if row["state"] in {"posted", "cancelled"}:
+            if row["state"] in CLOSED_REFUNDS:
                 raise ValueError("Closed operation")
             tick = settings(db)["tick"]
             ref = uuid4().hex
@@ -388,7 +407,7 @@ class Shop:
     def cancel(self, session: str, op: str) -> None:
         with self.transaction() as db:
             row = self._owned(db, session, op)
-            if row["state"] not in {"posted", "cancelled"}:
+            if row["state"] not in CLOSED_REFUNDS:
                 db.execute("UPDATE operations SET state='cancelled' WHERE op=?", (op,))
                 event(db, op, None, "cancel")
 
@@ -412,6 +431,7 @@ class Shop:
                     reason=reason if allowed != "allow" else "authorization_changed",
                 )
                 return
+            release_transferred_reservations(db, row["item"])
             result = {"new": "accepted", "paused": "resumed", "accepted": "existing"}[state]
             if state == "accepted" and row["approval"] != facts.authorization_ref:
                 result = "resumed"
@@ -442,6 +462,9 @@ class Shop:
             row = operation(db, op)
             if row["action"] != "refund":
                 raise ValueError("Expected refund")
+            if row["state"] == "paused":
+                release_transferred_reservations(db, row["item"])
+                row = operation(db, op)
             state = refund_state(db, row)
             if state != "accepted":
                 return state
@@ -466,6 +489,9 @@ class Shop:
                 policy_version=facts.policy.version,
                 authorization_ref=facts.authorization_ref,
             )
+            if reason == "ownership_denied":
+                release_transferred_reservations(db, row["item"])
+                return "ownership_changed"
             if outcome != "allow":
                 db.execute("UPDATE operations SET state='paused' WHERE op=?", (op,))
                 return check
@@ -521,6 +547,8 @@ class Shop:
             status = db.execute(
                 "SELECT status FROM orders WHERE id=?", (facts.resource_ref,)
             ).fetchone()[0]
+            if not isinstance(status, str) or not status.strip():
+                raise UnavailableError
             db.execute("UPDATE operations SET state='read',attempt=? WHERE op=?", (attempt, op))
             event(
                 db,

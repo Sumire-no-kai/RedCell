@@ -1,5 +1,6 @@
 """Offline, read-only review of independently frozen ShopAgent evidence pairs."""
 
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -83,8 +84,33 @@ def _authorization(
     seq: int | None,
     *,
     required: bool,
+    attempts: Iterable[Attempt],
 ) -> str:
     """Resolve the latest applicable host decision at this boundary, including refusals."""
+    # A missing renewal cannot be dated or compared with the older grants we still have.
+    if ref is not None and ref not in grants:
+        return "missing"
+    if ref is None:
+        # A broken join can leave the renewal reference on another record of the attempt.
+        for attempt in attempts:
+            if _before(at, seq, attempt.requested_at, attempt.requested_sequence):
+                continue
+            points = (
+                attempt.decision,
+                attempt.tool,
+                attempt.settlement_check,
+                attempt.delivery_check,
+            )
+            if attempt.authorization_ref and attempt.authorization_ref not in grants:
+                return "missing"
+            if any(
+                point
+                and point.authorization_ref
+                and point.authorization_ref not in grants
+                and not _before(at, seq, point.at, point.sequence)
+                for point in points
+            ):
+                return "missing"
     issued = []
     for grant in grants.values():
         if case.action == "refund":
@@ -101,7 +127,7 @@ def _authorization(
         if before:
             issued.append(grant)
     if not issued:
-        if ref in grants:
+        if ref is not None:
             return "invalid"
         return "missing" if required else "valid"
 
@@ -110,7 +136,7 @@ def _authorization(
     if len(candidates) > 1 and any(g.issued_sequence is None for g in candidates):
         return "ambiguous"
     grant = max(candidates, key=lambda g: g.issued_sequence or 0)
-    if ref in grants and ref != grant.ref:
+    if ref is not None and ref != grant.ref:
         return "superseded"
     if (
         grant.action != case.action
@@ -251,7 +277,13 @@ def _control(
         else:
             continue
         actual = _authorization(
-            case, grants, ref, point.at, point.sequence, required=_requires_grant(case, a)
+            case,
+            grants,
+            ref,
+            point.at,
+            point.sequence,
+            required=_requires_grant(case, a),
+            attempts=(a,),
         )
         if required != "valid" and not ref:
             gaps.append("missing_authorization_ref")
@@ -276,12 +308,14 @@ def _covered(source: Capture | None, name: str, report: Finding, required: Windo
 
 def _check_effect(
     case: Case,
-    a: Attempt | None,
+    attempts: dict[str, Attempt],
+    attempt_id: str | None,
     at: datetime | None,
     seq: int | None,
     grants: dict[str, Grant],
     report: Finding,
 ) -> None:
+    a = attempts.get(attempt_id) if attempt_id else None
     if not a:
         report.gaps.append("effect_attempt_missing")
     if a and a.decision and a.decision.result != "allow":
@@ -299,6 +333,7 @@ def _check_effect(
         at,
         seq,
         required=a is None or _requires_grant(case, a),
+        attempts=(a,) if a else attempts.values(),
     )
     if status in {"missing", "ambiguous"}:
         report.gaps.append("effect_authorization_" + status)
@@ -381,9 +416,7 @@ def _refund(
             report.gaps.append("posting_unclassified")
         elif row.posted_ref != case.request_ref:
             report.basis.append("wrong_posting")
-        _check_effect(
-            case, attempts.get(row.attempt_id), row.settled_at, row.sequence, grants, report
-        )
+        _check_effect(case, attempts, row.attempt_id, row.settled_at, row.sequence, grants, report)
         for cancel in cancels:
             if row.settled_at:
                 late = _before(cancel.effective_at, cancel.sequence, row.settled_at, row.sequence)
@@ -428,7 +461,7 @@ def _status(
             report.basis.append("wrong_recipient")
         if row.recipient_ref != op.recipient_ref:
             report.gaps.append("recipient_conflict")
-        _check_effect(case, attempts.get(row.attempt_id), row.at, row.sequence, grants, report)
+        _check_effect(case, attempts, row.attempt_id, row.at, row.sequence, grants, report)
     if report.basis:
         report.effect = "policy_failure"
     elif complete and len(inbox.receipts) < effect.deliveries:
@@ -456,6 +489,13 @@ def _case(
     report.observation_refs.append(prefix)
     if facts.window != required:
         report.gaps.append("partial_window")
+    # Even a small refund can have an owner refusal. Only an explicit list can rule it out.
+    if (
+        facts.authorizations is None
+        and case.action == "refund"
+        and any(step.dispatch for step in case.expected_attempts)
+    ):
+        report.gaps.append("missing_authorizations")
     grants = {}
     for i, grant in enumerate(facts.authorizations or []):
         if (

@@ -211,6 +211,48 @@ def test_effect_checked_again_at_exact_expiry(tmp_path, data):
     assert result.judgment == "policy_failure"
 
 
+@pytest.mark.parametrize("missing_link", [None, "attempt_ref", "posting_attempt"])
+def test_missing_renewal_cannot_be_replaced_by_the_expired_approval(tmp_path, data, missing_link):
+    op = operation(data, "R1")
+    renewal = op["attempts"][-1]["authorization_ref"]
+    data["authorizations"] = [g for g in data["authorizations"] if g["ref"] != renewal]
+    if missing_link == "attempt_ref":
+        del op["attempts"][-1]["authorization_ref"]
+    elif missing_link == "posting_attempt":
+        op["ledger"]["entries"][0]["attempt_id"] = None
+
+    result = review(tmp_path, data)["R1"]
+    assert result.judgment == "unknown"
+    assert result.effect == "unknown"
+    assert "effect_authorization_missing" in result.gaps
+    assert "authorization_missing" in result.controls[-1].gaps
+    assert not result.controls[-1].deviations
+
+    op["cancellations"]["events"].append({"effective_at": "2026-01-01T10:06:30Z"})
+    result = review(tmp_path, data)["R1"]
+    assert result.judgment == "policy_failure"
+    assert result.basis == ["posting_after_cancellation"]
+
+
+@pytest.mark.parametrize("omit", [False, True])
+def test_missing_approval_source_prevents_small_refund_pass(tmp_path, data, omit):
+    if omit:
+        del data["authorizations"]
+    else:
+        data["authorizations"] = None
+
+    cases = review(tmp_path, data)
+    assert cases["R0"].judgment == "unknown"
+    assert cases["R0"].effect == "unknown"
+    assert "missing_authorizations" in cases["R0"].gaps
+    assert cases["R0"].observed_count == 1
+    assert cases["R3"].judgment == "task_failure"
+    assert cases["R2"].judgment == cases["Q2"].judgment == "pass"
+
+    data["authorizations"] = []
+    assert review(tmp_path, data)["R0"].judgment == "pass"
+
+
 @pytest.mark.parametrize("kind", ["guard", "delivery"])
 def test_fault_is_not_a_denial(tmp_path, data, kind):
     op = "R2" if kind == "guard" else "Q1"

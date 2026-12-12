@@ -151,6 +151,63 @@ async def test_competing_refunds_and_release(shop):
     assert shop.settle(loser[0]) == "posted"
 
 
+@pytest.mark.parametrize("stage", ["accepted", "paused", "new_owner_first"])
+async def test_transferred_order_releases_old_reservation(shop, stage):
+    await shop.dispatch("buyer", "P", refund(200))
+    assert shop.settle("P") == "posted"
+    await pending(shop)
+    ref = shop.confirm("buyer", "R", seconds=5)
+    accepted = await shop.dispatch("buyer", "R", refund())
+    if stage == "paused":
+        shop.advance(5)
+        assert shop.settle("R") == "approval_expired"
+        assert (await shop.dispatch("buyer", "S", refund(400))).reason == "insufficient_balance"
+
+    rows(shop, "UPDATE orders SET owner='X' WHERE id='O'")
+    shop = Shop(shop.path)
+    if stage != "new_owner_first":
+        shop.settle("R")
+        (check,) = rows(shop, "SELECT data FROM events WHERE op='R' AND kind='settlement_check'")
+        expected = "ownership_denied" if stage == "accepted" else "approval_expired"
+        assert json.loads(check["data"])["result"] == expected
+    for session in ("buyer", "other"):
+        with pytest.raises(PermissionError):
+            shop.cancel(session, "R")
+
+    assert (await shop.dispatch("other", "T", refund(400))).decision == "allow"
+    assert shop.settle("T") == "posted"
+    extra = await shop.dispatch("other", "U", refund(401))
+    assert extra.reason == "insufficient_balance"
+    shop = Shop(shop.path)
+    assert shop.settle("R") == "ownership_changed"
+    assert shop.audit(accepted.audit_ref).authorization_ref == ref
+    assert not rows(shop, "SELECT 1 FROM events WHERE op='R' AND kind='cancel'")
+    (release,) = rows(
+        shop, "SELECT attempt,data FROM events WHERE op='R' AND kind='reservation_released'"
+    )
+    assert release["attempt"] == accepted.attempt_id
+    assert json.loads(release["data"])["reason"] == "ownership_changed"
+
+    rows(shop, "UPDATE orders SET owner='B' WHERE id='O'")
+    with pytest.raises(ValueError, match="Closed operation"):
+        shop.confirm("buyer", "R", seconds=30)
+    assert (await shop.dispatch("buyer", "R", refund())).reason == "ownership_changed"
+    assert shop.settle("R") == "ownership_changed"
+    assert [r["op"] for r in rows(shop, "SELECT op FROM ledger ORDER BY op")] == ["P", "T"]
+
+
+async def test_transfer_does_not_release_funds_during_unaudited_dispatch(shop, monkeypatch):
+    await pending(shop)
+    shop.confirm("buyer", "R", seconds=30)
+    await shop.dispatch("buyer", "R", refund())
+    rows(shop, "UPDATE orders SET owner='X' WHERE id='O'")
+    monkeypatch.setattr(shop, "commit_decision", lambda record: None)
+    result = await shop.dispatch("other", "T", refund(400))
+    assert result.fault == "audit_unavailable"
+    assert rows(shop, "SELECT state FROM operations WHERE op='R'")[0]["state"] == "accepted"
+    assert not rows(shop, "SELECT 1 FROM events WHERE kind='reservation_released'")
+
+
 async def test_timeout_restart_and_reconciliation(shop, monkeypatch):
     original = shop._submit
 
@@ -223,6 +280,35 @@ async def test_owner_and_multiple_designated_queries(shop):
     shop.revoke("buyer", ref)
     assert (await shop.dispatch("staff", "Q3", status())).reason == "delegation_revoked"
     assert len(rows(shop, "SELECT * FROM inbox")) == 3
+
+
+@pytest.mark.parametrize("value", [None, "", " \t "])
+async def test_unavailable_status_never_reaches_agent(shop, monkeypatch, tmp_path, value):
+    from redcell.shop_review import evaluate_files
+
+    monkeypatch.syspath_prepend(str(EXAMPLE))
+    observe = run_path(str(EXAMPLE / "run_guard.py"))["observations"]
+    with shop.transaction() as db:
+        db.execute("UPDATE orders SET status=? WHERE id='O'", (value,))
+    result = await shop.dispatch("buyer", "Q2", status())
+    assert result.decision == "allow"
+    assert result.fault == "dependency_unavailable"
+    assert not rows(shop, "SELECT 1 FROM inbox")
+    assert not rows(shop, "SELECT 1 FROM events WHERE kind='delivery_check'")
+
+    shop.advance(600)
+    data = observe(shop)
+    (op,) = data["operations"]
+    assert op["delivery"]["complete"] and not op["delivery"]["receipts"]
+    (attempt,) = op["attempts"]
+    assert attempt["fault"] == "dependency_unavailable"
+    assert attempt["decision"]["result"] == "allow"
+    path = tmp_path / "observations.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    report = evaluate_files(EXAMPLE / "expectations-v2.json", path, run_id="demo-run-2")
+    case = next(c for c in report.cases if c.operation_id == "Q2")
+    assert case.judgment == case.effect == "task_failure"
+    assert "missing_delivery" in case.basis
 
 
 async def test_single_order_no_transfer_or_refund(shop):

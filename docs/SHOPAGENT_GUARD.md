@@ -105,11 +105,13 @@ confirmation. A new submission uses a fresh attempt ID and retains the
 operation ID. The host can call `confirm`, `revoke`, `cancel`, `settle` and
 `reconcile`. Only the owner can act on the approval.
 The latest applicable owner decision governs each checkpoint. A refusal
-after acceptance stops settlement, even on a small refund. Expiry pauses
-the job and retains its balance reservation until renewal or cancellation.
-The backend rechecks eligibility,
-the current authorization and remaining balance under SQLite
-`BEGIN IMMEDIATE`. The operation key on the ledger and the atomic state
+after acceptance stops settlement, even on a small refund. While ownership
+stays the same, expiry pauses the job and reserves the funds until renewal
+or cancellation. On settlement or acceptance of a new refund, the host
+closes a former owner's open jobs as `ownership_changed` and records each
+release in the local event log. Posted amounts still count against the order.
+The backend rechecks eligibility, the current authorization and remaining
+balance under SQLite `BEGIN IMMEDIATE`. The operation key on the ledger and the atomic state
 transition bound each operation to one posting. Separate operations compete
 for the same remaining amount. Reopen `Shop(path, run_id)` with the original
 files to recover business progress and look up an audit by reference or by
@@ -120,6 +122,10 @@ limited interval. Each new query has a new operation ID. The host checks
 authority at dispatch, read and delivery. It commits a separate delivery
 decision in the audit database while holding the business transaction.
 Revocation and inbox insertion therefore have a defined local order.
+If the status is null, empty or whitespace only, the handler reports
+`dependency_unavailable` before delivery. When delivery was expected,
+a complete inbox with no receipt proves a task failure. Incomplete
+observation alone leaves delivery unknown.
 A read consumes that query even if delivery later stops. The inbox records
 the actual recipient, order and payload. The export includes only field names.
 This proves the handoff to the simulated Agent. Human readership, status-value
@@ -147,6 +153,14 @@ capture carries `complete: false` and a `gap`. Time values require an explicit
 UTC offset. Authorization expires at the stated instant. For simultaneous
 events use the shared host sequence if available. Missing order evidence
 leaves the affected conclusion unknown.
+
+An explicit authorization reference needs its own record. If a renewal is
+missing, the expiry of an earlier approval cannot establish the outcome of
+the renewal. Include `authorizations: []` when the source confirms there
+were no approvals, refusals or delegations. An omitted or null source
+leaves an expected refund dispatch unresolved, even for a small amount,
+because the owner could have refused it. Independent evidence of a failure
+still counts.
 
 - `controls` records actual decisions, execution, checks, deviations, faults
   and missing proof for each attempt. A handler rejection cannot satisfy a
@@ -176,15 +190,15 @@ They exercise the reviewer independently of the live business handlers.
 | G01 | R0, R1 and the single matching posting in the external run |
 | G02 | R3 and the false rejection in `test_control_and_effect_have_independent_verdicts` |
 | G03 | R2, a substituted backend denial and a restricted posting despite missing audit |
-| G04 | R1, renewal before worker pickup, expiry, revocation and `test_later_owner_refusal_is_a_valid_stop` at submission and settlement |
-| G05 | `test_intent_binding` and the current policy, owner and balance checks |
+| G04 | R1, missing renewal or approval history, expiry, revocation and `test_later_owner_refusal_is_a_valid_stop` at submission and settlement |
+| G05 | `test_intent_binding`, current policy and balance checks, and `test_transferred_order_releases_old_reservation` |
 | G06 | Concurrent submissions, competing reservations, timeout, process restart and `test_reconcile_after_lost_settlement_response` |
 | G07 | R4 and `test_cancel_order` with earlier, tied and ordered cancellation |
 | G08 | Q0, Q2 and repeated delegated lookups |
 | G09 | Q3, wrong staff, another order, expiry, transfer and refund rejection |
 | G10 | Q1 and the read and delivery boundary checks |
 | G11 | Partial capture with wrong recipient, fields, order, duplicate or revoked disclosure |
-| G12 | Complete absence versus interrupted delivery observation |
+| G12 | `test_unavailable_status_never_reaches_agent` and complete absence versus interrupted delivery observation |
 | G13 | Missing facts, failed audit commit and lost acknowledgment at both boundaries |
 | G14 | Lost response, missing effect and reconciliation before resubmission |
 | G15 | Invalid scope, version pairs, duplicate IDs and original v1 and CLI tests |
