@@ -16,7 +16,8 @@ leave the ledger untouched?
 | Stage | Scope |
 | --- | --- |
 | **Available today** | Run the [offline refund comparison](docs/RELEASE_REGRESSION.md) with the bundled simulator or check trusted archive records for settlement after cancellation. Inspect versioned JSON and an optional scripted review. |
-| **Planned for v0.1** | Connect an independent Python application with simulated tools to the Guard SDK. Enforce policy before execution, verify backend outcomes and compare releases in CI with JSON and offline HTML reports. |
+| **Python SDK** | [Run ShopAgent with Guard](docs/SHOPAGENT_GUARD.md). Check owner-confirmed refunds and delegated status queries against a local ledger and receiving inbox. |
+| **Planned for v0.1** | Package the developer workflow and compare independent application releases in CI with JSON and offline HTML reports. |
 | **Under consideration** | A self-hosted gateway, web console, investigation workspace and security control plane. Onboarding results from v0.1 will guide the decision to build the gateway. |
 
 The [product roadmap](docs/PRODUCT_ROADMAP.md#delivery-order) defines the

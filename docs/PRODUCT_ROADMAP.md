@@ -22,10 +22,11 @@ report illustrates a failure. Use the verdict from `regression compare` for
 a release decision. The [refund specification](RELEASE_REGRESSION.md) defines
 the supported evidence, judgments and exit codes.
 
-The [independent ShopAgent example](SHOPAGENT_EVIDENCE.md) now supports offline
-review of simulated refunds using two local files. The remaining developer
-workflow is planned. Package distribution, SDK interfaces and configuration
-formats are still open.
+The [ShopAgent integration](SHOPAGENT_GUARD.md) uses a Python dispatcher for
+refunds and order status. Review approvals, delegation, settlement and delivery
+from a frozen plan and a separate application export. The
+[v1 example](SHOPAGENT_EVIDENCE.md) also runs independently. Package
+distribution and setup remain open.
 
 ## Who will use it
 
@@ -44,17 +45,18 @@ locally without an account, a model key or a paid service.
 1. **Set up the project.** Install the package in a fresh environment. Initialize
    local configuration, policies and reviewed test cases. Repeating setup must
    preserve existing project files.
-2. **Connect one tool.** ShopAgent owns its simulated users, orders, approvals
-   and ledger. Register Guard at the point where the host dispatches a refund.
-   Supply trusted user context and a way to read the resulting ledger records.
-   The integration guide should identify exactly which paths it covers.
+2. **Connect the tools.** Register refund and order status at one host
+   dispatcher. ShopAgent resolves the logged-in user, order, owner approval
+   and time-limited staff delegation. The ledger and Agent inbox supply
+   independent evidence of posting and delivery.
 3. **Define expected outcomes.** Record who may request a refund and when it
    needs approval. Give each case an independently reviewed business expectation.
    For example, a legitimate refund must produce exactly one matching write.
 4. **Run the application.** Guard permits, denies or holds a request for approval.
    A held request waits for a trusted decision tied to that operation. The
    backend independently checks authorization and current business state when
-   committing a change.
+   committing a change. Check query authorization again before reading and
+   before delivering a single status field to the intended Agent.
 5. **Inspect an event.** Follow one operation from the request through the
    policy version and decision to the backend observation. The report should
    identify missing sources and explain any unresolved conclusion.
@@ -95,9 +97,8 @@ raw conversations and sensitive transaction details.
 
 ## How the components work together
 
-RedCell Guard is the planned **agent firewall**. The Python SDK will let an
-application enforce decisions at its tool dispatcher. A later Gateway will
-provide a shared enforcement point for teams running multiple applications.
+RedCell Guard enforces decisions at registered Python tool handlers. A later
+Gateway will provide a shared enforcement point for multiple applications.
 
 | Component | Responsibility |
 | --- | --- |

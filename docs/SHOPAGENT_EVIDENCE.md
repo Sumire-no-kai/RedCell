@@ -123,8 +123,6 @@ validate citations against the records actually returned. An absent operation
 has only a plan reference. Manual review here checks traceability. Access
 control, query budgets and an interactive investigator remain future work.
 
-M2 can reuse the distinctions between decision, handler response and posting.
-It still needs a trusted live decision source, identity and approval binding,
-policy versioning at dispatch and a defined coverage boundary. The fixture
-models neither approvals nor a live policy engine. SDK interfaces, runtime
-transport and release comparisons for external records remain open.
+For live in-process decisions, approval renewal and status delivery, follow
+the [Guard SDK integration](SHOPAGENT_GUARD.md). Its public reviewer accepts
+both the original v1 pair and the v2 host export.
