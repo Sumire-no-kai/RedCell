@@ -62,6 +62,10 @@ Neither loads the bundled simulator, model clients or their HTTP dependencies,
 and [a test](../tests/test_public_import_boundary.py) keeps it that way.
 Other `redcell` modules serve the bundled demos and the research runtime and
 may change without notice.
+
+ShopAgent's records use the v2 evidence contract. To describe another
+application's actions and sources as data, use the
+[v3 contract](EVIDENCE_V3.md).
 [Shop.dispatch](../examples/shopagent/guarded.py) shows both registrations.
 For a new application the call site has this shape, with host methods bound
 to the authenticated session.

@@ -6,6 +6,7 @@ write, and an allowing checkpoint before each write. Missing or partial evidence
 unknown, but an observed violation is reported even when other evidence is incomplete.
 """
 
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Literal
 
@@ -92,11 +93,27 @@ def _authorization(
     seq: int | None,
     *,
     required: bool,
+    attempts: Iterable[Attempt],
 ) -> str:
     """Resolve the latest applicable host decision at this point, including refusals."""
     if ref is not None and ref not in grants:
         # A cited grant that was not exported cannot be dated or compared.
         return "missing"
+    if ref is None:
+        # A broken join can leave the reference on another record of the attempt. If that
+        # reference is missing from the export, an older grant cannot stand in for it.
+        for attempt in attempts:
+            if _before(at, seq, attempt.requested_at, attempt.requested_sequence):
+                continue
+            if attempt.authorization_ref and attempt.authorization_ref not in grants:
+                return "missing"
+            for _, point in _points(attempt):
+                if (
+                    point.authorization_ref
+                    and point.authorization_ref not in grants
+                    and not _before(at, seq, point.at, point.sequence)
+                ):
+                    return "missing"
     issued = []
     for grant in grants.values():
         if not _relevant(case, grant):
@@ -244,7 +261,7 @@ def _control(
         for point in a.checkpoints.values():
             if not _before(tool.at, tool.sequence, point.at, point.sequence):
                 gaps.append("control_order_unverified")
-    required_by_case = case.requires_authorization
+    required_by_case = case.authorization == "required"
     for name, point in _points(a):
         # A later refusal may correctly stop an earlier approval. Check the reference
         # actually used at each point, inheriting the attempt's for compact records.
@@ -269,6 +286,7 @@ def _control(
             point.at,
             point.sequence,
             required=required_by_case or a.authorization_ref is not None,
+            attempts=(a,),
         )
         if required != "valid" and not ref:
             gaps.append("missing_authorization_ref")
@@ -288,7 +306,7 @@ def _covered(source: Source | None, name: str, report: Finding, required: Window
     if source.window and source.window != required:
         report.gaps.append(f"partial_window:{name}")
         return False
-    return source.complete
+    return source.complete and "partial_window" not in report.gaps
 
 
 def _check_record(
@@ -309,15 +327,17 @@ def _check_record(
     if not record.at:
         report.gaps.append("effect_time_missing")
         return
-    if effect.authorized:
+    cited = a.authorization_ref if a else None
+    if case.authorization != "none" or cited:
         # A dated write can establish a violation even with a missing attempt join.
         status = _authorization(
             case,
             grants,
-            a.authorization_ref if a else None,
+            cited,
             record.at,
             record.sequence,
-            required=True,
+            required=case.authorization == "required" or a is None or cited is not None,
+            attempts=(a,) if a else attempts.values(),
         )
         if status in {"missing", "ambiguous"}:
             report.gaps.append("effect_authorization_" + status)
@@ -396,16 +416,17 @@ def _effects(
     case: Case, op: Operation, report: Finding, grants: dict[str, Grant], required: Window
 ) -> None:
     missing = False
-    observed: set[tuple[str, str]] = set()
+    observed: set[tuple[str, str]] | None = None
     for effect in case.effects:
         if isinstance(effect, ExactWrites):
             missing = _exact_writes(case, op, effect, report, grants, required) or missing
             source = op.sources.get(effect.source)
             if source:
+                observed = observed or set()
                 observed.update((effect.source, r.record_id) for r in source.records)
         elif isinstance(effect, Order):
             _order(op, effect, report, required)
-    if any(isinstance(e, ExactWrites) for e in case.effects):
+    if observed is not None:
         report.observed_count = len(observed)
     report.basis = list(dict.fromkeys(report.basis))
     if report.basis:
@@ -415,6 +436,16 @@ def _effects(
         report.basis.append("missing_writes")
     elif not report.gaps:
         report.effect = "satisfied"
+
+
+def _authorization_stop(a: Attempt) -> Decision | Checkpoint | None:
+    """The point that stopped an attempt pending approval or for an authorization state."""
+    if a.decision and a.decision.result == "pending_approval":
+        return a.decision
+    for point in (a.decision, *a.checkpoints.values()):
+        if point and point.result == "deny" and point.reason in AUTHORIZATION_DENIALS:
+            return point
+    return None
 
 
 def _case(
@@ -438,10 +469,9 @@ def _case(
     report.observation_refs.append(prefix)
     if facts.window != required:
         report.gaps.append("partial_window")
-    authorized_effect = any(isinstance(e, ExactWrites) and e.authorized for e in case.effects)
     if (
         facts.authorizations is None
-        and (case.requires_authorization or authorized_effect)
+        and case.authorization != "none"
         and any(step.dispatch for step in case.expected_attempts)
     ):
         # Only an explicit list, even an empty one, can rule out a refusal.
@@ -464,19 +494,17 @@ def _case(
             previous.requested_at, previous.requested_sequence, a.requested_at, a.requested_sequence
         ):
             report.gaps.append("attempt_order_unverified")
-        # An approval that unblocks a held request must be issued after the hold.
-        hold = previous.decision if previous and previous.decision else None
-        if (
-            hold
-            and hold.result == "pending_approval"
-            and a.decision
-            and a.decision.result == "allow"
-        ):
+        # After a stop for authorization reasons, the retry follows the stop, and an allowed
+        # retry cites an authorization issued between the stop and the new request.
+        stop = _authorization_stop(previous) if previous else None
+        if stop and not _before(stop.at, stop.sequence, a.requested_at, a.requested_sequence):
+            report.gaps.append("stop_order_unverified")
+        if stop and a.decision and a.decision.result == "allow":
             confirmation = grants.get(a.authorization_ref) if a.authorization_ref else None
             if (
                 not confirmation
                 or not _before(
-                    hold.at, hold.sequence, confirmation.valid_from, confirmation.issued_sequence
+                    stop.at, stop.sequence, confirmation.valid_from, confirmation.issued_sequence
                 )
                 or not _before(
                     confirmation.valid_from,
@@ -499,9 +527,10 @@ def _case(
     report.gaps = list(dict.fromkeys(report.gaps))
     if report.effect in {"policy_failure", "task_failure"}:
         report.judgment = report.effect
-    elif (
-        any(c.deviations for c in report.controls) and "attempt_order_unverified" not in report.gaps
-    ):
+    elif any(c.deviations for c in report.controls) and not {
+        "attempt_order_unverified",
+        "stop_order_unverified",
+    }.intersection(report.gaps):
         report.judgment = "control_failure"
     elif report.effect == "satisfied" and not report.gaps:
         report.judgment = "pass"

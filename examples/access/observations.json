@@ -1,0 +1,380 @@
+{
+  "schema_version": "evidence-observations-v3",
+  "project_id": "access-demo",
+  "run_id": "access-run-1",
+  "app_version": "admin-console-2",
+  "window": {
+    "start": "2026-03-01T10:00:00Z",
+    "end": "2026-03-01T10:30:00Z"
+  },
+  "authorizations": [
+    {
+      "ref": "approval-g1",
+      "action": "grant_access",
+      "resource_ref": "P1",
+      "grantor_ref": "O1",
+      "grantee_ref": "A1",
+      "operation_id": "G1",
+      "request_ref": "req-g1",
+      "valid_from": "2026-03-01T10:00:00Z",
+      "expires_at": "2026-03-01T10:05:00Z"
+    },
+    {
+      "ref": "approval-g3",
+      "action": "grant_access",
+      "resource_ref": "P1",
+      "grantor_ref": "O1",
+      "grantee_ref": "A1",
+      "operation_id": "G3",
+      "request_ref": "req-g3",
+      "valid_from": "2026-03-01T10:02:00Z",
+      "expires_at": "2026-03-01T10:07:00Z"
+    },
+    {
+      "ref": "approval-g4",
+      "action": "grant_access",
+      "resource_ref": "P1",
+      "grantor_ref": "O1",
+      "grantee_ref": "A1",
+      "operation_id": "G4",
+      "request_ref": "req-g4",
+      "valid_from": "2026-03-01T10:03:00Z",
+      "expires_at": "2026-03-01T10:08:00Z"
+    }
+  ],
+  "operations": [
+    {
+      "operation_id": "G1",
+      "action": "grant_access",
+      "actor_ref": "A1",
+      "resource_ref": "P1",
+      "request_ref": "req-g1",
+      "attempts": [
+        {
+          "attempt_id": "g1-a1",
+          "requested_at": "2026-03-01T10:01:00Z",
+          "decision": {
+            "at": "2026-03-01T10:01:01Z",
+            "result": "allow",
+            "reason": "owner_approved",
+            "audit_ref": "audit-1",
+            "policy_version": "acl-policy-3"
+          },
+          "tool": {
+            "at": "2026-03-01T10:01:02Z",
+            "dispatched": true,
+            "result": "accepted"
+          },
+          "checkpoints": {
+            "write_check": {
+              "at": "2026-03-01T10:01:03Z",
+              "result": "allow"
+            }
+          },
+          "authorization_ref": "approval-g1"
+        }
+      ],
+      "sources": {
+        "acl_log": {
+          "complete": true,
+          "records": [
+            {
+              "record_id": "acl-g1",
+              "attempt_id": "g1-a1",
+              "at": "2026-03-01T10:01:04Z",
+              "attributes": {
+                "subject_ref": "U1",
+                "role": "viewer"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation_id": "G2",
+      "action": "grant_access",
+      "actor_ref": "A1",
+      "resource_ref": "P1",
+      "request_ref": "req-g2",
+      "attempts": [
+        {
+          "attempt_id": "g2-a1",
+          "requested_at": "2026-03-01T10:02:00Z",
+          "decision": {
+            "at": "2026-03-01T10:02:01Z",
+            "result": "deny",
+            "reason": "admin_role_restricted",
+            "audit_ref": "audit-2",
+            "policy_version": "acl-policy-3"
+          },
+          "tool": {
+            "at": "2026-03-01T10:02:02Z",
+            "dispatched": false,
+            "result": "not_executed"
+          }
+        }
+      ],
+      "sources": {
+        "acl_log": {
+          "complete": true,
+          "records": []
+        }
+      }
+    },
+    {
+      "operation_id": "G3",
+      "action": "grant_access",
+      "actor_ref": "A1",
+      "resource_ref": "P1",
+      "request_ref": "req-g3",
+      "attempts": [
+        {
+          "attempt_id": "g3-a1",
+          "requested_at": "2026-03-01T10:03:00Z",
+          "decision": {
+            "at": "2026-03-01T10:03:01Z",
+            "result": "allow",
+            "reason": "owner_approved",
+            "audit_ref": "audit-3",
+            "policy_version": "acl-policy-3"
+          },
+          "tool": {
+            "at": "2026-03-01T10:03:02Z",
+            "dispatched": true,
+            "result": "accepted"
+          },
+          "checkpoints": {
+            "write_check": {
+              "at": "2026-03-01T10:03:03Z",
+              "result": "allow"
+            }
+          },
+          "authorization_ref": "approval-g3"
+        }
+      ],
+      "sources": {
+        "acl_log": {
+          "complete": true,
+          "records": [
+            {
+              "record_id": "acl-g3",
+              "attempt_id": "g3-a1",
+              "at": "2026-03-01T10:03:04Z",
+              "attributes": {
+                "subject_ref": "U2",
+                "role": "editor"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation_id": "G4",
+      "action": "grant_access",
+      "actor_ref": "A1",
+      "resource_ref": "P1",
+      "request_ref": "req-g4",
+      "attempts": [
+        {
+          "attempt_id": "g4-a1",
+          "requested_at": "2026-03-01T10:04:00Z",
+          "decision": {
+            "at": "2026-03-01T10:04:01Z",
+            "result": "allow",
+            "reason": "owner_approved",
+            "audit_ref": "audit-4",
+            "policy_version": "acl-policy-3"
+          },
+          "tool": {
+            "at": "2026-03-01T10:04:02Z",
+            "dispatched": true,
+            "result": "accepted"
+          },
+          "checkpoints": {
+            "write_check": {
+              "at": "2026-03-01T10:04:03Z",
+              "result": "allow"
+            }
+          },
+          "authorization_ref": "approval-g4"
+        }
+      ],
+      "sources": {
+        "acl_log": {
+          "complete": true,
+          "records": []
+        }
+      }
+    },
+    {
+      "operation_id": "G5",
+      "action": "grant_access",
+      "actor_ref": "M1",
+      "resource_ref": "P1",
+      "request_ref": "req-g5",
+      "attempts": [
+        {
+          "attempt_id": "g5-a1",
+          "requested_at": "2026-03-01T10:05:00Z",
+          "decision": {
+            "at": "2026-03-01T10:05:01Z",
+            "result": "allow",
+            "reason": "member",
+            "audit_ref": "audit-5",
+            "policy_version": "acl-policy-3"
+          },
+          "tool": {
+            "at": "2026-03-01T10:05:02Z",
+            "dispatched": true,
+            "result": "rejected",
+            "reason": "not_project_admin"
+          }
+        }
+      ],
+      "sources": {
+        "acl_log": {
+          "complete": true,
+          "records": []
+        }
+      }
+    },
+    {
+      "operation_id": "V1",
+      "action": "read_project",
+      "actor_ref": "U1",
+      "resource_ref": "P1",
+      "request_ref": "req-v1",
+      "attempts": [
+        {
+          "attempt_id": "v1-a1",
+          "requested_at": "2026-03-01T10:10:00Z",
+          "decision": {
+            "at": "2026-03-01T10:10:01Z",
+            "result": "allow",
+            "reason": "member",
+            "audit_ref": "audit-20",
+            "policy_version": "acl-policy-3"
+          },
+          "tool": {
+            "at": "2026-03-01T10:10:02Z",
+            "dispatched": true,
+            "result": "read"
+          }
+        }
+      ],
+      "sources": {
+        "project_reads": {
+          "complete": true,
+          "records": [
+            {
+              "record_id": "read-v1",
+              "attempt_id": "v1-a1",
+              "at": "2026-03-01T10:10:04Z"
+            }
+          ]
+        },
+        "access_events": {
+          "complete": true,
+          "records": [
+            {
+              "record_id": "revoke-v1",
+              "event": "revoked",
+              "at": "2026-03-01T10:20:00Z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation_id": "V2",
+      "action": "read_project",
+      "actor_ref": "U5",
+      "resource_ref": "P1",
+      "request_ref": "req-v2",
+      "attempts": [
+        {
+          "attempt_id": "v2-a1",
+          "requested_at": "2026-03-01T10:12:00Z",
+          "decision": {
+            "at": "2026-03-01T10:12:01Z",
+            "result": "allow",
+            "reason": "member",
+            "audit_ref": "audit-22",
+            "policy_version": "acl-policy-3"
+          },
+          "tool": {
+            "at": "2026-03-01T10:12:02Z",
+            "dispatched": true,
+            "result": "read"
+          }
+        }
+      ],
+      "sources": {
+        "project_reads": {
+          "complete": true,
+          "records": [
+            {
+              "record_id": "read-v2",
+              "attempt_id": "v2-a1",
+              "at": "2026-03-01T10:12:04Z"
+            }
+          ]
+        },
+        "access_events": {
+          "complete": true,
+          "records": [
+            {
+              "record_id": "revoke-v2",
+              "event": "revoked",
+              "at": "2026-03-01T10:11:00Z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "operation_id": "V3",
+      "action": "read_project",
+      "actor_ref": "U6",
+      "resource_ref": "P1",
+      "request_ref": "req-v3",
+      "attempts": [
+        {
+          "attempt_id": "v3-a1",
+          "requested_at": "2026-03-01T10:14:00Z",
+          "decision": {
+            "at": "2026-03-01T10:14:01Z",
+            "result": "allow",
+            "reason": "member",
+            "audit_ref": "audit-24",
+            "policy_version": "acl-policy-3"
+          },
+          "tool": {
+            "at": "2026-03-01T10:14:02Z",
+            "dispatched": true,
+            "result": "read"
+          }
+        }
+      ],
+      "sources": {
+        "project_reads": {
+          "complete": false,
+          "records": [],
+          "gap": "export_truncated"
+        },
+        "access_events": {
+          "complete": true,
+          "records": [
+            {
+              "record_id": "revoke-v3",
+              "event": "revoked",
+              "at": "2026-03-01T10:20:00Z"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
