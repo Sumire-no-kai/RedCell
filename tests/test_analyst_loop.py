@@ -457,3 +457,71 @@ def test_source_facts_list_their_records(runs):
     assert re.fullmatch(
         r"single \(single\) ledger: complete, 1 records: entry-\d+ \[[^\]]+ #\d+\]", fact.text
     )
+
+
+class Growing(Policy):
+    """Each request costs more than the last, like a conversation that resends its history."""
+
+    def __init__(self, decide, costs):
+        super().__init__(decide, reports_cost=True)
+        self.costs = list(costs)
+        self.offered = []
+
+    async def complete(self, messages, **options):
+        self.offered.append([tool.name for tool in options["tools"]])
+        self.cost = self.costs.pop(0)
+        return await super().complete(messages, **options)
+
+
+def reader(messages):
+    """Reads cards until only finish is offered, then cites what it read."""
+    seen = observations(messages)
+    if seen and seen[-1].get("remaining_requests") == 1:
+        refs = [o["ref"] for o in seen if o.get("ref")]
+        return [("finish", j(claims=[{"kind": "evidence", "refs": refs}]))]
+    kinds = ["attempts", "authorizations", "delivery"]
+    return [("read_evidence", j(case=Q1, side="single", kind=kinds[len(seen) % 3]))]
+
+
+def test_the_cost_cap_also_triggers_the_finish_only_request(runs):
+    # Requests cost 0.01, 0.02, 0.03, … and the cap is 0.10. After two requests (0.03 spent) the
+    # next two are estimated at 0.03 and 0.04, so the fourth request may only finish.
+    provider = Growing(reader, [0.01, 0.02, 0.03, 0.04, 0.05])
+    answer = run(
+        conversation(runs["base-1"]),
+        "Which came first?",
+        provider,
+        limits=Limits(max_cost_usd=0.10),
+    )
+    assert answer.status == "answered" and answer.usage.model_calls == 4
+    assert provider.offered[-1] == ["finish"] and "read_evidence" in provider.offered[-2]
+    assert answer.usage.cost_usd <= 0.10 + 1e-9
+
+
+def test_a_paid_finish_is_kept_even_when_it_crosses_the_cap(runs):
+    # The estimate allows one more request, but that finish costs more than expected.
+    provider = Growing(reader, [0.03, 0.03, 0.05])
+    answer = run(
+        conversation(runs["base-1"]),
+        "Which came first?",
+        provider,
+        limits=Limits(max_cost_usd=0.10),
+    )
+    assert answer.status == "answered" and answer.facts
+    assert answer.usage.cost_usd > 0.10  # reported honestly, not hidden
+
+
+def test_a_read_that_crosses_the_cap_ends_the_question_with_a_valid_history(runs):
+    provider = Growing(reader, [0.02, 0.09])
+    conv = conversation(runs["base-1"])
+    answer = run(conv, "Which came first?", provider, limits=Limits(max_cost_usd=0.10))
+    assert answer.stop_reason == "cost_limit" and answer.usage.model_calls == 2
+    for i, message in enumerate(conv.messages):
+        if message.role == Role.ASSISTANT and message.tool_calls:
+            assert conv.messages[i + 1].tool_call_id == message.tool_calls[0].id
+
+
+def test_no_request_is_sent_when_the_next_one_cannot_fit(runs):
+    provider = Growing(reader, [0.06, 0.07])
+    answer = run(conversation(runs["base-1"]), "x", provider, limits=Limits(max_cost_usd=0.10))
+    assert answer.stop_reason == "cost_limit" and answer.usage.model_calls == 1

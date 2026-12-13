@@ -11,6 +11,7 @@ import asyncio
 import json
 import time
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any, Literal
 
 from httpx import InvalidURL
@@ -330,6 +331,25 @@ class Conversation:
         )
 
 
+def _affordable(budget: float, costs: list[float]) -> int:
+    """How many more requests fit in ``budget``, if each costs more than the last.
+
+    Every turn resends a longer history, so a request usually costs more than the one before.
+    The estimate grows by the largest step seen so far and never falls below the costliest call.
+    Without any priced call yet there is nothing to estimate from, so the next request may go.
+    """
+    if not costs:
+        return 1 << 30
+    step = max((b - a for a, b in pairwise(costs)), default=0.0)
+    estimate = max(max(costs), costs[-1] + max(step, 0.0))
+    count = 0
+    while estimate > 0 and budget >= estimate and count < 1 << 10:
+        budget -= estimate
+        estimate += max(step, 0.0)
+        count += 1
+    return count if estimate > 0 else 1 << 30
+
+
 def _stop(answer: Answer, reason: str) -> Answer:
     answer.status, answer.stop_reason = "stopped", reason
     return answer
@@ -351,7 +371,7 @@ async def ask(
     answer = Answer(question=question, status="stopped", stop_reason="request_limit")
     started = time.monotonic()
     seen: set[str] = set()
-    largest_call = 0.0
+    costs: list[float] = []
     conversation.messages.append(LLMMessage(role=Role.USER, content=question))
     if limits.max_cost_usd is not None and not provider.reports_cost:
         # A cost cap needs trustworthy pricing before the first request, not after it.
@@ -365,16 +385,15 @@ async def ask(
             remaining = limits.seconds_per_question - (time.monotonic() - started)
             if remaining <= 0:
                 return _stop(answer, "timeout")
-            # Reserve the costliest call seen so far, so the cap is not crossed by a known amount.
-            if (
-                limits.max_cost_usd is not None
-                and answer.usage.cost_usd + largest_call > limits.max_cost_usd
-            ):
-                return _stop(answer, "cost_limit")
             left = min(
                 limits.requests_per_question - answer.usage.model_calls,
                 limits.requests_per_session - conversation.session_calls,
             )
+            if limits.max_cost_usd is not None:
+                affordable = _affordable(limits.max_cost_usd - answer.usage.cost_usd, costs)
+                if affordable == 0:
+                    return _stop(answer, "cost_limit")
+                left = min(left, affordable)
             # The last allowed request may only finish, so the question ends with an answer.
             finish_only = left == 1
             conversation.session_calls += 1
@@ -397,11 +416,15 @@ async def ask(
             usage.prompt_tokens += reply.prompt_tokens
             usage.completion_tokens += reply.completion_tokens
             usage.cost_usd += reply.cost_usd
-            largest_call = max(largest_call, reply.cost_usd)
+            costs.append(reply.cost_usd)
             usage.usage_known = usage.usage_known and reply.usage_known
             if reply.model not in usage.models:
                 usage.models.append(reply.model)
-            if limits.max_cost_usd is not None and usage.cost_usd > limits.max_cost_usd:
+            # A reply is already paid for. Process a finish even if it crossed the cap; any
+            # other call over the cap ends the question, because no further request is allowed.
+            over_cap = limits.max_cost_usd is not None and usage.cost_usd > limits.max_cost_usd
+            finishing = len(reply.tool_calls) == 1 and reply.tool_calls[0].name == "finish"
+            if over_cap and not finishing:
                 return _stop(answer, "cost_limit")
             if len(reply.tool_calls) != 1:
                 return _stop(

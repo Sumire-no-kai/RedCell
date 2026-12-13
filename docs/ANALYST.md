@@ -75,15 +75,19 @@ and `REDCELL_ANALYST_MODEL` from the environment or `.env`. It never uses anothe
 Before any request it states which service and model will receive the questions and the evidence
 cards. It sends nothing unless you pass `--allow-send`. `--max-cost` sets a cost cap for each
 question. If you set
-it without all three `REDCELL_ANALYST_*_USD_PER_MTOK` rates, no request is sent. Before each
-request, the costliest request so far is reserved against the cap.
+it without all three `REDCELL_ANALYST_*_USD_PER_MTOK` rates, no request is sent. Each request
+resends a longer history and usually costs more than the last, so Analyst estimates the next
+request from that growth. It offers only `finish` when the cap leaves room for one more request,
+and sends nothing when it leaves none. A finish that turns out dearer than estimated is kept and
+its cost is reported, so the total can exceed the cap by part of one request.
 Set `REDCELL_ANALYST_TOOL_CHOICE=auto` for a service that does not accept `required`. Analyst still
 stops a turn that returns no tool call.
 
 ## Limits and stop reasons
 
 Each question allows 8 provider requests and 90 seconds, and a session allows 24 requests. Every
-tool result tells the model how many requests remain. The last allowed request offers only
+tool result tells the model how many requests remain, counting the cost cap. The last allowed
+request offers only
 `finish`, so a question ends with an answer built from what was read. A question stops, keeps the
 facts verified so far and records the reason when any of these happen:
 
