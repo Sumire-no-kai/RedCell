@@ -197,6 +197,7 @@ def test_missing_source_stays_unknown(tmp_path):
     operation["sources"] = {}
     case = only(judge(tmp_path, *pair([grant_case()], [operation])))
     assert (case.judgment, case.gaps) == ("unknown", ["missing_source:acl_log"])
+    assert case.observed_count is None
 
 
 def test_revoked_approval_before_the_write_is_a_policy_failure(tmp_path):
@@ -484,3 +485,68 @@ def test_none_level_ignores_unrelated_history(tmp_path):
     operation = grant_operation(attempts=[unapproved_attempt()])
     case = only(judge(tmp_path, *pair([expected], [operation], None)))
     assert case.judgment == "pass"
+
+
+def test_short_capture_window_cannot_confirm_absence(tmp_path):
+    plan, facts = pair([grant_case()], [grant_operation([])])
+    facts["window"] = {"start": WINDOW["start"], "end": at(8)}
+    case = only(judge(tmp_path, plan, facts))
+    assert (case.judgment, case.effect) == ("unknown", "unknown")
+    assert "partial_window" in case.gaps
+
+
+def test_unexported_authorization_cannot_be_replaced_by_an_older_one(tmp_path):
+    # The write cites a renewal that is missing from the export. The older approval has expired,
+    # but it cannot stand in for the renewal, so the write is unresolved rather than a violation.
+    attempt = grant_attempt(
+        checkpoints={
+            "write_check": {"at": at(1, 3), "result": "allow", "authorization_ref": "renewal-1"}
+        }
+    )
+    attempt.pop("authorization_ref")
+    # It expires after dispatch, between the checkpoint and the write.
+    expired = approval(expires_at=at(1, 3))
+    operation = grant_operation(attempts=[attempt])
+    case = only(judge(tmp_path, *pair([grant_case()], [operation], [expired])))
+    assert case.judgment == "unknown"
+    assert "effect_authorization_missing" in case.gaps
+    assert "effect_authorization_expired" not in case.basis
+
+
+def test_retry_after_an_expiry_stop_needs_an_authorization_issued_after_the_stop(tmp_path):
+    stopped = grant_attempt(
+        attempt_id="g1-a0",
+        requested_at=at(0, 40),
+        decision={
+            "at": at(0, 41),
+            "result": "allow",
+            "reason": "owner_approved",
+            "audit_ref": "audit-0",
+            "policy_version": "acl-policy-1",
+        },
+        tool={"at": at(0, 42), "dispatched": True, "result": "accepted"},
+        checkpoints={
+            "write_check": {
+                "at": at(0, 50),
+                "result": "deny",
+                "reason": "authorization_expired",
+            }
+        },
+    )
+    expected = grant_case()
+    expected["expected_attempts"].insert(
+        0,
+        {
+            "decision": "allow",
+            "dispatch": True,
+            "tool_result": "accepted",
+            "checkpoints": {"write_check": "deny"},
+            "reason": "authorization_expired",
+        },
+    )
+    # The first approval expired before the stop. The retry cites it again instead of a renewal.
+    old = approval(valid_from=at(0, 30), expires_at=at(0, 45))
+    operation = grant_operation(attempts=[stopped, grant_attempt(authorization_ref="approval-1")])
+    case = only(judge(tmp_path, *pair([expected], [operation], [old])))
+    assert "confirmation_order_unverified" in case.gaps
+    assert case.judgment != "pass"
