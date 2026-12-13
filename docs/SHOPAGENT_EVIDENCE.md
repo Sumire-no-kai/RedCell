@@ -17,7 +17,7 @@ cp examples/shopagent/shopagent.py "$work/"
 PYTHONPATH=src python - "$work" <<'PY'
 import sys
 from pathlib import Path
-from redcell.regression._shop_review import evaluate_files
+from redcell.shop_review import evaluate_files
 
 work = Path(sys.argv[1])
 report = evaluate_files(
