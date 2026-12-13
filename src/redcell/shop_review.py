@@ -8,6 +8,8 @@ from typing import Literal
 from pydantic import Field, RootModel
 
 from redcell._base import RedCellModel
+from redcell.regression import _evidence_v3 as v3
+from redcell.regression import _review_v3
 from redcell.regression._shop_records import (
     Expectations,
     InvalidEvidenceError,
@@ -29,7 +31,9 @@ from redcell.regression._shop_v2 import (
     StatusEffect,
 )
 
-__all__ = ["InvalidEvidenceError", "Review", "evaluate_files"]
+__all__ = ["GenericReview", "InvalidEvidenceError", "Review", "evaluate_files"]
+
+GenericReview = _review_v3.Review
 
 
 class Control(RedCellModel):
@@ -575,11 +579,25 @@ def _case(
     return report
 
 
-def evaluate_files(expectations: Path, observations: Path, *, run_id: str) -> Review | ShopReview:
-    """Validate the entire pair before producing any conclusions."""
-    plan_doc, plan_hash = read_document(expectations, RootModel[Plan | Expectations])
-    facts_doc, facts_hash = read_document(observations, RootModel[Observed | Observations])
+def evaluate_files(
+    expectations: Path, observations: Path, *, run_id: str
+) -> Review | ShopReview | GenericReview:
+    """Validate the entire pair before producing any conclusions.
+
+    Inputs dispatch by schema version: v1 and v2 describe ShopAgent's refund and status
+    actions, and v3 lets the host declare its own actions, sources and checkpoints.
+    """
+    plan_doc, plan_hash = read_document(
+        expectations, RootModel[Plan | Expectations | v3.Expectations]
+    )
+    facts_doc, facts_hash = read_document(
+        observations, RootModel[Observed | Observations | v3.Observations]
+    )
     plan, facts = plan_doc.root, facts_doc.root
+    if isinstance(plan, v3.Expectations) or isinstance(facts, v3.Observations):
+        if not isinstance(plan, v3.Expectations) or not isinstance(facts, v3.Observations):
+            raise InvalidEvidenceError("Incompatible versions")
+        return _review_v3.review(plan, plan_hash, facts, facts_hash, run_id)
     if isinstance(plan, Expectations) and isinstance(facts, Observations):
         return _review(plan, plan_hash, facts, facts_hash, run_id)
     if not isinstance(plan, Plan) or not isinstance(facts, Observed):
