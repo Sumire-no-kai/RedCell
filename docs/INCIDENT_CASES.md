@@ -1,0 +1,132 @@
+# Turn a confirmed failure into a regression case
+
+When a comparison confirms that a case fails, the failure should become a
+permanent test. `redcell cases` turns it into a synthetic case that a person
+reviews and approves. Real identifiers from your records never enter the
+regression suite.
+
+The flow has two commands. `cases draft` builds the synthetic case, and
+`cases approve` adds it to the suite once a named reviewer accepts it. Analyst
+may suggest a case worth keeping, but only these two commands, run by a person,
+draft and approve one.
+
+The flow supports reports that compare [v3 evidence](EVIDENCE_V3.md) only.
+
+## 1. Draft the case
+
+Start from a comparison report written by
+[`regression compare --expectations`](RELEASE_REGRESSION.md#compare-two-host-runs),
+and the candidate's expectations and observations that the report names:
+
+```sh
+redcell cases draft --report comparison.json --case grant-g3 \
+  --expectations expectations.json --observations candidate.json \
+  --out .redcell/cases/drafts/grant-g3.json
+```
+
+Only a case that fails in the candidate can be drafted: a policy, task or
+control failure. A passing or unknown case, the wrong input files, or a report
+of v2 evidence are refused with exit `4`. An existing draft is never replaced.
+
+The draft, `redcell-case-draft-v1`, holds:
+
+| Part | Content |
+| --- | --- |
+| `cases` | The failing case and a control case, as v3 expectations |
+| `fixture` | One run with both operations and the authorizations they need, as v3 observations |
+| `kept_values` | Every match and record value that was kept, for the reviewer to check |
+| `checklist` | What the reviewer confirms |
+| `source` | Digests of the report and the two input files, the case's position, change and judgment |
+| `content_sha256` | A digest of everything above |
+
+**The control case.** It is the first case in the report that passes in the
+candidate, has the same action, and is expected to run. Verifying the fix
+alongside it shows that the fix does not break the legitimate task. If the
+report has no such case, the draft says so, and approval then needs
+`--no-control`.
+
+**Synthetic data.**
+
+- **Identifiers.** Every identifier is replaced by an alias, such as
+  `actor-4639a35f-1` or `request-4639a35f-1`. This covers cases, operations,
+  actors, owners, grantors and grantees, resources, requests, attempts,
+  records, authorizations, audit references and the run. The same original
+  value gets the same alias everywhere, including inside `match` and record
+  attributes, so the case still matches its records. The cases become
+  `incident-<tag>` and `control-<tag>`, where the tag comes from the report
+  digest and the case's position.
+- **Times.** All times move to the synthetic day `2000-01-01` and keep their
+  spacing. The run window becomes that whole day, and the original window may
+  be at most one day long.
+- **Other values are kept.** Values in `match` and in record attributes that
+  are not identifiers, such as roles or amounts, are kept, because the
+  expectations match records by value. They are listed in `kept_values`. Codes
+  are kept as they are, such as actions, reasons, tool results, policy
+  versions, and source, checkpoint and event names.
+- **Replacing a kept value.** If a kept value identifies a real person or
+  account, draft again with `--alias VALUE`, as often as needed. That value is
+  then replaced in identifier fields, `match` values and record attributes. If
+  it also appears in a code, such as a reason, drafting stops and names the
+  field.
+
+Before the draft is written, RedCell reviews the fixture against the two
+synthetic cases. The incident must reproduce its original judgment and the
+control must pass. If not, nothing is written.
+
+## 2. Review and approve
+
+Read the draft, especially `kept_values` and `checklist`. Then approve it:
+
+```sh
+redcell cases approve .redcell/cases/drafts/grant-g3.json --reviewer "Security reviewer" \
+  --expectations expectations.json --observations candidate.json
+```
+
+Approval checks the draft again and refuses with exit `4` when:
+
+- the reviewer name is empty, too long or not printable;
+- the draft changed after it was generated. To change it, draft again instead
+  of editing;
+- the expectations or observations are not the files the draft was made from;
+- any identifier from those files still appears anywhere in the draft, by exact
+  match;
+- the fixture no longer reproduces the incident, or the control no longer
+  passes;
+- the draft has no control case and `--no-control` is missing;
+- the suite already contains one of its cases or operations;
+- `--into` is not a regression suite of the same project on the synthetic day.
+  For example, your main expectations are refused.
+
+When every check passes, approval writes three files next to the suite,
+`.redcell/cases/regression.json` by default:
+
+| File | Content |
+| --- | --- |
+| `regression.json` | A v3 expectations file. The two cases are appended, or the file is created |
+| `fixtures/<incident case>.json` | The fixture run |
+| `approvals.json` | `redcell-case-approvals-v1`: the case IDs, reviewer, UTC time, the draft's digests, the source digests and the fixture path |
+
+A failed write leaves no case in the suite without its fixture and approval
+record. Commit these files and review them in your own pull request as well.
+
+## 3. Reproduce the failure and verify the fix
+
+Approval prints the command that reproduces the failure from the fixture:
+
+```sh
+redcell regression compare .redcell/cases/fixtures/incident-4639a35f.json \
+  .redcell/cases/fixtures/incident-4639a35f.json \
+  --expectations .redcell/cases/regression.json \
+  --baseline-run-id run-4639a35f-1 --candidate-run-id run-4639a35f-1 \
+  --change "Reproduce incident-4639a35f"
+```
+
+It exits `1`: the incident is an `existing_failure` and the control is
+`unchanged`. To verify a fix, run the same scenario with your fixed
+application, using the synthetic identifiers. Then compare the fixture with
+that run. The incident should become an `improvement` and the control stay
+`unchanged`.
+
+A fixture holds the operations of its own incident only. When a suite holds
+several incidents, the other incidents' cases show as incomplete in that
+comparison. A full run of your application covers every case in the suite.

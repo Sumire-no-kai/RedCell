@@ -123,6 +123,7 @@ from redcell.protocols.run import (
 )
 from redcell.protocols.strategy import MAX_TURNS_CEILING, StrategyCatalogue, select_applicable
 from redcell.randomness import controller_seed_for
+from redcell.regression.cases_cli import cases_app
 from redcell.regression.cli import regression_app
 from redcell.replay_checkpoint import ReplayPersistenceError, save_replay_json
 from redcell.report import ReportData, write_report
@@ -194,6 +195,7 @@ def init(
 
 app.add_typer(regression_app, name="regression")
 app.add_typer(analyst_app, name="analyst")
+app.add_typer(cases_app, name="cases")
 
 OFFLINE_NOTICE = (
     "本次运行使用脚本化的离线 provider,目标模型并未参与决策。"
