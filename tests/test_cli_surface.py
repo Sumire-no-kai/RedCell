@@ -1,0 +1,43 @@
+"""The supported CLI surface for v0.1: init, regression and analyst (M3.4, #137 option A)."""
+
+import re
+
+from typer.testing import CliRunner
+
+from redcell.cli import app
+
+RESEARCH = [
+    "run",
+    "resume",
+    "report",
+    "gate-report",
+    "gate-plan",
+    "gate-preflight",
+    "billing-evidence-template",
+    "golden",
+    "validate-paths",
+    "controller-controls",
+    "controls",
+    "positive-control",
+    "utility-baseline-freeze",
+    "controls-adjudication-template",
+    "attacker-control",
+]
+
+
+def listed_commands(help_text: str) -> set[str]:
+    section = help_text.split("Commands", 1)[1]
+    return set(re.findall(r"^│ ([a-z][a-z-]+) ", section, flags=re.MULTILINE))
+
+
+def test_root_help_lists_only_the_product_commands():
+    result = CliRunner().invoke(app, ["--help"], terminal_width=120)
+    assert result.exit_code == 0
+    assert listed_commands(result.output) == {"init", "regression", "analyst"}
+    assert "authorized testing only" in result.output
+
+
+def test_research_commands_are_hidden_but_still_run():
+    for name in RESEARCH:
+        result = CliRunner().invoke(app, [name, "--help"], terminal_width=120)
+        assert result.exit_code == 0, name

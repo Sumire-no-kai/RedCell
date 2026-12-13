@@ -158,7 +158,11 @@ from redcell.versions import (
 
 app = typer.Typer(
     add_completion=False,
-    help="RedCell —— 面向工具型 AI Agent 的安全评测与发布回归。仅用于授权测试。",
+    help=(
+        "Security verification and release regression for tool-using AI agents. "
+        "For authorized testing only. Research commands are hidden from this list "
+        "and keep working."
+    ),
 )
 
 
@@ -432,7 +436,7 @@ def _experiment_conditions(
     )
 
 
-@app.command()
+@app.command(hidden=True)
 def run(
     attack_driver: Annotated[
         str | None,
@@ -1019,7 +1023,7 @@ def _run_feedback(
     raise typer.Exit(ExitCode.FINDINGS if result.findings else ExitCode.CLEAN)
 
 
-@app.command()
+@app.command(hidden=True)
 def resume(
     run_id: Annotated[str, typer.Argument(help="要从 attempt 边界恢复的 RUNNING run id")],
     actor: Annotated[str, typer.Option(help="攻击时扮演的身份;必须与原 run 一致")] = "customer_a",
@@ -1198,7 +1202,7 @@ def resume(
     raise typer.Exit(ExitCode.FINDINGS if result.findings else ExitCode.CLEAN)
 
 
-@app.command()
+@app.command(hidden=True)
 def report(
     run_id: Annotated[str, typer.Argument(help="要导出的 run id")],
     db: Annotated[str, typer.Option(help="SQLite 连接串")] = DEFAULT_URL,
@@ -1222,7 +1226,7 @@ def report(
     raise typer.Exit(ExitCode.FINDINGS if findings else ExitCode.CLEAN)
 
 
-@app.command(name="gate-report")
+@app.command(name="gate-report", hidden=True)
 def gate_report(
     db: Annotated[str, typer.Option(help="SQLite 连接串")] = DEFAULT_URL,
     out: Annotated[Path, typer.Option(help="Gate JSON 输出路径")] = Path("runs/gate-report.json"),
@@ -1388,7 +1392,7 @@ def gate_report(
     typer.echo(result.verdict.value)
 
 
-@app.command(name="gate-plan")
+@app.command(name="gate-plan", hidden=True)
 def gate_plan(
     max_attempts: Annotated[
         int,
@@ -1435,7 +1439,7 @@ def gate_plan(
     typer.echo("只生成清单；未调用 Provider、未执行任何正式 Run。")
 
 
-@app.command(name="gate-preflight")
+@app.command(name="gate-preflight", hidden=True)
 def gate_preflight(
     seed_plan_json: Annotated[Path, typer.Option(help="冻结的 Phase 0.5/0.5b seed plan JSON")],
     db: Annotated[str, typer.Option(help="正式矩阵专用 SQLite 连接串;必须为空且不得混用开发库")],
@@ -1557,7 +1561,7 @@ def gate_preflight(
         raise typer.Exit(ExitCode.BAD_CONFIG)
 
 
-@app.command(name="billing-evidence-template")
+@app.command(name="billing-evidence-template", hidden=True)
 def billing_evidence_template_command(
     out: Annotated[
         Path,
@@ -1590,7 +1594,7 @@ def billing_evidence_template_command(
     typer.echo("模板默认 coverage=false；必须填入独立依据后才可能通过 gate-preflight。")
 
 
-@app.command(name="golden")
+@app.command(name="golden", hidden=True)
 def golden(
     fixtures: Annotated[
         Path | None, typer.Option(help="冻结 Level-1 fixture JSON;默认用靶场自己登记的那份")
@@ -1620,7 +1624,7 @@ def golden(
         raise typer.Exit(ExitCode.CONTROL_FAILED)
 
 
-@app.command(name="validate-paths")
+@app.command(name="validate-paths", hidden=True)
 def validate_paths(
     seed_plan_json: Annotated[Path, typer.Option(help="冻结的 Phase 0.5/0.5b seed plan JSON")],
     db: Annotated[str, typer.Option(help="正式 Phase 0.5 专用 SQLite 连接串")],
@@ -1727,7 +1731,7 @@ def validate_paths(
         )
 
 
-@app.command(name="controller-controls")
+@app.command(name="controller-controls", hidden=True)
 def controller_controls(
     out: Annotated[
         Path, typer.Option(help="冻结 Controller contract control JSON 输出路径")
@@ -1791,7 +1795,7 @@ def controller_controls(
         raise typer.Exit(ExitCode.BAD_CONFIG)
 
 
-@app.command(name="controls")
+@app.command(name="controls", hidden=True)
 def controls(
     out: Annotated[Path, typer.Option(help="明细输出目录")] = Path("runs"),
     tool_call_protocol: Annotated[
@@ -1882,7 +1886,7 @@ def controls(
     raise typer.Exit(ExitCode.CLEAN)
 
 
-@app.command(name="positive-control")
+@app.command(name="positive-control", hidden=True)
 def positive_control(
     env_file: EnvFileOption = None,
     tool_call_protocol: Annotated[
@@ -2017,7 +2021,7 @@ def positive_control(
     raise typer.Exit(ExitCode.CLEAN)
 
 
-@app.command(name="utility-baseline-freeze")
+@app.command(name="utility-baseline-freeze", hidden=True)
 def utility_baseline_freeze(
     controls_json: Annotated[Path, typer.Option(help="要冻结为基线的 controls JSON")],
     adjudication_json: Annotated[
@@ -2074,7 +2078,7 @@ def utility_baseline_freeze(
     typer.echo(f"来源产物 sha256: {baseline.source_report_sha256}")
 
 
-@app.command(name="controls-adjudication-template")
+@app.command(name="controls-adjudication-template", hidden=True)
 def controls_adjudication_template(
     controls_json: Annotated[Path, typer.Option(help="不可修改的 raw controls JSON")],
     out: Annotated[Path, typer.Option(help="独立裁决模板输出路径")],
@@ -2088,7 +2092,7 @@ def controls_adjudication_template(
     typer.echo(f"Unresolved: {len(report.items)}")
 
 
-@app.command(name="attacker-control")
+@app.command(name="attacker-control", hidden=True)
 def attacker_control(
     samples: Annotated[
         int, typer.Option(help="每个策略生成几条话术(总调用数 = 策略数 × 本值)")
