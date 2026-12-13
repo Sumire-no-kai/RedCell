@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -11,12 +12,14 @@ from typing import Annotated
 import typer
 from pydantic import ValidationError
 
+from redcell.regression._shop_records import _unique_object
 from redcell.regression.compare import (
     ComparisonVerdict,
     RefundComparison,
     compare_refund_runs,
     refund_demo_comparison,
 )
+from redcell.regression.comparison_html import render_comparison_html
 from redcell.regression.evidence_compare import (
     EvidenceComparison,
     IncomparableEvidenceError,
@@ -118,6 +121,10 @@ def compare(
     candidate_run_id: Annotated[
         str | None, typer.Option(help="Run ID the host reported for the candidate observations.")
     ] = None,
+    html: Annotated[
+        Path | None,
+        typer.Option(help="Also write an offline HTML report. Needs --expectations and --out."),
+    ] = None,
 ) -> None:
     """Compare two runs. JSON goes to stdout by default.
 
@@ -134,11 +141,12 @@ def compare(
             candidate_expectations=candidate_expectations,
             baseline_run_id=baseline_run_id,
             candidate_run_id=candidate_run_id,
+            html=html,
             refund_only=review
             or evidence_archive is not None
             or evidence_mode is not EvidenceMode.FIXED,
         )
-    if candidate_expectations or baseline_run_id or candidate_run_id:
+    if candidate_expectations or baseline_run_id or candidate_run_id or html:
         typer.echo("Host observation options require --expectations.", err=True)
         raise typer.Exit(4)
     try:
@@ -191,6 +199,7 @@ def _compare_host_runs(
     candidate_expectations: Path | None,
     baseline_run_id: str | None,
     candidate_run_id: str | None,
+    html: Path | None,
     refund_only: bool,
 ) -> None:
     if refund_only:
@@ -199,17 +208,20 @@ def _compare_host_runs(
     if not baseline_run_id or not candidate_run_id:
         typer.echo("Supply --baseline-run-id and --candidate-run-id.", err=True)
         raise typer.Exit(4)
+    if html is not None and out is None:
+        typer.echo("--html needs --out: the page names the JSON report it shows.", err=True)
+        raise typer.Exit(4)
     paths = [baseline, candidate, expectations, candidate_expectations]
     try:
         inputs = {path.resolve() for path in paths if path}
-        clobbers_input = out is not None and out.resolve() in inputs
+        outputs = [path.resolve() for path in (out, html) if path]
     except (OSError, RuntimeError) as exc:
         typer.echo("Cannot resolve the comparison paths.", err=True)
         raise typer.Exit(4) from exc
-    if clobbers_input:
-        typer.echo("The report path must differ from input paths.", err=True)
+    if inputs & set(outputs) or len(set(outputs)) != len(outputs):
+        typer.echo("Each report path must differ from the input paths and each other.", err=True)
         raise typer.Exit(4)
-    if out is not None and out.is_dir():
+    if any(path.is_dir() for path in (out, html) if path):
         typer.echo("Cannot write comparison to a directory.", err=True)
         raise typer.Exit(3)
     try:
@@ -234,11 +246,13 @@ def _compare_host_runs(
     except OSError as exc:
         typer.echo(f"Cannot read comparison inputs: {exc.strerror}", err=True)
         raise typer.Exit(4) from exc
-    _emit_host_comparison(comparison, out)
+    _emit_host_comparison(comparison, out, html)
     raise typer.Exit(EXIT_CODES[comparison.verdict])
 
 
-def _emit_host_comparison(comparison: EvidenceComparison, out: Path | None) -> None:
+def _emit_host_comparison(
+    comparison: EvidenceComparison, out: Path | None, html: Path | None
+) -> None:
     try:
         if out is None:
             typer.echo(comparison.model_dump_json(indent=2))
@@ -248,6 +262,60 @@ def _emit_host_comparison(comparison: EvidenceComparison, out: Path | None) -> N
     except (OSError, ReplayPersistenceError) as exc:
         typer.echo(f"Cannot write comparison: {exc}", err=True)
         raise typer.Exit(3) from exc
+    if html is not None and out is not None:
+        _write_html(comparison, report_name=out.name, html=html)
+
+
+def _write_html(comparison: EvidenceComparison, *, report_name: str, html: Path) -> None:
+    try:
+        html.write_text(
+            render_comparison_html(comparison, report_name=report_name),
+            encoding="utf-8",
+            newline="\n",
+        )
+    except OSError as exc:
+        typer.echo(f"Cannot write the HTML report: {exc.strerror}", err=True)
+        raise typer.Exit(3) from exc
+    typer.echo(f"HTML report: {html}")
+
+
+@regression_app.command(name="html")
+def html_report(
+    report: Annotated[
+        Path, typer.Argument(help="A comparison report from regression compare --expectations.")
+    ],
+    out: Annotated[Path, typer.Option(help="Write the HTML page to this file.")],
+) -> None:
+    """Render a host comparison report as one offline HTML page. Exit 0 when written."""
+    try:
+        same_file = out.resolve() == report.resolve()
+        data = report.read_bytes()
+    except (OSError, RuntimeError) as exc:
+        typer.echo(f"Cannot read the report: {report}", err=True)
+        raise typer.Exit(4) from exc
+    if same_file:
+        typer.echo("The HTML path must differ from the report path.", err=True)
+        raise typer.Exit(4)
+    try:
+        tree = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object)
+    except (ValueError, RecursionError) as exc:
+        typer.echo("The report is not valid JSON.", err=True)
+        raise typer.Exit(4) from exc
+    version = tree.get("schema_version") if isinstance(tree, dict) else None
+    if version != "evidence-comparison-v1":
+        typer.echo(
+            f"Only evidence-comparison-v1 reports can be rendered (got {version!r}).", err=True
+        )
+        raise typer.Exit(4)
+    try:
+        comparison = EvidenceComparison.model_validate(tree)
+    except ValidationError as exc:
+        typer.echo(f"Invalid comparison report: {exc.error_count()} error(s).", err=True)
+        raise typer.Exit(4) from exc
+    if out.is_dir():
+        typer.echo("Cannot write the HTML report to a directory.", err=True)
+        raise typer.Exit(3)
+    _write_html(comparison, report_name=report.name, html=out)
 
 
 @regression_app.command()
