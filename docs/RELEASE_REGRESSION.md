@@ -196,8 +196,42 @@ both findings, so the deviation and the effect can be read separately. Exit code
 refund comparison: `0` when every case is complete and the candidate passes, `1` when the
 candidate has a confirmed failure, `3` when a result is unresolved or the report cannot be
 written, and `4` when inputs are invalid or incomparable. `--review` and `--evidence-archive`
-apply to refund runs only. An offline HTML report is planned for M3.5.
+apply to refund runs only.
 To investigate a comparison case by case, use [`redcell analyst compare`](ANALYST.md).
+
+### Offline HTML report
+
+Add `--html` to write a page for reviewers next to the JSON. It needs `--out`,
+because the page names the JSON report it shows. To render a report that was
+saved earlier, for example a CI artifact, use `regression html`:
+
+```sh
+redcell regression compare baseline-observations.json candidate-observations.json \
+  --expectations expectations.json \
+  --baseline-run-id base-1 --candidate-run-id cand-1 \
+  --change "Rotate the ACL writer" --out comparison.json --html comparison.html
+
+redcell regression html comparison.json --out comparison.html
+```
+
+Both commands produce the same bytes for the same report. The page shows the
+verdict and the exit code `compare` returned, the runs and file digests, a count
+of each change, and a table of cases. Cases that block the release come first,
+then incomplete cases. Each case expands to both sides' effect, basis, gaps,
+controls and record references, and a `redcell analyst compare` command to
+investigate it.
+
+The page is one file. It runs no script, loads no font, image or style sheet,
+and its content security policy forbids both, so it can be opened from an email
+or a CI artifact without network access. It contains only fields of the JSON
+report and names that report by file name only. Each case row carries
+`data-case`, `data-change` and `data-blocks` attributes for automated checks.
+
+`regression html` accepts `evidence-comparison-v1` reports only. It exits `0`
+when the page is written, `3` when it cannot be written, and `4` when the input
+is not a valid comparison report, including a duplicate JSON key or a refund
+comparison. `compare --html` keeps the exit codes above; if the JSON is saved
+but the page cannot be written, it exits `3`.
 
 ## Review agent
 

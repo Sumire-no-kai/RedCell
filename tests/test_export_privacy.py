@@ -2,8 +2,8 @@
 
 Every file a user can write or share is produced here and scanned. The ShopAgent host keeps
 account names, amounts, currencies, order statuses and message bodies to itself. None of them may
-reach the host export, the comparison report, an Analyst session record or the CLI output. In
-live mode the API key must not reach any output either.
+reach the host export, the comparison report or its HTML page, an Analyst session record or the
+CLI output. In live mode the API key must not reach any output either.
 """
 
 import json
@@ -79,6 +79,8 @@ def exports(tmp_path_factory) -> dict[str, str]:
         "Privacy check",
         "--out",
         work / "comparison.json",
+        "--html",
+        work / "comparison.html",
     )
     texts["analyst compare stdout"] = invoke(
         "analyst",
@@ -113,6 +115,7 @@ def exports(tmp_path_factory) -> dict[str, str]:
     for name in (
         "base-1.json",
         "comparison.json",
+        "comparison.html",
         "session-compare.json",
         "session-run.json",
         "demo.json",
@@ -124,6 +127,7 @@ def exports(tmp_path_factory) -> dict[str, str]:
 def test_the_scanned_exports_are_complete(exports):
     # Guard against a vacuous scan: each export holds the content a reader would share.
     assert "existing_failure" in exports["comparison.json"]
+    assert 'data-change="existing_failure"' in exports["comparison.html"]
     assert "blocks release" in exports["analyst compare stdout"]
     assert "delivery_check deny" in exports["analyst run stdout"]
     assert json.loads(exports["session-run.json"])["answers"][0]["facts"]
