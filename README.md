@@ -85,6 +85,10 @@ For saved cancellation runs, supply an approved `--evidence-archive` to
 `regression compare`. Fixed lookup works offline and the report includes the
 archive fingerprint and recovery steps. [Archive input and usage](docs/RELEASE_REGRESSION.md#recover-missing-refund-evidence)
 
+To compare two runs of your own application, export its records in the
+[v3 evidence contract](docs/EVIDENCE_V3.md) and pass the frozen expectations
+with `--expectations`. [Compare two host runs](docs/RELEASE_REGRESSION.md#compare-two-host-runs)
+
 ## Research history
 
 The research runtime includes two local arenas, SQLite traces and single-run
