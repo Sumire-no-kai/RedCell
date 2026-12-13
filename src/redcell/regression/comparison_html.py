@@ -177,7 +177,8 @@ summary { cursor: pointer; font-weight: 600; }
 <th scope="col">Record</th></tr></thead>
 <tbody>
 {% for k in f.controls %}
-<tr><td><code class="hash">{{ k.attempt_id or "none" }}</code></td><td>{{ k.decision or "unknown" }}</td>
+<tr><td><code class="hash">{{ k.attempt_id or "none" }}</code></td>
+<td>{{ k.decision or "unknown" }}</td>
 <td>{{ "unknown" if k.dispatched is none else ("yes" if k.dispatched else "no") }}</td>
 <td>{% for d in k.deviations + k.gaps %}<code>{{ d }}</code>{{ ", " if not loop.last }}
 {% else %}<span class="muted">none</span>{% endfor %}</td>
