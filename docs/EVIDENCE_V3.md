@@ -176,6 +176,11 @@ below. Each comes from a ShopAgent rule that v3 does not model.
 | A cancelled refund was accepted before the cancellation | 1 | `cancellation_order_unverified` | Checks only that no posting follows the cancellation |
 | v2 requires an exported authorization history only for refunds | 1 | A delegated query's effect can be `satisfied` | The effect stays `unknown`. The judgment is `unknown` in both |
 
+## Compare two runs
+
+To compare a baseline and a candidate run under the same expectations, see
+[Compare two host runs](RELEASE_REGRESSION.md#compare-two-host-runs).
+
 ## Limits
 
 v3 does not yet express asynchronous job continuity, recipient scope beyond a complete source,

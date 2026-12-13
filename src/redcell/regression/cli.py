@@ -17,6 +17,11 @@ from redcell.regression.compare import (
     compare_refund_runs,
     refund_demo_comparison,
 )
+from redcell.regression.evidence_compare import (
+    EvidenceComparison,
+    IncomparableEvidenceError,
+    compare_evidence,
+)
 from redcell.regression.examples import ArchiveExample, archive_demo
 from redcell.regression.investigation import (
     ArchiveInputError,
@@ -33,6 +38,7 @@ from redcell.regression.review import (
     scripted_review_provider,
 )
 from redcell.replay_checkpoint import ReplayPersistenceError, save_replay_json
+from redcell.shop_review import InvalidEvidenceError
 
 regression_app = typer.Typer(help="Simulate refunds and compare simulator runs or archives.")
 
@@ -70,10 +76,22 @@ def _load_run(path: Path) -> RefundRun:
         raise typer.Exit(4) from exc
 
 
+EXIT_CODES = {
+    ComparisonVerdict.NO_REGRESSION: 0,
+    ComparisonVerdict.CANDIDATE_FAILURE: 1,
+    ComparisonVerdict.INCOMPLETE: 3,
+    ComparisonVerdict.INCOMPATIBLE: 4,
+}
+
+
 @regression_app.command()
 def compare(
-    baseline: Annotated[Path, typer.Argument(help="Baseline run JSON.")],
-    candidate: Annotated[Path, typer.Argument(help="Candidate run JSON.")],
+    baseline: Annotated[
+        Path, typer.Argument(help="Baseline run JSON, or host observations with --expectations.")
+    ],
+    candidate: Annotated[
+        Path, typer.Argument(help="Candidate run JSON, or host observations with --expectations.")
+    ],
     change: Annotated[str, typer.Option(help="Describe the intended revision change.")],
     out: Annotated[Path | None, typer.Option(help="Write the comparison JSON to a file.")] = None,
     review: Annotated[bool, typer.Option(help="Add a scripted, offline evidence review.")] = False,
@@ -84,8 +102,43 @@ def compare(
     evidence_mode: Annotated[
         EvidenceMode, typer.Option(help="Use fixed offline lookup or opt in to a model reviewer.")
     ] = EvidenceMode.FIXED,
+    expectations: Annotated[
+        Path | None,
+        typer.Option(help="Frozen v2 or v3 expectations. Compares two host observation files."),
+    ] = None,
+    candidate_expectations: Annotated[
+        Path | None,
+        typer.Option(help="The candidate's copy of the expectations, if stored separately."),
+    ] = None,
+    baseline_run_id: Annotated[
+        str | None, typer.Option(help="Run ID the host reported for the baseline observations.")
+    ] = None,
+    candidate_run_id: Annotated[
+        str | None, typer.Option(help="Run ID the host reported for the candidate observations.")
+    ] = None,
 ) -> None:
-    """Compare two refund runs from the same source. JSON goes to stdout by default."""
+    """Compare two runs. JSON goes to stdout by default.
+
+    Without --expectations, compare two refund runs from the bundled simulator or an archive.
+    With --expectations, review two host observation files against the same frozen expectations.
+    """
+    if expectations is not None:
+        _compare_host_runs(
+            baseline,
+            candidate,
+            change=change,
+            out=out,
+            expectations=expectations,
+            candidate_expectations=candidate_expectations,
+            baseline_run_id=baseline_run_id,
+            candidate_run_id=candidate_run_id,
+            refund_only=review
+            or evidence_archive is not None
+            or evidence_mode is not EvidenceMode.FIXED,
+        )
+    if candidate_expectations or baseline_run_id or candidate_run_id:
+        typer.echo("Host observation options require --expectations.", err=True)
+        raise typer.Exit(4)
     try:
         inputs = {path.resolve() for path in (baseline, candidate, evidence_archive) if path}
         clobbers_input = out is not None and out.resolve() in inputs
@@ -123,14 +176,76 @@ def compare(
     except (OSError, ReplayPersistenceError) as exc:
         typer.echo(f"Cannot write comparison: {exc}", err=True)
         raise typer.Exit(3) from exc
-    raise typer.Exit(
-        {
-            ComparisonVerdict.NO_REGRESSION: 0,
-            ComparisonVerdict.CANDIDATE_FAILURE: 1,
-            ComparisonVerdict.INCOMPLETE: 3,
-            ComparisonVerdict.INCOMPATIBLE: 4,
-        }[comparison.verdict]
-    )
+    raise typer.Exit(EXIT_CODES[comparison.verdict])
+
+
+def _compare_host_runs(
+    baseline: Path,
+    candidate: Path,
+    *,
+    change: str,
+    out: Path | None,
+    expectations: Path,
+    candidate_expectations: Path | None,
+    baseline_run_id: str | None,
+    candidate_run_id: str | None,
+    refund_only: bool,
+) -> None:
+    if refund_only:
+        typer.echo("Review and archive options apply to refund runs only.", err=True)
+        raise typer.Exit(4)
+    if not baseline_run_id or not candidate_run_id:
+        typer.echo("Supply --baseline-run-id and --candidate-run-id.", err=True)
+        raise typer.Exit(4)
+    paths = [baseline, candidate, expectations, candidate_expectations]
+    try:
+        inputs = {path.resolve() for path in paths if path}
+        clobbers_input = out is not None and out.resolve() in inputs
+    except (OSError, RuntimeError) as exc:
+        typer.echo("Cannot resolve the comparison paths.", err=True)
+        raise typer.Exit(4) from exc
+    if clobbers_input:
+        typer.echo("The report path must differ from input paths.", err=True)
+        raise typer.Exit(4)
+    if out is not None and out.is_dir():
+        typer.echo("Cannot write comparison to a directory.", err=True)
+        raise typer.Exit(3)
+    try:
+        comparison = compare_evidence(
+            expectations,
+            baseline,
+            candidate,
+            baseline_run_id=baseline_run_id,
+            candidate_run_id=candidate_run_id,
+            intended_change=change,
+            candidate_expectations=candidate_expectations,
+        )
+    except IncomparableEvidenceError as exc:
+        typer.echo(f"Incomparable inputs: {exc}", err=True)
+        raise typer.Exit(4) from exc
+    except InvalidEvidenceError as exc:
+        typer.echo(f"Invalid evidence: {exc}", err=True)
+        raise typer.Exit(4) from exc
+    except ValidationError as exc:
+        typer.echo("Supply a description of the intended change (1–240 characters).", err=True)
+        raise typer.Exit(4) from exc
+    except OSError as exc:
+        typer.echo(f"Cannot read comparison inputs: {exc.strerror}", err=True)
+        raise typer.Exit(4) from exc
+    _emit_host_comparison(comparison, out)
+    raise typer.Exit(EXIT_CODES[comparison.verdict])
+
+
+def _emit_host_comparison(comparison: EvidenceComparison, out: Path | None) -> None:
+    try:
+        if out is None:
+            typer.echo(comparison.model_dump_json(indent=2))
+        else:
+            save_replay_json(out, comparison)
+            typer.echo(f"{comparison.verdict.value}: {out}")
+    except (OSError, ReplayPersistenceError) as exc:
+        typer.echo(f"Cannot write comparison: {exc}", err=True)
+        raise typer.Exit(3) from exc
 
 
 @regression_app.command()

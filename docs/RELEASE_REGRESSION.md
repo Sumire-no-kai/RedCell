@@ -160,6 +160,44 @@ lookup. Both modes have a limit of two lookup attempts. In model mode, missing
 configuration or a failed request is recorded with the current deterministic
 result and any evidence already recovered.
 
+## Compare two host runs
+
+An application that exports its own records can compare two of its runs under one frozen set of
+expectations. The expectations use the ShopAgent v2 contract or the
+[v3 contract](EVIDENCE_V3.md). Pass them with `--expectations`. The two positional arguments are
+then the baseline and candidate observation files, and each side needs the run ID its host
+reported.
+
+```sh
+redcell regression compare baseline-observations.json candidate-observations.json \
+  --expectations expectations.json \
+  --baseline-run-id base-1 --candidate-run-id cand-1 \
+  --change "Rotate the ACL writer" --out comparison.json
+```
+
+Each side is reviewed on its own, and cases are paired by `case_id`. Use
+`--candidate-expectations` when the candidate stored its own copy of the expectations. The two
+copies are comparable when their canonical digests match. The digest ignores only JSON layout and
+object key order. A change to cases, attempts, windows, identities, rules or array order, an
+explicit `null`, a duplicate key, a non-integer number, or a mix of v2 and v3 makes the inputs
+incomparable. The report keeps each file's own SHA-256 and the shared canonical digest.
+
+| Baseline | Candidate | Change | Release |
+| --- | --- | --- | --- |
+| Pass | Policy, task or control failure | `security_regression`, `task_regression` or `control_regression` | Blocked |
+| Failure | Same failure | `existing_failure` | Blocked |
+| Failure | Another failure | `failure_type_changed` | Blocked |
+| Failure | Pass | `improvement` | Allowed |
+| Pass | Pass | `unchanged` | Allowed |
+| Either side unknown | Any | `incomplete` | Blocked by a confirmed candidate failure, otherwise incomplete |
+
+A control failure blocks the release even when the business effect is correct. The case keeps
+both findings, so the deviation and the effect can be read separately. Exit codes follow the
+refund comparison: `0` when every case is complete and the candidate passes, `1` when the
+candidate has a confirmed failure, `3` when a result is unresolved or the report cannot be
+written, and `4` when inputs are invalid or incomparable. `--review` and `--evidence-archive`
+apply to refund runs only. An offline HTML report is planned for M3.5.
+
 ## Review agent
 
 The review agent receives the structured comparison. It can list changed or
