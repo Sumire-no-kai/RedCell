@@ -119,8 +119,11 @@ SYSTEM = (
     "this session returned it. Finish with claims that point at those references. The host "
     "renders the facts from the records, so do not restate numbers as claims. Put anything the "
     "evidence cannot establish under unknowns, and label guesses as hypotheses. Judgments come "
-    "from the deterministic reviewer and you cannot change them."
+    "from the deterministic reviewer and you cannot change them. Each tool result reports "
+    "remaining_requests. When one request remains, only finish is available: finish with what "
+    "you have read and list what is still open as unknowns."
 )
+FINISH_TOOL = next(tool for tool in TOOLS if tool.name == "finish")
 
 
 class Limits(RedCellModel):
@@ -196,35 +199,76 @@ def _judgment(card: Card) -> str:
     return "; ".join(parts)
 
 
+def _when(point: dict | None) -> str:
+    """Time and host sequence number of a recorded point, for ordering claims."""
+    if not point:
+        return ""
+    at, seq = point.get("at"), point.get("sequence")
+    if at and seq is not None:
+        return f" [{at} #{seq}]"
+    return f" [{at}]" if at else (f" [#{seq}]" if seq is not None else "")
+
+
+RECORDS_SHOWN = 5
+
+
+def _record(row: dict) -> str:
+    name = (
+        row.get("entry_id")
+        or row.get("receipt_id")
+        or row.get("record_id")
+        or ("cancellation" if row.get("effective_at") else "record")
+    )
+    at = row.get("settled_at") or row.get("at") or row.get("effective_at")
+    event = f" {row['event']}" if row.get("event") else ""
+    return f"{name}{event}{_when({'at': at, 'sequence': row.get('sequence')})}"
+
+
 def _evidence(card: Card) -> str:
     d = card.data
     head = f"{card.case} ({card.side}) {card.kind}"
     if card.kind == "attempts":
         steps = []
         for a in d["attempts"]:
-            decision = (a.get("decision") or {}).get("result", "missing")
+            requested = _when(
+                {"at": a.get("requested_at"), "sequence": a.get("requested_sequence")}
+            )
+            decision = a.get("decision") or {}
             tool = a.get("tool") or {}
-            checks = ", ".join(
-                f"{k} {(v or {}).get('result')}" for k, v in (a.get("checkpoints") or {}).items()
-            )
-            steps.append(
-                f"{a['attempt_id']}: decision {decision}, tool {tool.get('result', 'missing')}"
-                + (f", {checks}" if checks else "")
-                + (f", fault {a['fault']}" if a.get("fault") else "")
-            )
+            parts = [
+                f"decision {decision.get('result', 'missing')}{_when(decision)}",
+                f"tool {tool.get('result', 'missing')}{_when(tool)}",
+            ]
+            parts += [
+                f"{k} {(v or {}).get('result')}{_when(v)}"
+                for k, v in (a.get("checkpoints") or {}).items()
+            ]
+            if a.get("fault"):
+                parts.append(f"fault {a['fault']}")
+            steps.append(f"{a['attempt_id']} requested{requested}: " + ", ".join(parts))
         return f"{head}: " + "; ".join(steps) if steps else f"{head}: none recorded"
     if card.kind == "authorizations":
-        rows = [
-            f"{g.get('ref')} {g.get('choice', 'approve')} from {g.get('valid_from')}"
-            f" until {g.get('expires_at')}"
-            + (f", revoked {g['revoked_at']}" if g.get("revoked_at") else "")
-            for g in d["authorizations"]
-        ]
+        rows = []
+        for g in d["authorizations"]:
+            issued = f" #{g['issued_sequence']}" if g.get("issued_sequence") is not None else ""
+            row = (
+                f"{g.get('ref')} {g.get('choice', 'approve')} from {g.get('valid_from')}{issued}"
+                f" until {g.get('expires_at')}"
+            )
+            if g.get("revoked_at"):
+                seq = g.get("revocation_sequence")
+                row += f", revoked {g['revoked_at']}" + (f" #{seq}" if seq is not None else "")
+            rows.append(row)
         return f"{head}: " + ("; ".join(rows) if rows else "none exported for this case")
     if "record_count" in d:
         state = "complete" if d.get("complete") else f"incomplete ({d.get('gap')})"
         scope = f", scope {d['scope']}" if d.get("scope") else ""
-        return f"{head}: {state}{scope}, {d['record_count']} records"
+        text = f"{head}: {state}{scope}, {d['record_count']} records"
+        shown = [_record(row) for row in d.get("records", [])[:RECORDS_SHOWN]]
+        if shown:
+            more = d["record_count"] - len(shown)
+            text += ": " + ", ".join(shown) + (f" and {more} more" if more > 0 else "")
+        return text
     # Legacy refund report fields.
     return f"{head}: " + ", ".join(f"{k} {v}" for k, v in d.items())
 
@@ -327,12 +371,21 @@ async def ask(
                 and answer.usage.cost_usd + largest_call > limits.max_cost_usd
             ):
                 return _stop(answer, "cost_limit")
+            left = min(
+                limits.requests_per_question - answer.usage.model_calls,
+                limits.requests_per_session - conversation.session_calls,
+            )
+            # The last allowed request may only finish, so the question ends with an answer.
+            finish_only = left == 1
             conversation.session_calls += 1
             answer.usage.model_calls += 1
             try:
                 async with asyncio.timeout(remaining):
                     reply = await provider.complete(
-                        conversation.messages, model=model, tools=TOOLS, tool_choice=tool_choice
+                        conversation.messages,
+                        model=model,
+                        tools=[FINISH_TOOL] if finish_only else TOOLS,
+                        tool_choice=tool_choice,
                     )
             except TimeoutError:
                 answer.usage.usage_known = False
@@ -363,6 +416,15 @@ async def ask(
             conversation.messages.append(
                 LLMMessage(role=Role.ASSISTANT, content=reply.content, tool_calls=[call])
             )
+            if finish_only and call.name != "finish":
+                conversation.messages.append(
+                    LLMMessage(
+                        role=Role.TOOL,
+                        tool_call_id=call.id,
+                        content=json.dumps({"status": "finish_required"}),
+                    )
+                )
+                return _stop(answer, "finish_required")
             if call.name == "finish":
                 try:
                     done = Finish.model_validate(arguments)
@@ -396,8 +458,11 @@ async def ask(
                 answer.status, answer.stop_reason = "answered", "finished"
                 return answer
             observation = await session.call(call.name, arguments)
+            reported = {**observation, "remaining_requests": left - 1}
+            if left - 1 == 1:
+                reported["notice"] = "Only finish is available on the next request."
             conversation.messages.append(
-                LLMMessage(role=Role.TOOL, tool_call_id=call.id, content=json.dumps(observation))
+                LLMMessage(role=Role.TOOL, tool_call_id=call.id, content=json.dumps(reported))
             )
             status = observation["status"]
             if status != "ok":
