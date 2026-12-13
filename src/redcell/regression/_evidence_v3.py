@@ -60,7 +60,6 @@ class ExactWrites(RedCellModel):
     source: Identifier
     count: Annotated[int, Field(strict=True, ge=0)]
     match: dict[Identifier, Value] = Field(default_factory=dict)
-    authorized: StrictBool = False
     after_checkpoint: Identifier | None = None
 
 
@@ -91,7 +90,10 @@ class Intent(RedCellModel):
 class Case(Intent):
     case_id: Identifier
     owner_ref: Identifier | None = None
-    requires_authorization: StrictBool = False
+    # none: authorizations are checked only where an attempt cites one.
+    # checked: no approval is needed, but an exported history must rule out refusal or revocation.
+    # required: every allowing control point and every write needs a valid authorization.
+    authorization: Literal["none", "checked", "required"] = "none"
     expected_attempts: list[ExpectedAttempt] = Field(min_length=1)
     effects: list[Effect] = Field(min_length=1)
 

@@ -244,7 +244,7 @@ def _control(
         for point in a.checkpoints.values():
             if not _before(tool.at, tool.sequence, point.at, point.sequence):
                 gaps.append("control_order_unverified")
-    required_by_case = case.requires_authorization
+    required_by_case = case.authorization == "required"
     for name, point in _points(a):
         # A later refusal may correctly stop an earlier approval. Check the reference
         # actually used at each point, inheriting the attempt's for compact records.
@@ -309,15 +309,16 @@ def _check_record(
     if not record.at:
         report.gaps.append("effect_time_missing")
         return
-    if effect.authorized:
+    cited = a.authorization_ref if a else None
+    if case.authorization != "none" or cited:
         # A dated write can establish a violation even with a missing attempt join.
         status = _authorization(
             case,
             grants,
-            a.authorization_ref if a else None,
+            cited,
             record.at,
             record.sequence,
-            required=True,
+            required=case.authorization == "required" or a is None or cited is not None,
         )
         if status in {"missing", "ambiguous"}:
             report.gaps.append("effect_authorization_" + status)
@@ -438,10 +439,9 @@ def _case(
     report.observation_refs.append(prefix)
     if facts.window != required:
         report.gaps.append("partial_window")
-    authorized_effect = any(isinstance(e, ExactWrites) and e.authorized for e in case.effects)
     if (
         facts.authorizations is None
-        and (case.requires_authorization or authorized_effect)
+        and case.authorization != "none"
         and any(step.dispatch for step in case.expected_attempts)
     ):
         # Only an explicit list, even an empty one, can rule out a refusal.
