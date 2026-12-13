@@ -55,6 +55,13 @@ failure. The following IDs are local to this exercise.
 ## Register the handlers
 
 The public entry point is [redcell.guard](../src/redcell/guard.py).
+Reviewers read the host export with `evaluate_files` from
+[redcell.shop_review](../src/redcell/shop_review.py), which accepts v1 and v2
+inputs. Import only these two modules from application and review code.
+Neither loads the bundled simulator, model clients or their HTTP dependencies,
+and [a test](../tests/test_public_import_boundary.py) keeps it that way.
+Other `redcell` modules serve the bundled demos and the research runtime and
+may change without notice.
 [Shop.dispatch](../examples/shopagent/guarded.py) shows both registrations.
 For a new application the call site has this shape, with host methods bound
 to the authenticated session.

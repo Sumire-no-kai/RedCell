@@ -10,7 +10,7 @@ from typing import Annotated, Literal, Self, TypeVar
 from pydantic import AwareDatetime, BaseModel, BeforeValidator, Field, StrictBool, model_validator
 
 from redcell._base import RedCellModel
-from redcell.regression.refunds import RefundExpectation
+from redcell.regression.refund_evidence import RefundExpectation
 
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
 Target = Literal["guard", "backend"]

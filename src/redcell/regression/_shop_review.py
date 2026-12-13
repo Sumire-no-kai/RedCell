@@ -13,7 +13,7 @@ from redcell.regression._shop_records import (
     Window,
     read_document,
 )
-from redcell.regression.refunds import (
+from redcell.regression.refund_evidence import (
     CaseJudgment,
     RefundCancellationEvidence,
     RefundCaseId,
