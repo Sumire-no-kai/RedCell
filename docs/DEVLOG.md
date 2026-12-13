@@ -5,6 +5,16 @@
 
 ---
 
+## 2026-12-13 · M3.4 打包与 `redcell init`
+
+### 2026-12-13 21:37 AEDT · Step 01 · 方案获批，实现 `redcell init`
+
+- 作者批准 [#137](https://github.com/Sumire-no-kai/RedCell/issues/137) 的推荐方案：仍为一个发行包、依赖不变，研究命令在帮助里隐藏；`init` 按方案生成 `.redcell/`，不生成配置文件和策略目录。工作分支 `feat/m3-4-init`，基于 `de605fe`。
+- `redcell init [目录] [--example shopagent|access|all|none]` 生成 `.redcell/README.md`、`.redcell/cases/expectations.json` 和所选示例。模板的唯一来源是仓库的 `examples/`，新增 `examples/starter/` 放入门说明和一个 v3 示例预期。构建 wheel 时，这些文件作为包数据放到 `redcell/_templates`；在源码检出中直接读取 `examples/`。
+- 写入前先检查全部目标：项目路径是文件、`.redcell` 内有符号链接、该是目录的地方是文件、该是文件的地方是目录，都在写入任何文件之前拒绝，退出码 4。已有文件一律不覆盖，报告为“已保留”或“已保留（与内置模板不同）”。写入使用排他创建，检查之后才出现的文件也不会被覆盖。写入失败退出码 3。
+- 在空目录中按生成的 README 走了一遍：示例宿主运行两次、`regression compare` 按设计退出 1（R3 既有失败）、两个调查问题都给出核实事实。
+- 新增 16 项测试：默认与四种示例选择、重复运行保留并报告改动、之后再追加示例、创建缺失的项目目录、四种路径冲突不写任何文件、`.redcell` 内的符号链接被拒且链接目标未被写入、写入失败、打包配置覆盖每个模板、入门预期是合法的 v3。全量测试 1,635 项通过，Ruff 检查、Ruff 格式检查、Black 和 diff 检查通过。命令行调整、元数据与安装验收在下一个 PR。
+
 ## 2026-12-13 · Analyst 请求明细与真实接口测试
 
 ### 2026-12-13 21:14 AEDT · Step 01 · 补上两处验证缺口

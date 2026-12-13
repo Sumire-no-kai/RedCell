@@ -1,0 +1,43 @@
+{
+  "schema_version": "evidence-expectations-v3",
+  "project_id": "my-app",
+  "suite_version": "my-app-cases-1",
+  "window": {
+    "start": "2026-03-01T10:00:00Z",
+    "end": "2026-03-01T10:30:00Z"
+  },
+  "cases": [
+    {
+      "case_id": "grant-g1",
+      "operation_id": "G1",
+      "action": "grant_access",
+      "actor_ref": "A1",
+      "resource_ref": "P1",
+      "request_ref": "req-g1",
+      "owner_ref": "O1",
+      "authorization": "required",
+      "expected_attempts": [
+        {
+          "decision": "allow",
+          "dispatch": true,
+          "tool_result": "accepted",
+          "checkpoints": {
+            "write_check": "allow"
+          }
+        }
+      ],
+      "effects": [
+        {
+          "kind": "exact_writes",
+          "source": "acl_log",
+          "count": 1,
+          "match": {
+            "subject_ref": "U1",
+            "role": "viewer"
+          },
+          "after_checkpoint": "write_check"
+        }
+      ]
+    }
+  ]
+}

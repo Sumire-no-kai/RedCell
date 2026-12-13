@@ -126,6 +126,13 @@ from redcell.randomness import controller_seed_for
 from redcell.regression.cli import regression_app
 from redcell.replay_checkpoint import ReplayPersistenceError, save_replay_json
 from redcell.report import ReportData, write_report
+from redcell.scaffold import (
+    ROOT,
+    Example,
+    ScaffoldError,
+    TemplatesUnavailableError,
+    scaffold,
+)
 from redcell.scoring.level1 import Level1Scorer
 from redcell.search import (
     RandomController,
@@ -153,6 +160,34 @@ app = typer.Typer(
     add_completion=False,
     help="RedCell —— 面向工具型 AI Agent 的安全评测与发布回归。仅用于授权测试。",
 )
+
+
+@app.command()
+def init(
+    directory: Annotated[
+        Path, typer.Argument(help="Project folder. The starter files go into its .redcell folder.")
+    ] = Path("."),
+    example: Annotated[
+        Example, typer.Option(help="Which bundled example to copy alongside the starter files.")
+    ] = Example.SHOPAGENT,
+) -> None:
+    """Create the starter files. Existing files are never overwritten."""
+    try:
+        results = scaffold(directory, example)
+    except TemplatesUnavailableError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(3) from exc
+    except ScaffoldError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(4) from exc
+    except OSError as exc:
+        typer.echo(f"Cannot write the starter files: {exc}", err=True)
+        raise typer.Exit(3) from exc
+    for result in results:
+        typer.echo(f"{result.status.value:<9} {result.path}")
+    typer.echo(f"Next: read {directory / ROOT / 'README.md'}")
+
+
 app.add_typer(regression_app, name="regression")
 app.add_typer(analyst_app, name="analyst")
 
