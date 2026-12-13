@@ -40,7 +40,9 @@ from redcell.regression.review import (
 from redcell.replay_checkpoint import ReplayPersistenceError, save_replay_json
 from redcell.shop_review import InvalidEvidenceError
 
-regression_app = typer.Typer(help="Simulate refunds and compare simulator runs or archives.")
+regression_app = typer.Typer(
+    help="Compare two runs of an application, or run the bundled refund simulator."
+)
 
 
 @regression_app.command()

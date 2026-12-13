@@ -15,9 +15,8 @@ leave the ledger untouched?
 
 | Stage | Scope |
 | --- | --- |
-| **Available today** | Run the [offline refund comparison](docs/RELEASE_REGRESSION.md) with the bundled simulator or check trusted archive records for settlement after cancellation. Inspect versioned JSON and an optional scripted review. |
-| **Python SDK** | [Run ShopAgent with Guard](docs/SHOPAGENT_GUARD.md). Check owner-confirmed refunds and delegated status queries against a local ledger and receiving inbox. |
-| **Planned for v0.1** | Package the developer workflow and compare independent application releases in CI with JSON and offline HTML reports. |
+| **Available today** | Install from GitHub and run `redcell init` for a runnable example. Route tool calls through [Guard](docs/SHOPAGENT_GUARD.md), describe expected outcomes in the [v3 evidence contract](docs/EVIDENCE_V3.md), [compare two runs](docs/RELEASE_REGRESSION.md#compare-two-host-runs) and ask [Analyst](docs/ANALYST.md) why a case failed. Everything runs offline by default. |
+| **Planned for v0.1** | Offline HTML reports, a CI example, turning a confirmed incident into a reviewed case, and first-time user testing. |
 | **Under consideration** | A self-hosted gateway, web console, investigation workspace and security control plane. Onboarding results from v0.1 will guide the decision to build the gateway. |
 
 The [product roadmap](docs/PRODUCT_ROADMAP.md#delivery-order) defines the
@@ -25,18 +24,34 @@ three v0.1 milestones and the [acceptance criteria](docs/PRODUCT_ROADMAP.md#v01-
 
 ## Quick start
 
-The demo runs a local baseline and compares it with clearly labeled synthetic
-candidate observations. It shows how to trace a security regression and a
-normal-task regression to the corresponding case records.
+Install RedCell into a Python 3.11+ environment. It is not on PyPI yet.
 
 ```bash
-git clone https://github.com/Sumire-no-kai/RedCell.git
-cd RedCell
 python -m venv .venv
 # macOS or Linux
 source .venv/bin/activate
 # Windows PowerShell: .venv/Scripts/Activate.ps1
-python -m pip install -e ".[dev]"
+python -m pip install "git+https://github.com/Sumire-no-kai/RedCell"
+redcell init
+```
+
+`redcell init` creates `.redcell/` with a starter case for your own
+application and a simulated shop to try first. It never overwrites a file you
+changed. Follow `.redcell/README.md` to run the shop twice, compare the two
+runs and ask why a case failed. The comparison exits with `1` on purpose: the
+example contains one refund that is accepted but never posted.
+
+`redcell --help` lists `init`, `regression` and `analyst`. The research
+commands still work but are hidden. Supported Python imports are
+`redcell.guard`, `redcell.shop_review` and `redcell.analyst`. Other modules
+may change without notice.
+
+### Refund demo
+
+The bundled refund simulator compares a local baseline with clearly labeled
+synthetic candidate observations.
+
+```bash
 redcell regression demo --out runs/refund-demo.json
 ```
 
@@ -120,7 +135,9 @@ recorded cases, configuration, and available evidence. See the
 
 ## Contributing
 
-The test suite runs offline with scripted providers. For a focused check of
+For development, clone the repository and install it in editable mode with
+`python -m pip install -e ".[dev]"`. The test suite runs offline with
+scripted providers. For a focused check of
 the refund workflow, run `python -m pytest -p no:cacheprovider tests/test_refund_*.py`
 in a shell that expands wildcards. These tests cover simulator evidence,
 cancellation records, comparisons, archive lookup and scripted review.
@@ -136,6 +153,10 @@ python -m ruff check .
 python -m ruff format --check .
 python -m black --check src tests
 ```
+
+Before a release, `python scripts/install_acceptance.py` builds the wheel,
+installs it into a fresh environment and runs the first-time flow with the
+installed package only. It needs access to the package index.
 
 Report suspected vulnerabilities in RedCell privately as described in the
 [security policy](SECURITY.md).

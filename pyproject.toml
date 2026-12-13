@@ -9,6 +9,19 @@ description = "Security verification and regression review for tool-using AI age
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
+keywords = ["ai-agents", "agent-security", "authorization", "regression-testing", "evidence"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Topic :: Software Development :: Testing",
+]
 dependencies = [
     "pydantic>=2.7",
     "pydantic-settings>=2.2",
@@ -20,6 +33,11 @@ dependencies = [
     # 且它的 MockTransport 让 provider 测试可以完全不联网。
     "httpx>=0.27",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Sumire-no-kai/RedCell"
+Documentation = "https://github.com/Sumire-no-kai/RedCell/tree/master/docs"
+Issues = "https://github.com/Sumire-no-kai/RedCell/issues"
 
 [project.scripts]
 redcell = "redcell.cli:main"
