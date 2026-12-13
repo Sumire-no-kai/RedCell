@@ -89,6 +89,10 @@ To compare two runs of your own application, export its records in the
 [v3 evidence contract](docs/EVIDENCE_V3.md) and pass the frozen expectations
 with `--expectations`. [Compare two host runs](docs/RELEASE_REGRESSION.md#compare-two-host-runs)
 
+To ask why a case failed or whether a failure is new, run
+[`redcell analyst`](docs/ANALYST.md) on a run or a comparison. It works offline by
+default, cites every fact it states, and does not change any verdict.
+
 ## Research history
 
 The research runtime includes two local arenas, SQLite traces and single-run

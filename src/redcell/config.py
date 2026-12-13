@@ -222,6 +222,13 @@ class ReviewerSettings(ProviderSettings):
     omit_max_tokens: bool = True
 
 
+class AnalystSettings(ProviderSettings):
+    """Opt-in model for the read-only Analyst. It never borrows another role's settings."""
+
+    model_config = _ENV | SettingsConfigDict(env_prefix="REDCELL_ANALYST_")
+    temperature: float = 0.0
+
+
 class ControllerSettings(ProviderSettings):
     """独立的策略选择模型位；不能静默借用 target 或 attacker 配置。"""
 

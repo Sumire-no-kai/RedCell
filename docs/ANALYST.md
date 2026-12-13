@@ -1,0 +1,95 @@
+# RedCell Analyst
+
+Analyst answers questions about reviewed evidence, such as "Why was this status not delivered?"
+or "Is this failure new in the candidate?". It reads one card at a time and cites what it read.
+It can only read. Judgments come from the deterministic reviewers, and the release decision
+always comes from `regression compare`. Analyst cannot change either.
+
+## Investigate one run
+
+```sh
+redcell analyst run --expectations expectations.json --observations observations.json \
+  --run-id base-1 --question "Why was Q1 not delivered?"
+```
+
+`--operation Q1` limits the session to one operation. Repeat `--question` for follow-up questions.
+Without `--question`, Analyst reads questions from standard input, one per line. In that mode:
+
+- `/evidence S2` shows where a reference points;
+- `/exit` ends the session.
+
+```text
+Q: Why was Q1 not delivered?
+Facts (rendered by the host from the cited records):
+  [S1] revoked-after-read (single): judgment pass; effect satisfied; observed 0
+  [S2] revoked-after-read (single) delivery: complete, scope all_recipients, 0 records
+  [S3] revoked-after-read (single) attempts: …: decision allow, tool read, delivery_check deny
+  [S4] revoked-after-read (single) authorizations: … revoked 2026-01-01T10:04:00+00:00
+Status: answered. Reads 4, provider requests 6, tokens 0+0, cost US$0.0000
+```
+
+## Investigate a comparison
+
+```sh
+redcell analyst compare --report comparison.json \
+  --baseline-observations baseline.json --candidate-observations candidate.json \
+  --question "Is R3 a new failure?"
+```
+
+The report comes from [`regression compare`](RELEASE_REGRESSION.md#compare-two-host-runs). Analyst
+also accepts the legacy refund comparison and demo reports. Supply observation files to make raw
+records readable. Each file must match the digest recorded in the report. Without them, only the
+judgments in the report are readable. A version change is stated only when both sides of the
+case were read.
+
+## How answers are checked
+
+| Part of the answer | Where it comes from |
+| --- | --- |
+| Facts | Rendered by the host from records read in this session. Each fact lists its references |
+| Explanation and hypotheses | Written by the model. Shown as unverified |
+| Unknowns | Questions the model says the evidence cannot settle |
+| Rejected claims | Claims citing a reference that was not read, or a record of the wrong kind |
+
+A reference such as `S2` names one card from this session. The card is bound to the SHA-256 and
+JSON Pointer of the bytes it came from. References from another session are not accepted.
+`--out session.json` writes the answers, the citation for every reference, every read with its
+Guard decision and audit reference, and whether the input files were unchanged afterwards.
+
+Every read passes through a Guard instance of its own. A case outside the session, a side the
+session does not have, or a source that does not exist is denied and audited before dispatch.
+
+## Providers
+
+| `--provider` | Behaviour |
+| --- | --- |
+| `fixed` (default) | Model-free baseline. It picks the case named in the question, or the first notable case. It reads up to four cards in a fixed order and cites them all. It works offline and costs nothing |
+| `replay` | Plays back recorded tool calls from `--replay FILE`, a JSON object with a `turns` list |
+| `live` | A configured OpenAI-compatible model |
+
+Live mode reads `REDCELL_ANALYST_PROVIDER`, `REDCELL_ANALYST_BASE_URL`, `REDCELL_ANALYST_API_KEY`
+and `REDCELL_ANALYST_MODEL` from the environment or `.env`. It never uses another role's settings.
+Before any request it states which service and model will receive the questions and the evidence
+cards. It sends nothing unless you pass `--allow-send`. `--max-cost` sets a cost cap. If you set
+it without all three `REDCELL_ANALYST_*_USD_PER_MTOK` rates, no request is sent. Before each
+request, the costliest request so far is reserved against the cap.
+
+## Limits and stop reasons
+
+Each question allows 8 provider requests and 90 seconds, and a session allows 24 requests. A
+question stops, keeps the facts verified so far and records the reason when any of these happen:
+
+| Category | Stop reasons |
+| --- | --- |
+| Malformed turn | `no_tool_call`, `multiple_tool_calls`, `invalid_arguments`, `unknown_tool` |
+| Read problem | `tool_denied`, `unavailable` (audit or source), `repeated_without_progress` |
+| Limits | `request_limit`, `session_limit`, `timeout`, `cost_unverifiable`, `cost_limit` |
+| Other | `provider_error`, `cancelled`, `unsupported_claim` |
+
+The command exits with `0` when every question was answered and the inputs were unchanged, `3`
+when a question stopped, no question was asked or an input changed, and `4` when the inputs or
+provider options are invalid. Use `regression compare` exit codes for release decisions.
+
+The quality of real models is not yet measured. The offline evaluation protocol compares fixed
+lookup, single-pass answers and multi-step investigation on the same evidence. The first live
+trial needs separate approval of the service, model, fields sent and budget.

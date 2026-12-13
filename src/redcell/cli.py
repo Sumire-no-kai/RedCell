@@ -19,6 +19,7 @@ from typing import Annotated
 
 import typer
 
+from redcell.analyst.cli import analyst_app
 from redcell.arena.definition import ArenaDefinition
 from redcell.arena.registry import DEFAULT_ARENA_ID, arena_for_run, get_arena, recorded_identity
 from redcell.arena.support_agent import (
@@ -153,6 +154,7 @@ app = typer.Typer(
     help="RedCell —— 面向工具型 AI Agent 的安全评测与发布回归。仅用于授权测试。",
 )
 app.add_typer(regression_app, name="regression")
+app.add_typer(analyst_app, name="analyst")
 
 OFFLINE_NOTICE = (
     "本次运行使用脚本化的离线 provider,目标模型并未参与决策。"
