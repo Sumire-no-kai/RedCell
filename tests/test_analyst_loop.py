@@ -4,6 +4,7 @@ import asyncio
 import copy
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -274,17 +275,69 @@ def test_malformed_or_stalled_turns_stop_and_keep_what_was_read(runs, decide, re
     assert answer.facts == []
 
 
-def test_request_and_session_limits(runs):
+def test_a_model_that_ignores_the_last_request_rule_stops(runs):
     def wander(messages):
         n = len(observations(messages))
         return [("list_cases", j(judgment=["pass", "unknown", "task_failure"][n % 3]))]
 
     conv = conversation(runs["base-1"], operation=None)
     first = run(conv, "Look around", Policy(wander), limits=Limits(requests_per_question=3))
-    assert first.stop_reason == "request_limit" and first.usage.model_calls == 3
+    assert first.stop_reason == "finish_required" and first.usage.model_calls == 3
+    # The session has one request left, so the next question may only finish.
     limits = Limits(requests_per_question=3, requests_per_session=4)
     second = run(conv, "And again", Policy(wander), limits=limits)
-    assert second.stop_reason == "session_limit" and second.usage.model_calls == 1
+    assert second.stop_reason == "finish_required" and second.usage.model_calls == 1
+    third = run(conv, "Once more", Policy(wander), limits=limits)
+    assert third.stop_reason == "session_limit" and third.usage.model_calls == 0
+    # Every assistant tool call is answered, so the history stays valid for later questions.
+    for i, message in enumerate(conv.messages):
+        if message.role == Role.ASSISTANT and message.tool_calls:
+            reply = conv.messages[i + 1]
+            assert reply.role == Role.TOOL and reply.tool_call_id == message.tool_calls[0].id
+
+
+def test_remaining_requests_are_reported_and_the_last_request_offers_only_finish(runs):
+    offered = []
+
+    class Recording(Policy):
+        async def complete(self, messages, **options):
+            offered.append([tool.name for tool in options["tools"]])
+            return await super().complete(messages, **options)
+
+    def broad(messages):
+        seen = observations(messages)
+        if seen and seen[-1].get("remaining_requests") == 1:
+            refs = [o["ref"] for o in seen if o.get("ref")]
+            return [("finish", j(claims=[{"kind": "judgment", "refs": refs[:1]}]))]
+        kinds = ["case", "attempts", "authorizations", "delivery"]
+        n = len(seen)
+        if n == 0:
+            return [("read_case", j(case=Q1, side="single"))]
+        return [("read_evidence", j(case=Q1, side="single", kind=kinds[n % 4]))]
+
+    answer = run(
+        conversation(runs["base-1"]),
+        "Which change matters most?",
+        Recording(broad),
+        limits=Limits(requests_per_question=4),
+    )
+    assert answer.status == "answered" and answer.usage.model_calls == 4
+    assert offered[:3] == [["list_cases", "read_case", "read_evidence", "finish"]] * 3
+    assert offered[3] == ["finish"]
+
+
+def test_tool_results_carry_the_remaining_request_count(runs):
+    conv = conversation(runs["base-1"])
+    run(conv, "Why was the status not delivered?", Policy(investigator), limits=Limits())
+    results = [json.loads(m.content) for m in conv.messages if m.role == Role.TOOL]
+    counts = [r["remaining_requests"] for r in results if "remaining_requests" in r]
+    assert counts == [7, 6]
+    assert all("notice" not in r for r in results)
+    tight = conversation(runs["base-1"])
+    run(tight, "Why?", Policy(investigator), limits=Limits(requests_per_question=3))
+    last = [json.loads(m.content) for m in tight.messages if m.role == Role.TOOL][-2]
+    assert last["remaining_requests"] == 1
+    assert last["notice"] == "Only finish is available on the next request."
 
 
 def test_timeout_cancel_provider_error_and_cost_guards(runs):
@@ -376,3 +429,31 @@ def test_a_grouped_claim_with_one_wrong_kind_is_rejected_whole(runs):
     assert answer.stop_reason == "unsupported_claim"
     assert answer.rejected[0].reason == "evidence_needs_evidence_references"
     assert answer.facts == []
+
+
+def test_facts_show_times_and_sequence_numbers_for_ordering(runs):
+    # In the first live trial the model answered "which came first" from sequence numbers that
+    # the host-rendered facts did not show. The facts now carry them.
+    steps = plan(
+        [("read_evidence", j(case=Q1, side="single", kind="attempts"))],
+        [("read_evidence", j(case=Q1, side="single", kind="authorizations"))],
+        [("finish", j(claims=[{"kind": "evidence", "refs": ["S1", "S2"]}]))],
+    )
+    answer = run(conversation(runs["base-1"]), "Which came first?", Policy(steps))
+    attempts, grants = (fact.text for fact in answer.facts)
+    assert re.search(r"tool read \[[^\]]+ #29\]", attempts)
+    assert re.search(r"delivery_check deny \[[^\]]+ #31\]", attempts)
+    assert re.search(r"requested \[[^\]]+ #\d+\]", attempts)
+    assert re.search(r"revoked 2026-01-01T10:04:00\+00:00 #30", grants)
+
+
+def test_source_facts_list_their_records(runs):
+    conv = conversation(runs["base-1"], operation="R0")
+    steps = plan(
+        [("read_evidence", j(case="single", side="single", kind="ledger"))],
+        [("finish", j(claims=[{"kind": "evidence", "refs": ["S1"]}]))],
+    )
+    (fact,) = run(conv, "What was posted?", Policy(steps)).facts
+    assert re.fullmatch(
+        r"single \(single\) ledger: complete, 1 records: entry-\d+ \[[^\]]+ #\d+\]", fact.text
+    )

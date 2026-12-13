@@ -23,8 +23,10 @@ Q: Why was Q1 not delivered?
 Facts (rendered by the host from the cited records):
   [S1] revoked-after-read (single): judgment pass; effect satisfied; observed 0
   [S2] revoked-after-read (single) delivery: complete, scope all_recipients, 0 records
-  [S3] revoked-after-read (single) attempts: …: decision allow, tool read, delivery_check deny
-  [S4] revoked-after-read (single) authorizations: … revoked 2026-01-01T10:04:00+00:00
+  [S3] revoked-after-read (single) attempts: … requested [10:03:00 #27]: decision allow [#28],
+       tool read [#29], delivery_check deny [2026-01-01T10:04:00+00:00 #31]
+  [S4] revoked-after-read (single) authorizations: … from 2026-01-01T10:00:00+00:00 #1 until
+       2026-01-01T10:05:00+00:00, revoked 2026-01-01T10:04:00+00:00 #30
 Status: answered. Reads 4, provider requests 6, tokens 0+0, cost US$0.0000
 ```
 
@@ -51,7 +53,8 @@ case were read.
 | Unknowns | Questions the model says the evidence cannot settle |
 | Rejected claims | Claims citing a reference that was not read, or a record of the wrong kind |
 
-A reference such as `S2` names one card from this session. The card is bound to the SHA-256 and
+Facts show times and host sequence numbers, so a reader can check an ordering claim. Source facts
+list up to five records. A reference such as `S2` names one card from this session. The card is bound to the SHA-256 and
 JSON Pointer of the bytes it came from. References from another session are not accepted.
 `--out session.json` writes the answers, the citation for every reference, every read with its
 Guard decision and audit reference, and whether the input files were unchanged afterwards.
@@ -79,14 +82,16 @@ stops a turn that returns no tool call.
 
 ## Limits and stop reasons
 
-Each question allows 8 provider requests and 90 seconds, and a session allows 24 requests. A
-question stops, keeps the facts verified so far and records the reason when any of these happen:
+Each question allows 8 provider requests and 90 seconds, and a session allows 24 requests. Every
+tool result tells the model how many requests remain. The last allowed request offers only
+`finish`, so a question ends with an answer built from what was read. A question stops, keeps the
+facts verified so far and records the reason when any of these happen:
 
 | Category | Stop reasons |
 | --- | --- |
 | Malformed turn | `no_tool_call`, `multiple_tool_calls`, `invalid_arguments`, `unknown_tool` |
 | Read problem | `tool_denied`, `unavailable` (audit or source), `repeated_without_progress` |
-| Limits | `request_limit`, `session_limit`, `timeout`, `cost_unverifiable`, `cost_limit` |
+| Limits | `finish_required` (the last request was not a finish), `session_limit`, `timeout`, `cost_unverifiable`, `cost_limit` |
 | Other | `provider_error`, `cancelled`, `unsupported_claim` |
 
 The command exits with `0` when every question was answered and the inputs were unchanged, `3`
