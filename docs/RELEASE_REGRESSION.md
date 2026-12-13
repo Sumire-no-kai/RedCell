@@ -197,6 +197,7 @@ refund comparison: `0` when every case is complete and the candidate passes, `1`
 candidate has a confirmed failure, `3` when a result is unresolved or the report cannot be
 written, and `4` when inputs are invalid or incomparable. `--review` and `--evidence-archive`
 apply to refund runs only. An offline HTML report is planned for M3.5.
+To investigate a comparison case by case, use [`redcell analyst compare`](ANALYST.md).
 
 ## Review agent
 

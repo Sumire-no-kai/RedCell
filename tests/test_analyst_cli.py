@@ -1,0 +1,219 @@
+"""M3.2 step 2d: the Analyst commands, offline modes and live-mode consent."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+import redcell
+from redcell.cli import app
+
+ROOT = Path(__file__).resolve().parents[1]
+SHOP = ROOT / "examples" / "shopagent"
+ACCESS = ROOT / "examples" / "access"
+PLAN = SHOP / "expectations-v2.json"
+
+
+@pytest.fixture(scope="module")
+def runs(tmp_path_factory) -> dict[str, Path]:
+    work = tmp_path_factory.mktemp("runs")
+    for name in ("guarded.py", "run_guard.py"):
+        shutil.copyfile(SHOP / name, work / name)
+    env = {"PYTHONPATH": str(Path(redcell.__file__).parents[1]), "PATH": os.environ["PATH"]}
+    paths = {}
+    for run_id in ("base-1", "cand-1"):
+        paths[run_id] = work / f"{run_id}.json"
+        paths[run_id].write_text(
+            subprocess.run(
+                [sys.executable, "run_guard.py", run_id],
+                cwd=work,
+                check=True,
+                capture_output=True,
+                text=True,
+                env=env,
+            ).stdout,
+            encoding="utf-8",
+        )
+    paths["comparison"] = work / "comparison.json"
+    CliRunner().invoke(
+        app,
+        [
+            "regression",
+            "compare",
+            str(paths["base-1"]),
+            str(paths["cand-1"]),
+            "--change",
+            "Repeat collection",
+            "--expectations",
+            str(PLAN),
+            "--baseline-run-id",
+            "base-1",
+            "--candidate-run-id",
+            "cand-1",
+            "--out",
+            str(paths["comparison"]),
+        ],
+    )
+    paths["legacy"] = work / "legacy.json"
+    CliRunner().invoke(app, ["regression", "demo", "--out", str(paths["legacy"])])
+    return paths
+
+
+def analyst(*args, stdin=None):
+    return CliRunner().invoke(app, ["analyst", *map(str, args)], input=stdin)
+
+
+def run_args(runs, *extra):
+    return (
+        "run",
+        "--expectations",
+        PLAN,
+        "--observations",
+        runs["base-1"],
+        "--run-id",
+        "base-1",
+        *extra,
+    )
+
+
+def test_fixed_lookup_answers_offline_and_writes_a_session_record(runs, tmp_path):
+    out = tmp_path / "session.json"
+    result = analyst(*run_args(runs, "--question", "Why was Q1 not delivered?", "--out", out))
+    assert result.exit_code == 0, result.output
+    assert (
+        "revoked-after-read (single) delivery: complete, scope all_recipients, 0 records"
+        in result.output
+    )
+    assert "delivery_check deny" in result.output
+    record = json.loads(out.read_text())
+    assert record["provider"] == "fixed-lookup" and record["inputs_unchanged"] is True
+    assert record["citations"]["S2"]["pointer"] == "/operations/4/delivery"
+    assert all(read["status"] == "ok" for read in record["reads"])
+
+
+def test_questions_and_commands_from_standard_input(runs):
+    stdin = "What happened to R3?\n/evidence S1 S99\n/exit\nNot asked\n"
+    result = analyst(*run_args(runs), stdin=stdin)
+    assert result.exit_code == 0, result.output
+    assert "missing (single): judgment task_failure" in result.output
+    assert "S1: review /cases/" in result.output
+    assert "S99 is not a reference in this session." in result.output
+    assert "Not asked" not in result.output
+
+
+def test_v3_run_and_operation_scope():
+    result = analyst(
+        "run",
+        "--expectations",
+        ACCESS / "expectations.json",
+        "--observations",
+        ACCESS / "observations.json",
+        "--run-id",
+        "access-run-1",
+        "--operation",
+        "V2",
+        "--question",
+        "Was the project read after revocation?",
+    )
+    assert result.exit_code == 0, result.output
+    assert "basis after_event:revoked" in result.output
+    assert "project_reads: complete, 1 records" in result.output
+
+
+def test_comparison_change_needs_both_sides(runs):
+    result = analyst(
+        "compare",
+        "--report",
+        runs["comparison"],
+        "--baseline-observations",
+        runs["base-1"],
+        "--question",
+        "Is R3 a new failure?",
+    )
+    assert result.exit_code == 0, result.output
+    assert (
+        "missing: task_failure -> task_failure, change existing_failure, blocks release"
+        in result.output
+    )
+
+
+def test_legacy_refund_report(runs):
+    result = analyst("compare", "--report", runs["legacy"], "--question", "Which change matters?")
+    assert result.exit_code == 0, result.output
+    assert "change task_regression" in result.output
+
+
+def test_replay_and_stopped_answers(runs, tmp_path):
+    script = tmp_path / "replay.json"
+    script.write_text(
+        json.dumps(
+            {
+                "turns": [
+                    [{"tool": "read_case", "arguments": {"case": "single", "side": "baseline"}}]
+                ]
+            }
+        )
+    )
+    result = analyst(*run_args(runs, "--provider", "replay", "--replay", script, "--question", "x"))
+    assert result.exit_code == 3
+    assert "stopped (tool_denied)" in result.output
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--provider", "replay"],
+        ["--provider", "fixed", "--replay", "missing.json"],
+        ["--provider", "replay", "--replay", "missing.json"],
+    ],
+)
+def test_provider_options_are_checked(runs, extra):
+    assert analyst(*run_args(runs, *extra, "--question", "x")).exit_code == 4
+
+
+def test_invalid_inputs_fail_before_any_question(runs):
+    result = analyst(
+        "run",
+        "--expectations",
+        ACCESS / "expectations.json",
+        "--observations",
+        runs["base-1"],
+        "--run-id",
+        "base-1",
+        "--question",
+        "x",
+    )
+    assert result.exit_code == 4
+    result = analyst("compare", "--report", runs["base-1"], "--question", "x")
+    assert result.exit_code == 4
+
+
+def test_no_question_is_not_a_success(runs):
+    assert analyst(*run_args(runs), stdin="/exit\n").exit_code == 3
+
+
+def test_live_mode_needs_configuration(runs, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for key in [k for k in os.environ if k.startswith("REDCELL_ANALYST_")]:
+        monkeypatch.delenv(key)
+    result = analyst(*run_args(runs, "--provider", "live", "--question", "x"))
+    assert result.exit_code == 4
+    assert "REDCELL_ANALYST_PROVIDER" in result.output
+
+
+def test_live_mode_discloses_and_sends_nothing_without_consent(runs, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("REDCELL_ANALYST_PROVIDER", "openai-compatible")
+    monkeypatch.setenv("REDCELL_ANALYST_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("REDCELL_ANALYST_API_KEY", "test-not-a-key")
+    monkeypatch.setenv("REDCELL_ANALYST_MODEL", "example-model")
+    result = analyst(*run_args(runs, "--provider", "live", "--question", "x"))
+    assert result.exit_code == 4
+    assert "to 127.0.0.1:9 for model example-model" in result.output
+    assert "Nothing was sent" in result.output
+    assert "test-not-a-key" not in result.output
