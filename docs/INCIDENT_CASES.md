@@ -65,7 +65,9 @@ report has no such case, the draft says so, and approval then needs
   versions, and source, checkpoint and event names.
 - **Replacing a kept value.** If a kept value identifies a real person or
   account, draft again with `--alias VALUE`, as often as needed. That value is
-  then replaced wherever it appears.
+  then replaced in identifier fields, `match` values and record attributes. If
+  it also appears in a code, such as a reason, drafting stops and names the
+  field.
 
 Before the draft is written, RedCell reviews the fixture against the two
 synthetic cases. The incident must reproduce its original judgment and the
