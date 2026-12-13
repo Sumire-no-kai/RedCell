@@ -147,8 +147,9 @@ async def test_pre_reboot_monotonic_timestamps_do_not_block_a_new_process(tmp_pa
             ("provider|model", "pre-reboot-child", legacy_monotonic),
         )
 
-    await asyncio.wait_for(limiter.acquire("new-child"), timeout=0.5)
-    await limiter.release("new-child")
+    # One synchronous attempt is granted at once; a wall-clock timeout could mistake a slow
+    # disk for a block.
+    assert limiter._try_acquire("new-child") == 0
 
 
 async def test_rate_limit_cooldown_is_shared_across_child_like_instances(tmp_path) -> None:
@@ -160,13 +161,11 @@ async def test_rate_limit_cooldown_is_shared_across_child_like_instances(tmp_pat
         database_url, provider_key="provider|model", min_interval_seconds=0, max_concurrency=1
     )
 
-    assert await left.record_rate_limit(retry_after_seconds=0.03) == pytest.approx(0.03)
-    started = time.perf_counter()
-    await right.acquire("cooldown-observer")
-    elapsed = time.perf_counter() - started
-    await right.release("cooldown-observer")
-
-    assert elapsed >= 0.02
+    assert await left.record_rate_limit(retry_after_seconds=30) == pytest.approx(30)
+    # One synchronous attempt by the other instance must be told to wait out the cooldown.
+    # Timing a short cooldown from after record_rate_limit returned failed on a slow CI
+    # runner: most of the cooldown had already passed inside that call.
+    assert 0 < right._try_acquire("cooldown-observer") <= 30
 
 
 async def test_rate_limit_without_retry_after_uses_a_capped_shared_streak(tmp_path) -> None:
