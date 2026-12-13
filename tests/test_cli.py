@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import click
 import pytest
 from typer.testing import CliRunner
 
@@ -1074,7 +1075,8 @@ def test_run_rejects_env_file_without_online(workspace) -> None:
     )
 
     assert result.exit_code == 2
-    assert "--online" in result.output
+    # Typer forces colored output when GITHUB_ACTIONS is set; the option name is split by styles.
+    assert "--online" in click.unstyle(result.output)
 
 
 def test_online_run_loads_providers_through_the_env_file(workspace, monkeypatch) -> None:

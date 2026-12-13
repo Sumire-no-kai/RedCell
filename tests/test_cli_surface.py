@@ -2,6 +2,7 @@
 
 import re
 
+import click
 from typer.testing import CliRunner
 
 from redcell.cli import app
@@ -26,7 +27,8 @@ RESEARCH = [
 
 
 def listed_commands(help_text: str) -> set[str]:
-    section = help_text.split("Commands", 1)[1]
+    # Typer forces colored output when GITHUB_ACTIONS is set, so drop styles before parsing.
+    section = click.unstyle(help_text).split("Commands", 1)[1]
     return set(re.findall(r"^│ ([a-z][a-z-]+) ", section, flags=re.MULTILINE))
 
 

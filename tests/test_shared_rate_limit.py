@@ -34,13 +34,15 @@ async def test_two_instances_share_one_concurrency_limit(tmp_path) -> None:
     assert peak == 1
 
 
-async def _acquire_up_to(limiter: SQLiteRateLimiter, count: int) -> int:
-    """How many leases `limiter` hands out within a short window (none are released)."""
+def _grant_up_to(limiter: SQLiteRateLimiter, count: int) -> int:
+    """How many leases `limiter` grants with one attempt each (none are released).
+
+    A positive wait from `_try_acquire` means the cap or interval refused the lease. A wall-clock
+    timeout around `acquire` could not tell that apart from a slow disk on a CI runner.
+    """
     granted = 0
     for index in range(count):
-        try:
-            await asyncio.wait_for(limiter.acquire(f"lease-{index}"), timeout=0.3)
-        except TimeoutError:
+        if limiter._try_acquire(f"lease-{index}") > 0:
             break
         granted += 1
     return granted
@@ -77,7 +79,7 @@ async def test_configured_concurrency_cap_replaces_the_saved_one(
         max_concurrency=configured,
     )
 
-    assert await _acquire_up_to(current, 4) == granted
+    assert _grant_up_to(current, 4) == granted
     assert _stored_limits(path)[0] == configured
 
 
@@ -94,7 +96,7 @@ async def test_configured_interval_replaces_the_saved_one(tmp_path) -> None:
         database_url, provider_key="provider|model", min_interval_seconds=0, max_concurrency=0
     )
 
-    assert await _acquire_up_to(current, 2) == 2
+    assert _grant_up_to(current, 2) == 2
     assert _stored_limits(path)[1] == 0
 
 
