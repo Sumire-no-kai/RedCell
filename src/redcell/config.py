@@ -227,6 +227,9 @@ class AnalystSettings(ProviderSettings):
 
     model_config = _ENV | SettingsConfigDict(env_prefix="REDCELL_ANALYST_")
     temperature: float = 0.0
+    # Some OpenAI-compatible services document only "auto". The loop still requires one call
+    # per turn either way.
+    tool_choice: Literal["required", "auto"] = "required"
 
 
 class ControllerSettings(ProviderSettings):
