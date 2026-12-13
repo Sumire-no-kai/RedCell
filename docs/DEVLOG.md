@@ -13,6 +13,23 @@
 - 先实际生成全部导出逐项排查：宿主观测、比较报告、两种调查会话记录、命令行输出、退款演示和归档演示。示例应用的私有字段（账户名、金额、币种、订单状态、消息体）都没有出现。会话记录里出现的 `"session"` 和 `"arguments"` 是 RedCell 自己的会话编号和调查读取参数，不是业务数据。
 - 新增 `tests/test_export_privacy.py`，5 项测试：确认被扫描的导出内容完整，避免空扫描；任何导出都不含上述私有字段；会话记录不保存系统提示和工具定义，读取参数只含用例、侧别、类型和判定；真实模式下，通过本机模拟服务确认 API 密钥和认证头不出现在命令行输出或会话记录中。全量测试 1,642 项通过，Ruff 检查、Ruff 格式检查和 Black 通过。
 
+### 2026-12-13 22:04 AEDT · Step 02 · GitHub Actions CI，以及设计方案 #142
+
+- 新增 `.github/workflows/ci.yml`，在每个 PR 和推送到 `master` 时运行：
+  - 四道门在 Python 3.11、3.12、3.13 上各跑一遍；
+  - 安装验收在 3.11 和 3.13 上运行，结果 JSON 作为产物上传。
+- 三个 Action 都固定到提交 SHA，标签写在注释里：`actions/checkout` v7.0.1、`actions/setup-python` v7.1.0、`actions/upload-artifact` v7.0.2。令牌只读；同一分支的新推送会取消旧的运行。工作分支 `ci/github-actions`，PR #141。
+- 首次运行 5 个任务全部失败，三个 Python 版本的失败相同：1640 项通过，2 项失败，安装验收 12/13。
+  - 原因：Typer 检测到 `GITHUB_ACTIONS` 后会强制输出终端样式码。根命令列表、`--online` 用法提示和安装验收的帮助检查都按纯文本解析，因此失败。
+  - 本机设置 `GITHUB_ACTIONS=true` 后复现了这些失败。
+  - 修复：两项测试改用 `click.unstyle`；安装验收脚本只依赖标准库，改用正则去掉样式码。
+  - 修复后本机两种环境下全量测试均为 1,642 项通过，`GITHUB_ACTIONS=true` 下安装验收 13/13。
+  - 这次失败也说明 3.11 和 3.12 上没有其他兼容问题。
+- HTML 报告和“事件转回归用例”属于新的格式和用户流程，按 AGENTS §3 先发设计方案 #142，等作者确认，未写代码。
+  - HTML 报告：在 `compare` 上加 `--html`，与 JSON 用同一个内存对象生成；另加 `regression html` 用于渲染已有报告。报告为单文件，不含脚本，结果可复现；每行带 `data-*` 属性，测试据此逐项核对 JSON 与 HTML 一致。
+  - 事件转用例：`cases draft` 生成别名化的合成用例、复现数据和一个正常对照用例；`cases approve` 必须指定复核人，草稿里残留原始标识时拒绝批准。
+  - 待作者决定两点：HTML 是否只覆盖 `evidence-comparison-v1`；A6 是否只支持 v3，并将批准记录写入 `cases/approvals.json`。
+
 ## 2026-12-13 · M3.4 打包与 `redcell init`
 
 ### 2026-12-13 21:37 AEDT · Step 01 · 方案获批，实现 `redcell init`
