@@ -40,6 +40,13 @@ packages = ["src/redcell"]
 [tool.hatch.build.targets.wheel.force-include]
 "tests/fixtures/level1-golden-v2.json" = "redcell/arena/fixtures/level1-golden-v2.json"
 "tests/fixtures/level1-golden-ops-console-v2.json" = "redcell/arena/fixtures/level1-golden-ops-console-v2.json"
+# `redcell init` copies these. A source checkout reads examples/ directly (redcell/scaffold.py).
+"examples/starter" = "redcell/_templates/starter"
+"examples/shopagent/guarded.py" = "redcell/_templates/shopagent/guarded.py"
+"examples/shopagent/run_guard.py" = "redcell/_templates/shopagent/run_guard.py"
+"examples/shopagent/expectations-v2.json" = "redcell/_templates/shopagent/expectations-v2.json"
+"examples/access/expectations.json" = "redcell/_templates/access/expectations.json"
+"examples/access/observations.json" = "redcell/_templates/access/observations.json"
 
 # ── Lint / format ────────────────────────────────────────────
 # 单一来源:IDE(PyCharm)与 CI 共用同一份配置,避免三方产出风格打架。

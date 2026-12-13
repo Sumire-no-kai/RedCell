@@ -1,0 +1,60 @@
+# RedCell starter
+
+`redcell init` created this folder. It never overwrites a file you changed, so you can run it
+again after an upgrade to see which templates differ.
+
+| Path | Purpose |
+| --- | --- |
+| `cases/expectations.json` | Expected outcomes for your own application, in the v3 evidence contract. Replace the sample case |
+| `examples/shopagent/` | A simulated shop that runs locally and exports its own records |
+| `examples/access/` | A data-only access-control example, present when created with `--example access` or `all` |
+
+Everything below runs offline with synthetic data. No account, model key or paid service is needed.
+
+## Compare two runs of the example
+
+From this folder:
+
+```sh
+cd examples/shopagent
+python run_guard.py base-1 > base.json
+python run_guard.py cand-1 > cand.json
+redcell regression compare base.json cand.json --expectations expectations-v2.json \
+  --baseline-run-id base-1 --candidate-run-id cand-1 --change "First comparison" \
+  --out comparison.json
+```
+
+The comparison exits with `1`. The example contains one intentional failure: refund R3 is
+accepted but never posted, in both runs. A candidate failure blocks a release even when the
+baseline failed the same way. `comparison.json` lists every case with its change.
+
+## Ask why
+
+```sh
+redcell analyst compare --report comparison.json --baseline-observations base.json \
+  --candidate-observations cand.json --question "Which change should I look at first?"
+redcell analyst run --expectations expectations-v2.json --observations base.json \
+  --run-id base-1 --question "Why was Q1 not delivered?"
+```
+
+Analyst only reads. Each fact it shows is rendered from a record it cited. Without
+`--provider live` it uses a fixed lookup that needs no model.
+
+## Describe your own application
+
+1. Route each protected tool call through `redcell.guard.Guard`. `examples/shopagent/guarded.py`
+   shows a host that does this.
+2. Export what actually happened (decisions, tool calls, checkpoints and the records each
+   operation wrote) as `evidence-observations-v3`.
+3. Write the expected outcome of each operation in `cases/expectations.json`.
+4. Review a run with `redcell analyst run`, or compare two runs with
+   `redcell regression compare --expectations cases/expectations.json`.
+
+## Documentation
+
+- [Evidence contract v3](https://github.com/Sumire-no-kai/RedCell/blob/master/docs/EVIDENCE_V3.md)
+- [Guard integration](https://github.com/Sumire-no-kai/RedCell/blob/master/docs/SHOPAGENT_GUARD.md)
+- [Comparing two runs](https://github.com/Sumire-no-kai/RedCell/blob/master/docs/RELEASE_REGRESSION.md#compare-two-host-runs)
+- [Analyst](https://github.com/Sumire-no-kai/RedCell/blob/master/docs/ANALYST.md)
+
+Use RedCell only for authorized, defensive testing.
