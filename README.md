@@ -154,6 +154,8 @@ python -m ruff format --check .
 python -m black --check src tests
 ```
 
+GitHub Actions runs these checks on Python 3.11, 3.12 and 3.13 for every pull
+request and push to `master`, and runs the install acceptance on 3.11 and 3.13.
 Before a release, `python scripts/install_acceptance.py` builds the wheel,
 installs it into a fresh environment and runs the first-time flow with the
 installed package only. It needs access to the package index.
