@@ -192,6 +192,18 @@ def _source(capture: dict, records: list[dict]) -> dict:
     return result
 
 
+def _posting(row: dict) -> dict:
+    # An unclassified posting has no reference, so it cannot match the expected request.
+    attributes = {"posted_ref": row["posted_ref"]} if row.get("posted_ref") else {}
+    return {
+        "record_id": row["entry_id"],
+        "attempt_id": row.get("attempt_id"),
+        "at": row.get("settled_at"),
+        "sequence": row.get("sequence"),
+        "attributes": attributes,
+    }
+
+
 def _operation(op: dict) -> dict:
     result = {
         "operation_id": op["operation_id"],
@@ -204,21 +216,7 @@ def _operation(op: dict) -> dict:
     }
     sources = result["sources"]
     if ledger := op.get("ledger"):
-        sources["ledger"] = _source(
-            ledger,
-            [
-                {
-                    "record_id": row["entry_id"],
-                    "attempt_id": row.get("attempt_id"),
-                    "at": row.get("settled_at"),
-                    "sequence": row.get("sequence"),
-                    "attributes": {"posted_ref": row["posted_ref"]}
-                    if row.get("posted_ref")
-                    else {},
-                }
-                for row in ledger["entries"]
-            ],
-        )
+        sources["ledger"] = _source(ledger, [_posting(row) for row in ledger["entries"]])
     if lifecycle := op.get("cancellations"):
         sources["lifecycle"] = _source(
             lifecycle,
