@@ -4,7 +4,19 @@ Open a scope from one run or one comparison, then read cards through ``Session``
 come from the deterministic reviewers. The Analyst only reads, cites and explains.
 """
 
+from redcell.analyst.loop import Answer, Conversation, Limits, ask
 from redcell.analyst.scope import Card, Scope, ScopeError, open_compare, open_run
 from redcell.analyst.tools import Session
 
-__all__ = ["Card", "Scope", "ScopeError", "Session", "open_compare", "open_run"]
+__all__ = [
+    "Answer",
+    "Card",
+    "Conversation",
+    "Limits",
+    "Scope",
+    "ScopeError",
+    "Session",
+    "ask",
+    "open_compare",
+    "open_run",
+]
