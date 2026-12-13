@@ -94,6 +94,12 @@ def test_fixed_lookup_answers_offline_and_writes_a_session_record(runs, tmp_path
     assert record["provider"] == "fixed-lookup" and record["inputs_unchanged"] is True
     assert record["citations"]["S2"]["pointer"] == "/operations/4/delivery"
     assert all(read["status"] == "ok" for read in record["reads"])
+    (answer,) = record["answers"]
+    assert len(answer["steps"]) == answer["usage"]["model_calls"]
+    assert answer["steps"][-1]["tool"] == "finish" and answer["steps"][-1]["outcome"] == "finished"
+    assert {"offered", "finish_only", "allowed", "cost_usd", "remaining_after"} <= set(
+        answer["steps"][0]
+    )
 
 
 def test_questions_and_commands_from_standard_input(runs):

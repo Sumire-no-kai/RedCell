@@ -525,3 +525,65 @@ def test_no_request_is_sent_when_the_next_one_cannot_fit(runs):
     provider = Growing(reader, [0.06, 0.07])
     answer = run(conversation(runs["base-1"]), "x", provider, limits=Limits(max_cost_usd=0.10))
     assert answer.stop_reason == "cost_limit" and answer.usage.model_calls == 1
+
+
+def test_each_request_is_recorded_as_a_step(runs):
+    answer = run(
+        conversation(runs["base-1"]), "Why was the status not delivered?", Policy(investigator)
+    )
+    steps = answer.steps
+    assert [s.request for s in steps] == [1, 2, 3]
+    assert [s.tool for s in steps] == ["read_case", "read_evidence", "finish"]
+    assert [s.outcome for s in steps] == ["ok", "ok", "finished"]
+    assert [s.reference for s in steps] == ["S1", "S2", None]
+    assert [s.allowed for s in steps] == [8, 7, 6]
+    assert [s.remaining_after for s in steps] == [7, 6, None]
+    assert all(s.offered == ["list_cases", "read_case", "read_evidence", "finish"] for s in steps)
+    assert not any(s.finish_only for s in steps)
+    assert sum(s.prompt_tokens for s in steps) == answer.usage.prompt_tokens
+    assert all(s.model == "replay" and s.usage_known for s in steps)
+
+
+def test_steps_show_why_a_cost_capped_question_finished(runs):
+    # Each request costs 0.01 and the cap is 0.035, so the third request may only finish.
+    provider = Growing(reader, [0.01] * 5)
+    answer = run(
+        conversation(runs["base-1"]),
+        "Which came first?",
+        provider,
+        limits=Limits(max_cost_usd=0.035),
+    )
+    steps = answer.steps
+    assert answer.status == "answered"
+    assert [s.finish_only for s in steps] == [False, False, True]
+    assert [s.allowed for s in steps] == [8, 2, 1]
+    # The count reported to the model already reflects the cost of the reply just received.
+    assert [s.remaining_after for s in steps] == [2, 1, None]
+    assert steps[-1].offered == ["finish"]
+    assert [s.cost_usd for s in steps] == [0.01, 0.01, 0.01]
+    assert sum(s.cost_usd for s in steps) == pytest.approx(answer.usage.cost_usd)
+
+
+def test_steps_record_the_request_that_stopped_a_question(runs):
+    denied = run(
+        conversation(runs["base-1"]),
+        "x",
+        Policy(plan([("read_case", j(case="single", side="single"))])),
+    )
+    assert [(s.tool, s.outcome) for s in denied.steps] == [("read_case", "tool_denied")]
+
+    silent = run(conversation(runs["base-1"]), "x", Policy(plan([])))
+    assert [(s.tool, s.outcome) for s in silent.steps] == [(None, "no_tool_call")]
+
+    slow = run(
+        conversation(runs["base-1"]),
+        "x",
+        Policy(investigator, delay=0.2),
+        limits=Limits(seconds_per_question=0.05),
+    )
+    (step,) = slow.steps
+    assert (step.outcome, step.usage_known, step.cost_usd) == ("timeout", False, 0.0)
+
+    cancel = asyncio.Event()
+    cancel.set()
+    assert run(conversation(runs["base-1"]), "x", Policy(investigator), cancel=cancel).steps == []

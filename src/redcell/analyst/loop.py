@@ -166,6 +166,26 @@ class Usage(RedCellModel):
     models: list[str] = Field(default_factory=list)
 
 
+class Step(RedCellModel):
+    """One provider request of a question, kept so that a stop can be explained afterwards."""
+
+    request: int
+    offered: list[str]
+    finish_only: bool
+    allowed: int
+    """Requests still allowed when this one was sent, counting it, the limits and the cost cap."""
+    tool: str | None = None
+    reference: str | None = None
+    outcome: str = "pending"
+    model: str | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cost_usd: float = 0.0
+    usage_known: bool = False
+    remaining_after: int | None = None
+    """The remaining request count reported to the model with this request's tool result."""
+
+
 class Answer(RedCellModel):
     question: str
     status: Literal["answered", "stopped"]
@@ -178,6 +198,7 @@ class Answer(RedCellModel):
     references: list[str] = Field(default_factory=list)
     tool_calls: int = 0
     usage: Usage = Field(default_factory=Usage)
+    steps: list[Step] = Field(default_factory=list)
     elapsed_ms: float = 0.0
 
 
@@ -396,22 +417,32 @@ async def ask(
                 left = min(left, affordable)
             # The last allowed request may only finish, so the question ends with an answer.
             finish_only = left == 1
+            offered = [FINISH_TOOL] if finish_only else TOOLS
             conversation.session_calls += 1
             answer.usage.model_calls += 1
+            step = Step(
+                request=answer.usage.model_calls,
+                offered=[tool.name for tool in offered],
+                finish_only=finish_only,
+                allowed=left,
+            )
+            answer.steps.append(step)
+
+            def halt(reason: str, step: Step = step) -> Answer:
+                step.outcome = reason
+                return _stop(answer, reason)
+
             try:
                 async with asyncio.timeout(remaining):
                     reply = await provider.complete(
-                        conversation.messages,
-                        model=model,
-                        tools=[FINISH_TOOL] if finish_only else TOOLS,
-                        tool_choice=tool_choice,
+                        conversation.messages, model=model, tools=offered, tool_choice=tool_choice
                     )
             except TimeoutError:
                 answer.usage.usage_known = False
-                return _stop(answer, "timeout")
+                return halt("timeout")
             except PROVIDER_ERRORS:
                 answer.usage.usage_known = False
-                return _stop(answer, "provider_error")
+                return halt("provider_error")
             usage = answer.usage
             usage.prompt_tokens += reply.prompt_tokens
             usage.completion_tokens += reply.completion_tokens
@@ -420,22 +451,26 @@ async def ask(
             usage.usage_known = usage.usage_known and reply.usage_known
             if reply.model not in usage.models:
                 usage.models.append(reply.model)
+            step.model = reply.model
+            step.prompt_tokens = reply.prompt_tokens
+            step.completion_tokens = reply.completion_tokens
+            step.cost_usd = reply.cost_usd
+            step.usage_known = reply.usage_known
             # A reply is already paid for. Process a finish even if it crossed the cap; any
             # other call over the cap ends the question, because no further request is allowed.
             over_cap = limits.max_cost_usd is not None and usage.cost_usd > limits.max_cost_usd
             finishing = len(reply.tool_calls) == 1 and reply.tool_calls[0].name == "finish"
             if over_cap and not finishing:
-                return _stop(answer, "cost_limit")
+                return halt("cost_limit")
             if len(reply.tool_calls) != 1:
-                return _stop(
-                    answer, "no_tool_call" if not reply.tool_calls else "multiple_tool_calls"
-                )
+                return halt("no_tool_call" if not reply.tool_calls else "multiple_tool_calls")
             call = reply.tool_calls[0]
             answer.tool_calls += 1
+            step.tool = call.name
             try:
                 arguments = json.loads(call.arguments_json)
             except ValueError:
-                return _stop(answer, "invalid_arguments")
+                return halt("invalid_arguments")
             conversation.messages.append(
                 LLMMessage(role=Role.ASSISTANT, content=reply.content, tool_calls=[call])
             )
@@ -447,7 +482,7 @@ async def ask(
                         content=json.dumps({"status": "finish_required"}),
                     )
                 )
-                return _stop(answer, "finish_required")
+                return halt("finish_required")
             if call.name == "finish":
                 try:
                     done = Finish.model_validate(arguments)
@@ -460,7 +495,7 @@ async def ask(
                             content=json.dumps({"status": "invalid_arguments"}),
                         )
                     )
-                    return _stop(answer, "invalid_arguments")
+                    return halt("invalid_arguments")
                 for claim in done.claims:
                     result = _verify(session, claim)
                     if isinstance(result, Rejected):
@@ -477,23 +512,34 @@ async def ask(
                     )
                 )
                 if answer.rejected:
-                    return _stop(answer, "unsupported_claim")
+                    return halt("unsupported_claim")
+                step.outcome = "finished"
                 answer.status, answer.stop_reason = "answered", "finished"
                 return answer
             observation = await session.call(call.name, arguments)
-            reported = {**observation, "remaining_requests": left - 1}
-            if left - 1 == 1:
+            # Report what the next request will be allowed, now that this reply's cost is known.
+            after = min(
+                limits.requests_per_question - usage.model_calls,
+                limits.requests_per_session - conversation.session_calls,
+            )
+            if limits.max_cost_usd is not None:
+                after = min(after, _affordable(limits.max_cost_usd - usage.cost_usd, costs))
+            step.remaining_after = after
+            step.reference = observation.get("ref")
+            reported = {**observation, "remaining_requests": after}
+            if after == 1:
                 reported["notice"] = "Only finish is available on the next request."
             conversation.messages.append(
                 LLMMessage(role=Role.TOOL, tool_call_id=call.id, content=json.dumps(reported))
             )
             status = observation["status"]
             if status != "ok":
-                return _stop(answer, {"denied": "tool_denied"}.get(status, status))
+                return halt({"denied": "tool_denied"}.get(status, status))
             key = observation.get("ref") or call.name + json.dumps(arguments, sort_keys=True)
             if key in seen:
-                return _stop(answer, "repeated_without_progress")
+                return halt("repeated_without_progress")
             seen.add(key)
+            step.outcome = "ok"
             if observation.get("ref") and observation["ref"] not in answer.references:
                 answer.references.append(observation["ref"])
         return answer

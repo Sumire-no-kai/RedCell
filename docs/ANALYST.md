@@ -59,6 +59,12 @@ JSON Pointer of the bytes it came from. References from another session are not 
 `--out session.json` writes the answers, the citation for every reference, every read with its
 Guard decision and audit reference, and whether the input files were unchanged afterwards.
 
+Each answer in the record also lists its provider requests as `steps`. A step shows which tools
+were offered, whether only `finish` was allowed, how many requests were still allowed, the tool
+the model called and its outcome, the tokens and cost of that request, and the remaining count
+reported back to the model. Use the steps to see why a question ended where it did. They hold no
+message text.
+
 Every read passes through a Guard instance of its own. A case outside the session, a side the
 session does not have, or a source that does not exist is denied and audited before dispatch.
 
