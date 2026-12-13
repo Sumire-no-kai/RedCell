@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,7 @@ from collections import Counter
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
 TEMPLATES = {
     "starter/README.md",
     "starter/expectations.json",
@@ -235,7 +237,8 @@ def main() -> int:
             "offline Analyst answers from cited records",
             asked.returncode == 0 and "change existing_failure, blocks release" in asked.stdout,
         )
-        help_text = a.run([redcell, "--help"], cwd=work).stdout
+        # Typer forces colored output when GITHUB_ACTIONS is set, so drop styles before parsing.
+        help_text = ANSI.sub("", a.run([redcell, "--help"], cwd=work).stdout)
         a.check(
             "root help lists init, regression and analyst only",
             all(f"│ {name}" in help_text for name in ("init", "regression", "analyst"))
