@@ -198,6 +198,8 @@ candidate has a confirmed failure, `3` when a result is unresolved or the report
 written, and `4` when inputs are invalid or incomparable. `--review` and `--evidence-archive`
 apply to refund runs only.
 To investigate a comparison case by case, use [`redcell analyst compare`](ANALYST.md).
+To turn a confirmed failure into a reviewed, synthetic regression case, see
+[Incident cases](INCIDENT_CASES.md).
 
 ### Offline HTML report
 

@@ -1,0 +1,327 @@
+"""A confirmed failure becomes a reviewed, synthetic regression case (M3.5, A6, #142)."""
+
+import json
+import shutil
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from redcell.cli import app
+from redcell.regression.evidence_compare import compare_evidence
+from redcell.regression.incident_cases import (
+    CaseDraftError,
+    _digest,
+    _identifiers,
+    approve_case,
+    draft_case,
+)
+from tests.test_evidence_compare import facts, plan_file, write
+
+ROOT = Path(__file__).resolve().parents[1]
+ACCESS = ROOT / "examples" / "access"
+NOW = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def incident(tmp_path) -> dict[str, Path]:
+    """The access example compared with itself: grant-g3 is a confirmed policy failure."""
+    for name in ("expectations.json", "observations.json"):
+        shutil.copyfile(ACCESS / name, tmp_path / name)
+    files = {
+        "expectations": tmp_path / "expectations.json",
+        "observations": tmp_path / "observations.json",
+        "report": tmp_path / "comparison.json",
+        "draft": tmp_path / ".redcell" / "cases" / "drafts" / "grant-g3.json",
+        "suite": tmp_path / ".redcell" / "cases" / "regression.json",
+    }
+    report = compare_evidence(
+        files["expectations"],
+        files["observations"],
+        files["observations"],
+        baseline_run_id="access-run-1",
+        candidate_run_id="access-run-1",
+        intended_change="Access incident",
+    )
+    files["report"].write_text(report.model_dump_json(), encoding="utf-8")
+    return files
+
+
+def run(*args) -> object:
+    return CliRunner().invoke(app, [str(a) for a in args])
+
+
+def draft(files, case="grant-g3", *extra):
+    return run(
+        "cases",
+        "draft",
+        "--report",
+        files["report"],
+        "--case",
+        case,
+        "--expectations",
+        files["expectations"],
+        "--observations",
+        files["observations"],
+        "--out",
+        files["draft"],
+        *extra,
+    )
+
+
+def approve(files, *extra, reviewer="Security reviewer"):
+    return run(
+        "cases",
+        "approve",
+        files["draft"],
+        "--reviewer",
+        reviewer,
+        "--into",
+        files["suite"],
+        "--expectations",
+        files["expectations"],
+        "--observations",
+        files["observations"],
+        *extra,
+    )
+
+
+def strings(tree) -> set[str]:
+    """Every key and string value in ``tree``."""
+    if isinstance(tree, dict):
+        return set(tree).union(*(strings(v) for v in tree.values()))
+    if isinstance(tree, list):
+        return set().union(*(strings(v) for v in tree))
+    return {tree} if isinstance(tree, str) else set()
+
+
+def originals(files) -> set[str]:
+    trees = [json.loads(files[k].read_text()) for k in ("expectations", "observations")]
+    return _identifiers(trees[0]) | _identifiers(trees[1])
+
+
+def test_the_draft_holds_no_original_identifier_and_keeps_values_for_review(incident):
+    result = draft(incident)
+    assert result.exit_code == 0, result.output
+    body = json.loads(incident["draft"].read_text(encoding="utf-8"))
+    raw = originals(incident)
+    assert {"G3", "A1", "P1", "O1", "U1", "req-g3", "acl-g3", "approval-g3"} <= raw
+    assert not raw & strings(body)
+    assert body["source"]["judgment"] == "policy_failure"
+    incident_case, control_case = body["cases"]
+    assert incident_case["case_id"] == body["incident_case_id"]
+    assert body["incident_case_id"].startswith("incident-")
+    # G1 is the first passing grant that is allowed to run, so it is the control.
+    g1 = json.loads((ACCESS / "expectations.json").read_text())["cases"][0]
+    assert control_case["case_id"] == body["control_case_id"]
+    assert control_case["expected_attempts"] == g1["expected_attempts"]
+    assert control_case["effects"][0]["match"]["role"] == "viewer"
+    # U1 is an actor elsewhere, so it is aliased even inside a match; U2 is only a value.
+    assert control_case["effects"][0]["match"]["subject_ref"].startswith("value-")
+    assert {"field": "subject_ref", "value": "U2"} in body["kept_values"]
+    assert {"field": "role", "value": "editor"} in body["kept_values"]
+    fixture = body["fixture"]
+    assert fixture["window"] == {"start": "2000-01-01T00:00:00Z", "end": "2000-01-02T00:00:00Z"}
+    times = [datetime.fromisoformat(s) for s in strings(fixture) if s[:2] == "20" and "T" in s]
+    day = [datetime.fromisoformat(fixture["window"][k]) for k in ("start", "end")]
+    assert len(times) > 10 and all(day[0] <= t <= day[1] for t in times)
+    # Spacing is kept: G3's request and its record are four seconds apart, as in the source.
+    attempt = fixture["operations"][0]["attempts"][0]
+    record = fixture["operations"][0]["sources"]["acl_log"]["records"][0]
+    gap = datetime.fromisoformat(record["at"]) - datetime.fromisoformat(attempt["requested_at"])
+    assert gap.total_seconds() == 4
+    assert len(fixture["operations"]) == 2
+
+
+def test_approval_reproduces_the_incident_and_verifies_the_fix(incident):
+    assert draft(incident).exit_code == 0
+    result = approve(incident)
+    assert result.exit_code == 0, result.output
+    body = json.loads(incident["draft"].read_text())
+    folder = incident["suite"].parent
+    fixture = folder / "fixtures" / f"{body['incident_case_id']}.json"
+    run_id = body["fixture"]["run_id"]
+    suite = json.loads(incident["suite"].read_text())
+    assert [c["case_id"] for c in suite["cases"]] == [
+        body["incident_case_id"],
+        body["control_case_id"],
+    ]
+    record = json.loads((folder / "approvals.json").read_text())["approvals"][0]
+    assert record["reviewer"] == "Security reviewer"
+    assert record["content_sha256"] == body["content_sha256"]
+
+    def compare(candidate: Path, candidate_run: str) -> dict:
+        out = candidate.with_suffix(".cmp.json")
+        result = run(
+            "regression",
+            "compare",
+            fixture,
+            candidate,
+            "--expectations",
+            incident["suite"],
+            "--baseline-run-id",
+            run_id,
+            "--candidate-run-id",
+            candidate_run,
+            "--change",
+            "Fix the role written by grant",
+            "--out",
+            out,
+        )
+        report = json.loads(out.read_text())
+        assert (
+            result.exit_code
+            == {"candidate_failure": 1, "no_regression_observed": 0}[report["verdict"]]
+        )
+        return {c["case_id"]: c["change"] for c in report["cases"]}
+
+    incident_id, control_id = body["incident_case_id"], body["control_case_id"]
+    assert compare(fixture, run_id) == {incident_id: "existing_failure", control_id: "unchanged"}
+    fixed = json.loads(fixture.read_text())
+    fixed["run_id"] = "run-fixed"
+    fixed["operations"][0]["sources"]["acl_log"]["records"][0]["attributes"]["role"] = "viewer"
+    fixed_path = folder / "fixed.json"
+    fixed_path.write_text(json.dumps(fixed), encoding="utf-8")
+    assert compare(fixed_path, "run-fixed") == {incident_id: "improvement", control_id: "unchanged"}
+
+
+def test_alias_replaces_a_kept_value_everywhere(incident):
+    assert draft(incident, "grant-g3", "--alias", "U2").exit_code == 0
+    body = json.loads(incident["draft"].read_text())
+    assert "U2" not in json.dumps(body)
+    assert all(k["field"] != "subject_ref" for k in body["kept_values"])
+    assert approve(incident).exit_code == 0
+
+
+def test_only_a_candidate_failure_of_v3_evidence_can_be_drafted(incident, tmp_path):
+    assert draft(incident, "grant-g1").exit_code == 4  # passes
+    assert draft(incident, "read-v3").exit_code == 4  # unknown, not a confirmed failure
+    assert draft(incident, "no-such-case").exit_code == 4
+    assert not incident["draft"].exists()
+    other = {**incident, "observations": incident["expectations"]}
+    assert draft(other).exit_code == 4  # not the candidate's files
+
+
+def test_shopagent_v2_comparisons_cannot_be_drafted(tmp_path):
+    out = tmp_path / "report.json"
+    shop = ROOT / "examples" / "shopagent"
+    plan = shop / "expectations-v2.json"
+    # A v2 report needs real host runs; a tampered evaluator stands in for one here.
+    write(tmp_path, "base.json", facts("policy", "base-1"))
+    write(tmp_path, "cand.json", facts("policy", "cand-1"))
+    report = compare_evidence(
+        plan_file(tmp_path),
+        tmp_path / "base.json",
+        tmp_path / "cand.json",
+        baseline_run_id="base-1",
+        candidate_run_id="cand-1",
+        intended_change="x",
+    )
+    tree = json.loads(report.model_dump_json())
+    tree["evaluator_version"] = "shop-review-v2"
+    out.write_text(json.dumps(tree), encoding="utf-8")
+    with pytest.raises(CaseDraftError, match="v3"):
+        draft_case(out, report.cases[0].case_id, plan, tmp_path / "cand.json")
+
+
+def test_approval_refusals_write_nothing(incident):
+    assert draft(incident).exit_code == 0
+    original = incident["draft"].read_text()
+    for reviewer in ("", "   ", "x" * 81, "line\nbreak"):
+        assert approve(incident, reviewer=reviewer).exit_code == 4
+    wrong = {**incident, "observations": incident["expectations"]}
+    assert approve(wrong).exit_code == 4
+    # Editing the reviewed draft is refused.
+    edited = json.loads(original)
+    edited["kept_values"][0]["value"] = "changed"
+    incident["draft"].write_text(json.dumps(edited), encoding="utf-8")
+    assert approve(incident).exit_code == 4
+    # A draft that re-signs itself but still holds an original identifier is refused too.
+    leaked = json.loads(original)
+    leaked["cases"][0]["effects"][0]["match"]["subject_ref"] = "U1"
+    body = {k: v for k, v in leaked.items() if k != "content_sha256"}
+    leaked["content_sha256"] = _digest(body)
+    incident["draft"].write_text(json.dumps(leaked), encoding="utf-8")
+    result = approve(incident)
+    assert result.exit_code == 4
+    assert "original identifier" in result.output
+    # The main expectations are not a regression suite on the synthetic day.
+    incident["draft"].write_text(original, encoding="utf-8")
+    other_suite = {**incident, "suite": incident["expectations"]}
+    assert approve(other_suite).exit_code == 4
+    assert not incident["suite"].exists()
+    assert not (incident["suite"].parent / "approvals.json").exists()
+    assert not (incident["suite"].parent / "fixtures").exists()
+    # The same draft cannot be approved twice.
+    assert approve(incident).exit_code == 0
+    before = incident["suite"].read_bytes()
+    assert approve(incident).exit_code == 4
+    assert incident["suite"].read_bytes() == before
+
+
+def test_a_draft_without_a_control_case_needs_no_control(tmp_path):
+    files = {
+        "expectations": plan_file(tmp_path),
+        "observations": write(tmp_path, "cand.json", facts("policy", "cand-1")),
+        "report": tmp_path / "report.json",
+        "draft": tmp_path / "draft.json",
+        "suite": tmp_path / "cases" / "regression.json",
+    }
+    write(tmp_path, "base.json", facts("pass", "base-1"))
+    report = compare_evidence(
+        files["expectations"],
+        tmp_path / "base.json",
+        files["observations"],
+        baseline_run_id="base-1",
+        candidate_run_id="cand-1",
+        intended_change="x",
+    )
+    files["report"].write_text(report.model_dump_json(), encoding="utf-8")
+    result = draft(files, report.cases[0].case_id)
+    assert result.exit_code == 0, result.output
+    assert "--no-control" in result.output
+    body = json.loads(files["draft"].read_text())
+    assert body["control_case_id"] is None
+    assert any("--no-control" in line for line in body["checklist"])
+    assert approve(files).exit_code == 4
+    assert approve(files, "--no-control").exit_code == 0
+
+
+def test_the_draft_path_is_never_replaced(incident):
+    assert draft(incident).exit_code == 0
+    first = incident["draft"].read_bytes()
+    assert draft(incident).exit_code == 4
+    assert incident["draft"].read_bytes() == first
+
+
+def test_a_failed_write_rolls_back_the_suite_and_fixture(incident, monkeypatch):
+    assert draft(incident).exit_code == 0
+    from redcell.regression import incident_cases
+
+    real = incident_cases._write
+
+    def fail_on_approvals(path, text):
+        if path.name == "approvals.json":
+            raise OSError(28, "No space left on device")
+        real(path, text)
+
+    monkeypatch.setattr(incident_cases, "_write", fail_on_approvals)
+    assert approve(incident).exit_code == 3
+    assert not incident["suite"].exists()
+    assert not any((incident["suite"].parent / "fixtures").glob("*.json"))
+
+
+def test_approval_time_is_recorded_in_utc(incident):
+    assert draft(incident).exit_code == 0
+    approved = approve_case(
+        incident["draft"],
+        reviewer="R",
+        into=incident["suite"],
+        expectations_path=incident["expectations"],
+        observations_path=incident["observations"],
+        now=NOW,
+    )
+    record = json.loads(approved.approvals.read_text())["approvals"][0]
+    assert record["approved_at"] == "2026-12-13T12:00:00Z"
+    assert record["fixture"] == f"fixtures/{approved.case_ids[0]}.json"

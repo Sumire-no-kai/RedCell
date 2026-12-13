@@ -15,8 +15,8 @@ leave the ledger untouched?
 
 | Stage | Scope |
 | --- | --- |
-| **Available today** | Install from GitHub and run `redcell init` for a runnable example. Route tool calls through [Guard](docs/SHOPAGENT_GUARD.md), describe expected outcomes in the [v3 evidence contract](docs/EVIDENCE_V3.md), [compare two runs](docs/RELEASE_REGRESSION.md#compare-two-host-runs) as JSON and an offline HTML page, run that comparison [in CI](docs/CI.md), and ask [Analyst](docs/ANALYST.md) why a case failed. Everything runs offline by default. |
-| **Planned for v0.1** | Turning a confirmed incident into a reviewed case, and first-time user testing. |
+| **Available today** | Install from GitHub and run `redcell init` for a runnable example. Route tool calls through [Guard](docs/SHOPAGENT_GUARD.md), describe expected outcomes in the [v3 evidence contract](docs/EVIDENCE_V3.md), [compare two runs](docs/RELEASE_REGRESSION.md#compare-two-host-runs) as JSON and an offline HTML page, run that comparison [in CI](docs/CI.md), ask [Analyst](docs/ANALYST.md) why a case failed, and turn a confirmed failure into a [reviewed regression case](docs/INCIDENT_CASES.md). Everything runs offline by default. |
+| **Planned for v0.1** | First-time user testing and the v0.1.0 release. |
 | **Under consideration** | A self-hosted gateway, web console, investigation workspace and security control plane. Onboarding results from v0.1 will guide the decision to build the gateway. |
 
 The [product roadmap](docs/PRODUCT_ROADMAP.md#delivery-order) defines the
@@ -41,7 +41,7 @@ changed. Follow `.redcell/README.md` to run the shop twice, compare the two
 runs and ask why a case failed. The comparison exits with `1` on purpose: the
 example contains one refund that is accepted but never posted.
 
-`redcell --help` lists `init`, `regression` and `analyst`. The research
+`redcell --help` lists `init`, `regression`, `analyst` and `cases`. The research
 commands still work but are hidden. Supported Python imports are
 `redcell.guard`, `redcell.shop_review` and `redcell.analyst`. Other modules
 may change without notice.
