@@ -244,3 +244,35 @@ def test_analyst_tool_choice_defaults_to_required(monkeypatch, tmp_path):
     assert AnalystSettings().tool_choice == "required"
     monkeypatch.setenv("REDCELL_ANALYST_TOOL_CHOICE", "auto")
     assert AnalystSettings().tool_choice == "auto"
+
+
+def test_one_event_loop_serves_every_question_and_the_provider_is_closed(runs, monkeypatch):
+    # An HTTP client binds to the event loop of its first request. The first live trial on
+    # 2026-12-13 crashed on the second question because each question ran in a new loop.
+    import asyncio
+
+    import redcell.analyst.cli as cli
+    from redcell.analyst.offline import FixedLookup
+
+    class LoopBound(FixedLookup):
+        def __init__(self):
+            super().__init__()
+            self.loop = None
+            self.closed = 0
+
+        async def complete(self, messages, **options):
+            loop = asyncio.get_running_loop()
+            self.loop = self.loop or loop
+            if loop is not self.loop:
+                raise RuntimeError("Event loop is closed")
+            return await super().complete(messages, **options)
+
+        async def aclose(self):
+            self.closed += 1
+
+    provider = LoopBound()
+    monkeypatch.setattr(cli, "_provider", lambda *_: (provider, None, "required"))
+    result = analyst(*run_args(runs, "--question", "Q1?", "--question", "And R3?"))
+    assert result.exit_code == 0, result.output
+    assert result.output.count("Status: answered") == 2
+    assert provider.closed == 1

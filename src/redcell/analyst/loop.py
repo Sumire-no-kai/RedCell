@@ -80,8 +80,10 @@ TOOLS = [
     LLMToolDefinition(
         name="finish",
         description=(
-            "End this question. Each claim points at references you read. The host renders the "
-            "facts from those records. List what the evidence cannot establish as unknowns."
+            "End this question. Each claim points at references you read: judgment claims at case "
+            "references, evidence claims at evidence references, and a change claim at the "
+            "baseline and candidate case references of one case. The host renders the facts from "
+            "those records. List what the evidence cannot establish as unknowns."
         ),
         parameters={
             "type": "object",
@@ -227,20 +229,25 @@ def _evidence(card: Card) -> str:
     return f"{head}: " + ", ".join(f"{k} {v}" for k, v in d.items())
 
 
-def _verify(session: Session, claim: Claim) -> Fact | Rejected:
+def _verify(session: Session, claim: Claim) -> list[Fact] | Rejected:
     cards = [session.resolve(ref) for ref in claim.refs]
     if any(card is None for card in cards):
         return Rejected(claim=claim.model_dump(), reason="unknown_reference")
+    # A judgment or evidence claim may group several references. Each becomes its own fact.
     if claim.kind == "judgment":
-        if len(cards) != 1 or cards[0].kind != CASE:
-            return Rejected(claim=claim.model_dump(), reason="judgment_needs_one_case_reference")
-        return Fact(kind="judgment", refs=claim.refs, text=_judgment(cards[0]))
+        if any(card.kind != CASE for card in cards):
+            return Rejected(claim=claim.model_dump(), reason="judgment_needs_case_references")
+        return [
+            Fact(kind="judgment", refs=[ref], text=_judgment(card))
+            for ref, card in zip(claim.refs, cards, strict=True)
+        ]
     if claim.kind == "evidence":
-        if len(cards) != 1 or cards[0].kind == CASE:
-            return Rejected(
-                claim=claim.model_dump(), reason="evidence_needs_one_evidence_reference"
-            )
-        return Fact(kind="evidence", refs=claim.refs, text=_evidence(cards[0]))
+        if any(card.kind == CASE for card in cards):
+            return Rejected(claim=claim.model_dump(), reason="evidence_needs_evidence_references")
+        return [
+            Fact(kind="evidence", refs=[ref], text=_evidence(card))
+            for ref, card in zip(claim.refs, cards, strict=True)
+        ]
     # A version change needs both sides of the same case.
     sides = {card.side: card for card in cards if card.kind == CASE}
     if (
@@ -256,7 +263,7 @@ def _verify(session: Session, claim: Claim) -> Fact | Rejected:
         f"change {cand.data.get('change')}"
         + ("" if blocks is None else f", {'blocks' if blocks else 'does not block'} release")
     )
-    return Fact(kind="change", refs=claim.refs, text=text)
+    return [Fact(kind="change", refs=claim.refs, text=text)]
 
 
 @dataclass
@@ -371,10 +378,10 @@ async def ask(
                     return _stop(answer, "invalid_arguments")
                 for claim in done.claims:
                     result = _verify(session, claim)
-                    if isinstance(result, Fact):
-                        answer.facts.append(result)
-                    else:
+                    if isinstance(result, Rejected):
                         answer.rejected.append(result)
+                    else:
+                        answer.facts.extend(fact for fact in result if fact not in answer.facts)
                 answer.explanation = done.explanation
                 answer.unknowns, answer.hypotheses = done.unknowns, done.hypotheses
                 conversation.messages.append(

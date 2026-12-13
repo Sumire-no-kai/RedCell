@@ -158,21 +158,37 @@ def _investigate(
     session = Session(scope)
     conversation = Conversation.start(session)
     answers: list[Answer] = []
-    for line in _questions(questions):
-        text = line.strip()
-        if not text:
-            continue
-        if text == "/exit":
-            break
-        if text.startswith("/evidence"):
-            for alias in text.split()[1:] or [""]:
-                _show_evidence(session, alias)
-            continue
-        answer = asyncio.run(
-            ask(conversation, text, provider, model=model, limits=limits, tool_choice=tool_choice)
-        )
-        answers.append(answer)
-        _print_answer(answer)
+
+    async def converse() -> None:
+        # One event loop for the whole session: an HTTP client binds to the loop of its first
+        # request, so a new loop per question breaks the next request.
+        try:
+            for line in _questions(questions):
+                text = line.strip()
+                if not text:
+                    continue
+                if text == "/exit":
+                    break
+                if text.startswith("/evidence"):
+                    for alias in text.split()[1:] or [""]:
+                        _show_evidence(session, alias)
+                    continue
+                answer = await ask(
+                    conversation,
+                    text,
+                    provider,
+                    model=model,
+                    limits=limits,
+                    tool_choice=tool_choice,
+                )
+                answers.append(answer)
+                _print_answer(answer)
+        finally:
+            close = getattr(provider, "aclose", None)
+            if close is not None:
+                await close()
+
+    asyncio.run(converse())
     # The session read frozen bytes. Report whether the files on disk still match them.
     unchanged = all(_digest(path) == scope.inputs.get(name) for name, path in files.items())
     if not unchanged:

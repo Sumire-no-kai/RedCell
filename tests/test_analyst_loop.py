@@ -219,7 +219,7 @@ def test_claims_must_match_the_kind_of_record_they_cite(runs):
     assert answer.stop_reason == "unsupported_claim"
     assert [f.kind for f in answer.facts] == ["judgment"]
     assert [r.reason for r in answer.rejected] == [
-        "judgment_needs_one_case_reference",
+        "judgment_needs_case_references",
         "change_needs_both_sides",
     ]
     # Model text is kept as an unverified explanation and does not alter the facts.
@@ -336,3 +336,43 @@ def test_follow_up_history_stays_valid_after_a_stopped_finish(runs):
     assert roles[-2:] == [Role.ASSISTANT, Role.TOOL]
     answer = run(conv, "Try again", Policy(investigator))
     assert answer.status == "answered"
+
+
+def test_grouped_evidence_references_become_separate_facts(runs):
+    # The first live trial grouped three evidence references in one claim.
+    steps = plan(
+        [("read_case", j(case=Q1, side="single"))],
+        [("read_evidence", j(case=Q1, side="single", kind="delivery"))],
+        [("read_evidence", j(case=Q1, side="single", kind="attempts"))],
+        [
+            (
+                "finish",
+                j(
+                    claims=[
+                        {"kind": "judgment", "refs": ["S1"]},
+                        {"kind": "evidence", "refs": ["S2", "S3"]},
+                        {"kind": "evidence", "refs": ["S2"]},
+                    ]
+                ),
+            )
+        ],
+    )
+    answer = run(conversation(runs["base-1"]), "Grouped", Policy(steps))
+    assert answer.status == "answered"
+    assert [(f.kind, f.refs) for f in answer.facts] == [
+        ("judgment", ["S1"]),
+        ("evidence", ["S2"]),
+        ("evidence", ["S3"]),
+    ]
+
+
+def test_a_grouped_claim_with_one_wrong_kind_is_rejected_whole(runs):
+    steps = plan(
+        [("read_case", j(case=Q1, side="single"))],
+        [("read_evidence", j(case=Q1, side="single", kind="delivery"))],
+        [("finish", j(claims=[{"kind": "evidence", "refs": ["S2", "S1"]}]))],
+    )
+    answer = run(conversation(runs["base-1"]), "Mixed group", Policy(steps))
+    assert answer.stop_reason == "unsupported_claim"
+    assert answer.rejected[0].reason == "evidence_needs_evidence_references"
+    assert answer.facts == []
