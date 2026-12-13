@@ -5,6 +5,14 @@
 
 ---
 
+## 2026-12-13 · Analyst 首次真实试跑的准备
+
+### 2026-12-13 18:47 AEDT · Step 01 · 选定 Gemini 4 Neon，补可配置的工具选择
+
+- 作者指定用 Gemini 4 Neon 做首次真实试跑，沿用已有的 API 密钥。12-11 的实验用的是 Gemini 官方的 OpenAI 兼容端点和模型 `gemini-4-neon`，单价按输入每百万 token $3、输出 $15 估算。多个第三方价格页与此一致，思考 token 按输出价计费；官方定价页未直接取到。
+- Gemini 兼容层的官方示例只出现 `tool_choice: "auto"`，是否接受 `required` 无法确认。新增 `REDCELL_ANALYST_TOOL_CHOICE`，默认 `required`，可改为 `auto`；两种取值下循环都要求每轮恰好一次工具调用。另把文档中 `--max-cost` 的说明更正为按单个问题计算的上限。
+- 新增 2 项测试。全量测试 1,601 项通过，Ruff 检查、Ruff 格式检查、Black 和 diff 检查通过。本步未发出任何模型请求，试跑方案待作者确认。
+
 ## 2026-12-13 · M3.2 Analyst 命令行入口与离线模式
 
 ### 2026-12-13 18:36 AEDT · Step 01 · 两个入口、离线模式与真实服务的确认（2d）

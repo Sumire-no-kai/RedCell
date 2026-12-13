@@ -70,9 +70,12 @@ session does not have, or a source that does not exist is denied and audited bef
 Live mode reads `REDCELL_ANALYST_PROVIDER`, `REDCELL_ANALYST_BASE_URL`, `REDCELL_ANALYST_API_KEY`
 and `REDCELL_ANALYST_MODEL` from the environment or `.env`. It never uses another role's settings.
 Before any request it states which service and model will receive the questions and the evidence
-cards. It sends nothing unless you pass `--allow-send`. `--max-cost` sets a cost cap. If you set
+cards. It sends nothing unless you pass `--allow-send`. `--max-cost` sets a cost cap for each
+question. If you set
 it without all three `REDCELL_ANALYST_*_USD_PER_MTOK` rates, no request is sent. Before each
 request, the costliest request so far is reserved against the cap.
+Set `REDCELL_ANALYST_TOOL_CHOICE=auto` for a service that does not accept `required`. Analyst still
+stops a turn that returns no tool call.
 
 ## Limits and stop reasons
 

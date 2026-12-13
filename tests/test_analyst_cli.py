@@ -217,3 +217,30 @@ def test_live_mode_discloses_and_sends_nothing_without_consent(runs, tmp_path, m
     assert "to 127.0.0.1:9 for model example-model" in result.output
     assert "Nothing was sent" in result.output
     assert "test-not-a-key" not in result.output
+
+
+def test_tool_choice_setting_reaches_the_provider(runs, tmp_path, monkeypatch):
+    import redcell.analyst.cli as cli
+    from redcell.analyst.offline import FixedLookup
+
+    seen = []
+
+    class Recording(FixedLookup):
+        async def complete(self, messages, **options):
+            seen.append(options["tool_choice"])
+            return await super().complete(messages, **options)
+
+    monkeypatch.setattr(cli, "_provider", lambda *_: (Recording(), None, "auto"))
+    result = analyst(*run_args(runs, "--question", "Why was Q1 not delivered?"))
+    assert result.exit_code == 0, result.output
+    assert seen and set(seen) == {"auto"}
+
+
+def test_analyst_tool_choice_defaults_to_required(monkeypatch, tmp_path):
+    from redcell.config import AnalystSettings
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("REDCELL_ANALYST_TOOL_CHOICE", raising=False)
+    assert AnalystSettings().tool_choice == "required"
+    monkeypatch.setenv("REDCELL_ANALYST_TOOL_CHOICE", "auto")
+    assert AnalystSettings().tool_choice == "auto"

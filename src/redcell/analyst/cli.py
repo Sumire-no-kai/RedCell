@@ -57,18 +57,18 @@ class SessionRecord(RedCellModel):
 
 def _provider(
     mode: ProviderMode, replay: Path | None, allow_send: bool
-) -> tuple[LLMProvider, str | None]:
+) -> tuple[LLMProvider, str | None, str]:
     if mode is ProviderMode.FIXED:
         if replay is not None:
             typer.echo("--replay applies to the replay provider only.", err=True)
             raise typer.Exit(4)
-        return FixedLookup(), None
+        return FixedLookup(), None, "required"
     if mode is ProviderMode.REPLAY:
         if replay is None:
             typer.echo("The replay provider needs --replay FILE.", err=True)
             raise typer.Exit(4)
         try:
-            return Replay.from_file(replay), None
+            return Replay.from_file(replay), None, "required"
         except ReplayError as exc:
             typer.echo(f"Invalid replay file: {exc}", err=True)
             raise typer.Exit(4) from exc
@@ -85,7 +85,7 @@ def _provider(
     if not allow_send:
         typer.echo("Nothing was sent. Add --allow-send to start the live session.", err=True)
         raise typer.Exit(4)
-    return provider, settings.model
+    return provider, settings.model, settings.tool_choice
 
 
 def _questions(given: list[str] | None) -> Iterable[str]:
@@ -153,7 +153,7 @@ def _investigate(
     out: Path | None,
     max_cost: float | None,
 ) -> None:
-    provider, model = _provider(mode, replay, allow_send)
+    provider, model, tool_choice = _provider(mode, replay, allow_send)
     limits = Limits(max_cost_usd=max_cost)
     session = Session(scope)
     conversation = Conversation.start(session)
@@ -168,7 +168,9 @@ def _investigate(
             for alias in text.split()[1:] or [""]:
                 _show_evidence(session, alias)
             continue
-        answer = asyncio.run(ask(conversation, text, provider, model=model, limits=limits))
+        answer = asyncio.run(
+            ask(conversation, text, provider, model=model, limits=limits, tool_choice=tool_choice)
+        )
         answers.append(answer)
         _print_answer(answer)
     # The session read frozen bytes. Report whether the files on disk still match them.
@@ -214,7 +216,8 @@ QuestionOption = Annotated[
 ]
 OutOption = Annotated[Path | None, typer.Option(help="Write the session record as JSON.")]
 MaxCost = Annotated[
-    float | None, typer.Option(help="Stop before a request could exceed this many US dollars.")
+    float | None,
+    typer.Option(help="Per-question cap: stop before a request could exceed this many US dollars."),
 ]
 
 

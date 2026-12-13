@@ -292,6 +292,7 @@ async def ask(
     model: str | None = None,
     limits: Limits | None = None,
     cancel: asyncio.Event | None = None,
+    tool_choice: Literal["required", "auto"] = "required",
 ) -> Answer:
     """Investigate one question. Follow-ups reuse the conversation and its references."""
     limits = limits or Limits()
@@ -324,7 +325,7 @@ async def ask(
             try:
                 async with asyncio.timeout(remaining):
                     reply = await provider.complete(
-                        conversation.messages, model=model, tools=TOOLS, tool_choice="required"
+                        conversation.messages, model=model, tools=TOOLS, tool_choice=tool_choice
                     )
             except TimeoutError:
                 answer.usage.usage_known = False
