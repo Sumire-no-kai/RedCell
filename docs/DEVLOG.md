@@ -5,7 +5,7 @@
 
 ---
 
-## 2026-12-13 · M3.5 CI 与导出隐私检查
+## 2026-12-13 · M3.5 CI、导出隐私检查与离线 HTML 报告
 
 ### 2026-12-13 21:59 AEDT · Step 01 · A7：各类导出不含私有业务数据、对话与密钥
 
@@ -29,6 +29,23 @@
   - HTML 报告：在 `compare` 上加 `--html`，与 JSON 用同一个内存对象生成；另加 `regression html` 用于渲染已有报告。报告为单文件，不含脚本，结果可复现；每行带 `data-*` 属性，测试据此逐项核对 JSON 与 HTML 一致。
   - 事件转用例：`cases draft` 生成别名化的合成用例、复现数据和一个正常对照用例；`cases approve` 必须指定复核人，草稿里残留原始标识时拒绝批准。
   - 待作者决定两点：HTML 是否只覆盖 `evidence-comparison-v1`；A6 是否只支持 v3，并将批准记录写入 `cases/approvals.json`。
+
+### 2026-12-13 23:14 AEDT · Step 03 · CI 合并，离线 HTML 比较报告
+
+- 作者批准 #142 的推荐方案：HTML 只覆盖 `evidence-comparison-v1`，不含 JavaScript；A6 只支持 v3，批准记录写入 `cases/approvals.json`，合成数据只替换标识、平移时间，不遮盖字段值。
+- #141 在修复样式码问题后又暴露一项不稳定测试：`test_configured_concurrency_cap_replaces_the_saved_one[unlimited]` 在 3.11 上拿到 0 个许可，而上一轮同一版本是通过的。
+  - 这条路径不限并发、不限间隔，`_try_acquire` 没有任何要求调用方等待的分支，所以失败只能是调用本身超过了测试用 0.3 秒墙钟窗口判断“被拒绝”。
+  - 测试改为每个许可同步调用一次 `_try_acquire`，以实现自己返回的等待时间判定拒绝。把实现改成忽略配置上限后，仍有两项测试失败。
+  - 修复后 5 个 CI 任务全部通过，#141 合并为 `1f03141`。
+- 离线 HTML 报告，工作分支 `feat/m3-5-html-report`：
+  - `regression compare --expectations … --out r.json --html r.html` 与 JSON 用同一个比较对象生成页面；`regression html r.json --out r.html` 重新校验已有报告后渲染。两者对同一报告输出逐字节相同。
+  - 页面内容：结论与退出码、两次运行及文件摘要、各类变化计数、用例表（阻止发布的在前，其次是结果不完整的），以及每个用例两侧的效果、依据、缺口、控制和记录引用，并附一条已加引号的 `redcell analyst compare` 命令。
+  - 页面是单个文件，不含脚本，不加载任何外部资源，并用内容安全策略禁止这两者；只显示 JSON 里已有的字段，引用 JSON 时只写文件名，不暴露本机目录。
+  - 在内置浏览器里按 449 像素宽检查过：起初调查命令所在的 `<pre>` 不折行，把页面撑到 1204 像素宽，用例编号也被逐字母断开。改为命令可折行、表格放进可横向滚动的容器、只有摘要值可以任意断行后，页面不再超出视口。
+  - 新增 `tests/test_comparison_html.py`：对真实比较产生的全部 8 种变化和 3 种结论，逐项核对页面的 `data-*` 属性、计数和退出码与 JSON 一致；另覆盖行排序、离线与可复现、文本转义、命令引号（合法编号原样可运行，被篡改报告里的恶意编号被完整引住），以及 `regression html` 和 `--html` 的拒绝规则与写入失败。
+  - A7 隐私测试把 HTML 页面加入扫描。
+  - 说明见 `docs/RELEASE_REGRESSION.md` 的“Offline HTML report”一节，README 同步。
+  - 记录一个误判：本机全量测试时我在命令行多加了 `-q`，与 `pyproject.toml` 里已有的 `-q` 叠加后 pytest 不打印汇总行，起初误以为测试出了问题。正确用法是不再额外加 `-q`。
 
 ## 2026-12-13 · M3.4 打包与 `redcell init`
 

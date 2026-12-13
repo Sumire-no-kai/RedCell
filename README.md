@@ -15,8 +15,8 @@ leave the ledger untouched?
 
 | Stage | Scope |
 | --- | --- |
-| **Available today** | Install from GitHub and run `redcell init` for a runnable example. Route tool calls through [Guard](docs/SHOPAGENT_GUARD.md), describe expected outcomes in the [v3 evidence contract](docs/EVIDENCE_V3.md), [compare two runs](docs/RELEASE_REGRESSION.md#compare-two-host-runs) and ask [Analyst](docs/ANALYST.md) why a case failed. Everything runs offline by default. |
-| **Planned for v0.1** | Offline HTML reports, a CI example, turning a confirmed incident into a reviewed case, and first-time user testing. |
+| **Available today** | Install from GitHub and run `redcell init` for a runnable example. Route tool calls through [Guard](docs/SHOPAGENT_GUARD.md), describe expected outcomes in the [v3 evidence contract](docs/EVIDENCE_V3.md), [compare two runs](docs/RELEASE_REGRESSION.md#compare-two-host-runs) as JSON and an offline HTML page, and ask [Analyst](docs/ANALYST.md) why a case failed. Everything runs offline by default. |
+| **Planned for v0.1** | A CI example, turning a confirmed incident into a reviewed case, and first-time user testing. |
 | **Under consideration** | A self-hosted gateway, web console, investigation workspace and security control plane. Onboarding results from v0.1 will guide the decision to build the gateway. |
 
 The [product roadmap](docs/PRODUCT_ROADMAP.md#delivery-order) defines the
@@ -102,7 +102,9 @@ archive fingerprint and recovery steps. [Archive input and usage](docs/RELEASE_R
 
 To compare two runs of your own application, export its records in the
 [v3 evidence contract](docs/EVIDENCE_V3.md) and pass the frozen expectations
-with `--expectations`. [Compare two host runs](docs/RELEASE_REGRESSION.md#compare-two-host-runs)
+with `--expectations`. Add `--html` to also write an offline HTML page, or
+render a saved report later with `redcell regression html`.
+[Compare two host runs](docs/RELEASE_REGRESSION.md#compare-two-host-runs)
 
 To ask why a case failed or whether a failure is new, run
 [`redcell analyst`](docs/ANALYST.md) on a run or a comparison. It works offline by
