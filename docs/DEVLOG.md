@@ -47,6 +47,23 @@
   - 说明见 `docs/RELEASE_REGRESSION.md` 的“Offline HTML report”一节，README 同步。
   - 记录一个误判：本机全量测试时我在命令行多加了 `-q`，与 `pyproject.toml` 里已有的 `-q` 叠加后 pytest 不打印汇总行，起初误以为测试出了问题。正确用法是不再额外加 `-q`。
 
+### 2026-12-13 23:20 AEDT · Step 04 · 用户仓库的 CI 示例
+
+- #143 的 CI 5 个任务全部通过，合并为 `d2ff74e`。
+- 新增 `docs/CI.md`，提供一个可以直接复制的 GitHub Actions 任务：
+  - 分别检出 PR 的基线提交和 PR 本身，各运行一次应用；
+  - 用两侧各自的预期副本执行 `regression compare … --out comparison.json --html comparison.html`；
+  - 无论结果如何都上传两份报告，退出码非 0 时任务失败。
+  - 默认运行 `redcell init` 生成的模拟商店。示例里有一处故意保留的失败，所以在换成用户自己的应用之前，任务会以退出码 1 失败，文档写明了这一点。
+  - PR 标题经由环境变量传入，再截断到 `--change` 允许的 240 个字符。直接把 `${{ github.event.pull_request.title }}` 写进脚本，标题就可能注入 shell 命令。
+  - 三个 Action 与本仓库 `ci.yml` 一样固定到提交 SHA。不使用任何密钥，也不调用模型。
+- 新增 `tests/test_ci_example.py`：
+  - 从文档中取出任务，用 `redcell init` 准备两个检出目录，按顺序用 bash 执行每个 `run:` 步骤。安装步骤由指向被测代码的 `redcell` 和 `python` 替身代替。
+  - 断言比较步骤退出 1，两份报告都已写出；故意构造的恶意 PR 标题（含 `$(…)` 和反引号）原样进入报告并被截断，没有执行任何命令。
+  - 另一项断言文档中固定的 Action 与 `ci.yml` 一致。
+  - 变异检验：去掉截断后测试失败（比较以退出码 4 结束）。
+- 入门模板 `examples/starter/README.md` 的比较命令加上 `--html`，并链接 CI 示例。在空目录里按新说明走了一遍，两份报告都已生成，退出码 1 符合预期。README 同步。
+
 ## 2026-12-13 · M3.4 打包与 `redcell init`
 
 ### 2026-12-13 21:37 AEDT · Step 01 · 方案获批，实现 `redcell init`
