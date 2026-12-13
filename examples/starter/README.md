@@ -21,12 +21,13 @@ python run_guard.py base-1 > base.json
 python run_guard.py cand-1 > cand.json
 redcell regression compare base.json cand.json --expectations expectations-v2.json \
   --baseline-run-id base-1 --candidate-run-id cand-1 --change "First comparison" \
-  --out comparison.json
+  --out comparison.json --html comparison.html
 ```
 
 The comparison exits with `1`. The example contains one intentional failure: refund R3 is
 accepted but never posted, in both runs. A candidate failure blocks a release even when the
-baseline failed the same way. `comparison.json` lists every case with its change.
+baseline failed the same way. `comparison.json` lists every case with its change, and
+`comparison.html` shows the same report as a page you can open offline.
 
 ## Ask why
 
@@ -49,6 +50,8 @@ Analyst only reads. Each fact it shows is rendered from a record it cited. Witho
 3. Write the expected outcome of each operation in `cases/expectations.json`.
 4. Review a run with `redcell analyst run`, or compare two runs with
    `redcell regression compare --expectations cases/expectations.json`.
+5. Run the comparison on every pull request with the
+   [GitHub Actions job](https://github.com/Sumire-no-kai/RedCell/blob/master/docs/CI.md).
 
 ## Documentation
 
