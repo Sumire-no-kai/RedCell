@@ -1,3 +1,5 @@
+<img src="assets/brand/redcell.svg" alt="" width="72" height="72">
+
 # RedCell
 
 **Continuous Security Infrastructure for AI Agents**
