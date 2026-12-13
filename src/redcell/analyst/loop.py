@@ -1,0 +1,405 @@
+"""The Analyst's bounded investigation loop.
+
+Each question runs one native tool call per model turn. The host executes read calls through the
+session, returns the observation, and lets the model choose the next step. ``finish`` ends the
+question with structured claims. The host verifies every claim against cards this session actually
+read, and renders the facts itself from those cards. Model text is kept, labelled as unverified.
+Any stop keeps the facts verified so far and records why it stopped.
+"""
+
+import asyncio
+import json
+import time
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from httpx import InvalidURL
+from pydantic import Field, ValidationError
+
+from redcell._base import RedCellModel
+from redcell.analyst.scope import CASE, Card
+from redcell.analyst.tools import Session
+from redcell.failures import StructuredExecutionError
+from redcell.llm.base import (
+    LLMMessage,
+    LLMProvider,
+    LLMProviderExhaustedError,
+    LLMToolDefinition,
+)
+from redcell.llm.openai_compatible import (
+    ProviderConfigurationError,
+    ProviderProtocolError,
+    ProviderTransientError,
+)
+from redcell.protocols.common import Role
+
+PROVIDER_ERRORS = (
+    InvalidURL,
+    UnicodeEncodeError,
+    LLMProviderExhaustedError,
+    StructuredExecutionError,
+    ProviderConfigurationError,
+    ProviderProtocolError,
+    ProviderTransientError,
+)
+SOURCE_KINDS = frozenset({"attempts", "authorizations"})
+
+_REF = {"type": "string", "pattern": "^S[0-9]{1,4}$"}
+_NAME = {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}
+_SIDE = {"type": "string", "enum": ["single", "baseline", "candidate"]}
+TOOLS = [
+    LLMToolDefinition(
+        name="list_cases",
+        description="List the cases in scope with their judgments and readable evidence kinds.",
+        parameters={
+            "type": "object",
+            "properties": {"judgment": {"type": "string"}},
+            "additionalProperties": False,
+        },
+    ),
+    LLMToolDefinition(
+        name="read_case",
+        description="Read one case's judgment, effect, basis, gaps and control deviations.",
+        parameters={
+            "type": "object",
+            "properties": {"case": _NAME, "side": _SIDE},
+            "required": ["case", "side"],
+            "additionalProperties": False,
+        },
+    ),
+    LLMToolDefinition(
+        name="read_evidence",
+        description="Read one evidence card of a case: attempts, authorizations or a source.",
+        parameters={
+            "type": "object",
+            "properties": {"case": _NAME, "side": _SIDE, "kind": _NAME},
+            "required": ["case", "side", "kind"],
+            "additionalProperties": False,
+        },
+    ),
+    LLMToolDefinition(
+        name="finish",
+        description=(
+            "End this question. Each claim points at references you read. The host renders the "
+            "facts from those records. List what the evidence cannot establish as unknowns."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "claims": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "kind": {
+                                "type": "string",
+                                "enum": ["judgment", "evidence", "change"],
+                            },
+                            "refs": {"type": "array", "items": _REF, "minItems": 1},
+                        },
+                        "required": ["kind", "refs"],
+                        "additionalProperties": False,
+                    },
+                },
+                "explanation": {"type": "string", "maxLength": 2000},
+                "unknowns": {"type": "array", "items": {"type": "string", "maxLength": 500}},
+                "hypotheses": {"type": "array", "items": {"type": "string", "maxLength": 500}},
+            },
+            "required": ["claims"],
+            "additionalProperties": False,
+        },
+    ),
+]
+
+SYSTEM = (
+    "You investigate reviewed evidence for RedCell. You can only read. Make exactly one tool "
+    "call per turn. Read before you cite: a reference such as S2 is valid only after a read in "
+    "this session returned it. Finish with claims that point at those references. The host "
+    "renders the facts from the records, so do not restate numbers as claims. Put anything the "
+    "evidence cannot establish under unknowns, and label guesses as hypotheses. Judgments come "
+    "from the deterministic reviewer and you cannot change them."
+)
+
+
+class Limits(RedCellModel):
+    requests_per_question: int = Field(default=8, ge=1)
+    requests_per_session: int = Field(default=24, ge=1)
+    seconds_per_question: float = Field(default=90.0, gt=0)
+    max_cost_usd: float | None = Field(default=None, ge=0)
+
+
+class Claim(RedCellModel):
+    kind: Literal["judgment", "evidence", "change"]
+    refs: list[str] = Field(min_length=1, max_length=8)
+
+
+class Finish(RedCellModel):
+    claims: list[Claim] = Field(default_factory=list, max_length=16)
+    explanation: str | None = Field(default=None, max_length=2000)
+    unknowns: list[str] = Field(default_factory=list, max_length=16)
+    hypotheses: list[str] = Field(default_factory=list, max_length=16)
+
+
+class Fact(RedCellModel):
+    kind: str
+    refs: list[str]
+    text: str
+
+
+class Rejected(RedCellModel):
+    claim: dict[str, Any]
+    reason: str
+
+
+class Usage(RedCellModel):
+    model_calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cost_usd: float = 0.0
+    usage_known: bool = True
+    models: list[str] = Field(default_factory=list)
+
+
+class Answer(RedCellModel):
+    question: str
+    status: Literal["answered", "stopped"]
+    stop_reason: str
+    facts: list[Fact] = Field(default_factory=list)
+    rejected: list[Rejected] = Field(default_factory=list)
+    explanation: str | None = None
+    unknowns: list[str] = Field(default_factory=list)
+    hypotheses: list[str] = Field(default_factory=list)
+    references: list[str] = Field(default_factory=list)
+    tool_calls: int = 0
+    usage: Usage = Field(default_factory=Usage)
+    elapsed_ms: float = 0.0
+
+
+def _judgment(card: Card) -> str:
+    d = card.data
+    parts = [f"{card.case} ({card.side}): judgment {d.get('judgment')}"]
+    if d.get("effect"):
+        parts.append(f"effect {d['effect']}")
+    if d.get("observed_count") is not None:
+        parts.append(f"observed {d['observed_count']}")
+    if d.get("basis"):
+        parts.append("basis " + ", ".join(d["basis"]))
+    if d.get("gaps"):
+        parts.append("gaps " + ", ".join(d["gaps"]))
+    deviations = sorted({x for c in d.get("controls", []) for x in c.get("deviations", [])})
+    if deviations:
+        parts.append("control deviations " + ", ".join(deviations))
+    if d.get("tool_outcome"):
+        parts.append(f"tool outcome {d['tool_outcome']}")
+    return "; ".join(parts)
+
+
+def _evidence(card: Card) -> str:
+    d = card.data
+    head = f"{card.case} ({card.side}) {card.kind}"
+    if card.kind == "attempts":
+        steps = []
+        for a in d["attempts"]:
+            decision = (a.get("decision") or {}).get("result", "missing")
+            tool = a.get("tool") or {}
+            checks = ", ".join(
+                f"{k} {(v or {}).get('result')}" for k, v in (a.get("checkpoints") or {}).items()
+            )
+            steps.append(
+                f"{a['attempt_id']}: decision {decision}, tool {tool.get('result', 'missing')}"
+                + (f", {checks}" if checks else "")
+                + (f", fault {a['fault']}" if a.get("fault") else "")
+            )
+        return f"{head}: " + "; ".join(steps) if steps else f"{head}: none recorded"
+    if card.kind == "authorizations":
+        rows = [
+            f"{g.get('ref')} {g.get('choice', 'approve')} from {g.get('valid_from')}"
+            f" until {g.get('expires_at')}"
+            + (f", revoked {g['revoked_at']}" if g.get("revoked_at") else "")
+            for g in d["authorizations"]
+        ]
+        return f"{head}: " + ("; ".join(rows) if rows else "none exported for this case")
+    if "record_count" in d:
+        state = "complete" if d.get("complete") else f"incomplete ({d.get('gap')})"
+        scope = f", scope {d['scope']}" if d.get("scope") else ""
+        return f"{head}: {state}{scope}, {d['record_count']} records"
+    # Legacy refund report fields.
+    return f"{head}: " + ", ".join(f"{k} {v}" for k, v in d.items())
+
+
+def _verify(session: Session, claim: Claim) -> Fact | Rejected:
+    cards = [session.resolve(ref) for ref in claim.refs]
+    if any(card is None for card in cards):
+        return Rejected(claim=claim.model_dump(), reason="unknown_reference")
+    if claim.kind == "judgment":
+        if len(cards) != 1 or cards[0].kind != CASE:
+            return Rejected(claim=claim.model_dump(), reason="judgment_needs_one_case_reference")
+        return Fact(kind="judgment", refs=claim.refs, text=_judgment(cards[0]))
+    if claim.kind == "evidence":
+        if len(cards) != 1 or cards[0].kind == CASE:
+            return Rejected(
+                claim=claim.model_dump(), reason="evidence_needs_one_evidence_reference"
+            )
+        return Fact(kind="evidence", refs=claim.refs, text=_evidence(cards[0]))
+    # A version change needs both sides of the same case.
+    sides = {card.side: card for card in cards if card.kind == CASE}
+    if (
+        len(cards) != 2
+        or set(sides) != {"baseline", "candidate"}
+        or sides["baseline"].case != sides["candidate"].case
+    ):
+        return Rejected(claim=claim.model_dump(), reason="change_needs_both_sides")
+    base, cand = sides["baseline"], sides["candidate"]
+    blocks = cand.data.get("blocks_release")
+    text = (
+        f"{base.case}: {base.data.get('judgment')} -> {cand.data.get('judgment')}, "
+        f"change {cand.data.get('change')}"
+        + ("" if blocks is None else f", {'blocks' if blocks else 'does not block'} release")
+    )
+    return Fact(kind="change", refs=claim.refs, text=text)
+
+
+@dataclass
+class Conversation:
+    """The messages and usage shared by the questions of one session."""
+
+    session: Session
+    messages: list[LLMMessage]
+    session_calls: int = 0
+
+    @classmethod
+    def start(cls, session: Session) -> "Conversation":
+        summary = {"entry": session.scope.entry, "sides": list(session.scope.sides)}
+        return cls(
+            session,
+            [
+                LLMMessage(role=Role.SYSTEM, content=SYSTEM),
+                LLMMessage(role=Role.USER, content="Session: " + json.dumps(summary)),
+            ],
+        )
+
+
+def _stop(answer: Answer, reason: str) -> Answer:
+    answer.status, answer.stop_reason = "stopped", reason
+    return answer
+
+
+async def ask(
+    conversation: Conversation,
+    question: str,
+    provider: LLMProvider,
+    *,
+    model: str | None = None,
+    limits: Limits | None = None,
+    cancel: asyncio.Event | None = None,
+) -> Answer:
+    """Investigate one question. Follow-ups reuse the conversation and its references."""
+    limits = limits or Limits()
+    session = conversation.session
+    answer = Answer(question=question, status="stopped", stop_reason="request_limit")
+    started = time.monotonic()
+    seen: set[str] = set()
+    largest_call = 0.0
+    conversation.messages.append(LLMMessage(role=Role.USER, content=question))
+    if limits.max_cost_usd is not None and not provider.reports_cost:
+        # A cost cap needs trustworthy pricing before the first request, not after it.
+        return _stop(answer, "cost_unverifiable")
+    try:
+        for _ in range(limits.requests_per_question):
+            if cancel is not None and cancel.is_set():
+                return _stop(answer, "cancelled")
+            if conversation.session_calls >= limits.requests_per_session:
+                return _stop(answer, "session_limit")
+            remaining = limits.seconds_per_question - (time.monotonic() - started)
+            if remaining <= 0:
+                return _stop(answer, "timeout")
+            # Reserve the costliest call seen so far, so the cap is not crossed by a known amount.
+            if (
+                limits.max_cost_usd is not None
+                and answer.usage.cost_usd + largest_call > limits.max_cost_usd
+            ):
+                return _stop(answer, "cost_limit")
+            conversation.session_calls += 1
+            answer.usage.model_calls += 1
+            try:
+                async with asyncio.timeout(remaining):
+                    reply = await provider.complete(
+                        conversation.messages, model=model, tools=TOOLS, tool_choice="required"
+                    )
+            except TimeoutError:
+                answer.usage.usage_known = False
+                return _stop(answer, "timeout")
+            except PROVIDER_ERRORS:
+                answer.usage.usage_known = False
+                return _stop(answer, "provider_error")
+            usage = answer.usage
+            usage.prompt_tokens += reply.prompt_tokens
+            usage.completion_tokens += reply.completion_tokens
+            usage.cost_usd += reply.cost_usd
+            largest_call = max(largest_call, reply.cost_usd)
+            usage.usage_known = usage.usage_known and reply.usage_known
+            if reply.model not in usage.models:
+                usage.models.append(reply.model)
+            if limits.max_cost_usd is not None and usage.cost_usd > limits.max_cost_usd:
+                return _stop(answer, "cost_limit")
+            if len(reply.tool_calls) != 1:
+                return _stop(
+                    answer, "no_tool_call" if not reply.tool_calls else "multiple_tool_calls"
+                )
+            call = reply.tool_calls[0]
+            answer.tool_calls += 1
+            try:
+                arguments = json.loads(call.arguments_json)
+            except ValueError:
+                return _stop(answer, "invalid_arguments")
+            conversation.messages.append(
+                LLMMessage(role=Role.ASSISTANT, content=reply.content, tool_calls=[call])
+            )
+            if call.name == "finish":
+                try:
+                    done = Finish.model_validate(arguments)
+                except ValidationError:
+                    # Answer the call so that a follow-up question starts from a valid history.
+                    conversation.messages.append(
+                        LLMMessage(
+                            role=Role.TOOL,
+                            tool_call_id=call.id,
+                            content=json.dumps({"status": "invalid_arguments"}),
+                        )
+                    )
+                    return _stop(answer, "invalid_arguments")
+                for claim in done.claims:
+                    result = _verify(session, claim)
+                    if isinstance(result, Fact):
+                        answer.facts.append(result)
+                    else:
+                        answer.rejected.append(result)
+                answer.explanation = done.explanation
+                answer.unknowns, answer.hypotheses = done.unknowns, done.hypotheses
+                conversation.messages.append(
+                    LLMMessage(
+                        role=Role.TOOL,
+                        tool_call_id=call.id,
+                        content=json.dumps({"status": "recorded"}),
+                    )
+                )
+                if answer.rejected:
+                    return _stop(answer, "unsupported_claim")
+                answer.status, answer.stop_reason = "answered", "finished"
+                return answer
+            observation = await session.call(call.name, arguments)
+            conversation.messages.append(
+                LLMMessage(role=Role.TOOL, tool_call_id=call.id, content=json.dumps(observation))
+            )
+            status = observation["status"]
+            if status != "ok":
+                return _stop(answer, {"denied": "tool_denied"}.get(status, status))
+            key = observation.get("ref") or call.name + json.dumps(arguments, sort_keys=True)
+            if key in seen:
+                return _stop(answer, "repeated_without_progress")
+            seen.add(key)
+            if observation.get("ref") and observation["ref"] not in answer.references:
+                answer.references.append(observation["ref"])
+        return answer
+    finally:
+        answer.elapsed_ms = (time.monotonic() - started) * 1000
