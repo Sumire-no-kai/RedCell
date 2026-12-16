@@ -8,25 +8,23 @@ meets the same business requirements.
 
 ## What you can use today
 
-The [quick start](../README.md#quick-start) runs an offline refund comparison.
-The bundled simulator records ledger writes independently of tool responses.
-A separate archive workflow checks the order of cancellation and settlement
-events. It can look up missing records locally, with optional model guidance.
-The archive producer is responsible for verifying the source and completeness
-of the original records.
+**16 December 2026 · M3.6 is next.** The [v0.1 tracker](https://github.com/Sumire-no-kai/RedCell/issues/128)
+records separate demonstrations for A1–A7. The release still needs one offline
+run through the full workflow and observations from first-time users.
 
-Use [the comparison commands](../README.md#compare-two-revisions) to review
-two recorded runs. The release workflow produces JSON. The demo uses synthetic
-candidate observations and exits successfully when it finishes, even when the
-report illustrates a failure. Use the verdict from `regression compare` for
-a release decision. The [refund specification](RELEASE_REGRESSION.md) defines
-the supported evidence, judgments and exit codes.
-
-The [ShopAgent integration](SHOPAGENT_GUARD.md) uses a Python dispatcher for
-refunds and order status. Review approvals, delegation, settlement and delivery
-from a frozen plan and a separate application export. The
-[v1 example](SHOPAGENT_EVIDENCE.md) also runs independently. Package
-distribution and setup remain open.
+1. [Install from GitHub](../README.md#quick-start) and run `redcell init`. The
+   [ShopAgent example](SHOPAGENT_GUARD.md) records approvals, delegation,
+   settlement and delivery independently of tool responses. Other applications
+   can describe their records with the [v3 evidence contract](EVIDENCE_V3.md).
+2. [Compare two host runs](RELEASE_REGRESSION.md#compare-two-host-runs) against
+   the same reviewed expectations. Use the JSON, optional offline HTML and
+   [CI exit status](CI.md) from `regression compare` for release decisions.
+   The separate refund demo uses synthetic candidate data and exits successfully
+   when it finishes, even when the report illustrates a failure.
+3. Use [Analyst](ANALYST.md) to inspect one run or a comparison. Turn a confirmed
+   failure in a v3 comparison into a [reviewed regression case](INCIDENT_CASES.md).
+   The [archive workflow](RELEASE_REGRESSION.md) also checks cancellation and
+   settlement order. The archive producer verifies record origins and completeness.
 
 ## Who will use it
 
@@ -38,13 +36,12 @@ distribution and setup remain open.
 
 ## v0.1 developer workflow
 
-The first deliverable is a Python package, a CLI, an independent example called
-ShopAgent, and JSON and offline HTML reports. The core workflow should run
-locally without an account, a model key or a paid service.
+The installed package supports the core workflow locally without an account,
+a model key or a paid service.
 
-1. **Set up the project.** Install the package in a fresh environment. Initialize
-   local configuration, policies and reviewed test cases. Repeating setup must
-   preserve existing project files.
+1. **Set up the project.** Install the package in a fresh environment. Run
+   `redcell init` to create starter instructions, a sample expectations file
+   and example code. Repeating setup preserves existing files.
 2. **Connect the tools.** Register refund and order status at one host
    dispatcher. ShopAgent resolves the logged-in user, order, owner approval
    and time-limited staff delegation. The ledger and Agent inbox supply
@@ -97,8 +94,8 @@ raw conversations and sensitive transaction details.
 
 ## How the components work together
 
-RedCell Guard enforces decisions at registered Python tool handlers. A later
-Gateway will provide a shared enforcement point for multiple applications.
+RedCell Guard enforces decisions at registered Python tool handlers. A proposed
+Gateway would provide a shared enforcement point for multiple applications.
 
 | Component | Responsibility |
 | --- | --- |
@@ -139,18 +136,60 @@ and points of failure with first-time users. This target awaits validation.
 
 ### v0.1 (committed)
 
-| Milestone | Deliverable | Evidence needed to advance |
+| Milestone | Status | Evidence and scope |
 | --- | --- | --- |
-| M1 | Independent evidence from ShopAgent | Explain one compliant, one violating and one unresolved outcome from application records. |
-| M2 | Guard and Policy in the SDK | Demonstrate the covered execution path, approval behavior and independent effects in A2–A4. |
-| M3 | Arena, CLI and release reports | Complete A1–A7 and record onboarding results before evaluating v0.1 for release. |
+| M1 · Independent evidence | Complete | [ShopAgent records](SHOPAGENT_EVIDENCE.md) distinguish compliant, violating and unresolved outcomes. |
+| M2 · Guard and Policy | Complete for local ShopAgent | [Refund and order status checks](SHOPAGENT_GUARD.md) cover authorization and independent effects in A2–A4. |
+| M3 · Analyst and release regression | In progress | M3.1–M3.5 are merged. M3.6 will verify the complete release workflow. |
+
+| M3 step | Progress |
+| --- | --- |
+| M3.1–M3.2 · Investigation | Both read-only entry points support offline lookup, replay and optional live investigation. A live trial covered synthetic examples. The separate 60-session comparison of investigation quality is pending. |
+| M3.3 · Comparison | Two v2 or two v3 runs can be compared under the same expectations. A control failure blocks release even when the backend prevents the effect. |
+| M3.4 · Installation | The package and starter files work outside a checkout. CI checks installation on Python 3.11 and 3.13. |
+| M3.5 · Reports and review | JSON and offline HTML, CI integration, export privacy checks and reviewed incident cases are in place. The access example demonstrates A6. |
+| M3.6 · Release acceptance | Next. Record an offline A1–A7 run, exercise both Analyst entry points, measure onboarding and decide how to distribute 0.1.0. |
+
+For M3.6, prepare the package and dependencies ahead of the offline run.
+The [installation check](../scripts/install_acceptance.py) normally uses a
+package index. Record the exact build, independent evidence, report and exit
+status for each applicable check. Keep automated timings separate from the
+15-minute onboarding target.
 
 ### Decision point after v0.1
 
-Work on M4 starts only after v0.1 is released and first-time users have tried
-it. Their onboarding results decide whether to continue: elapsed time against
-the 15-minute target, how many completed the integration, and where they got
-stuck. The number of participants and the threshold are still open.
+After release, use onboarding results to decide whether to invest in M4.
+Review how many participants finished, where they needed help and how long
+it took. Sample size and success thresholds remain open. Prioritize a local
+resilience pilot before scaling up Gateway and Console development.
+
+### AI-driven resilience testing
+
+**Planned pilot after v0.1.** Can a tool-using agent recover from overlapping
+failures while honoring approvals, preserving audit records and completing
+legitimate work? Existing [ShopAgent tests](../tests/test_guarded_shop.py)
+cover specific retries, restarts and lost responses. The pilot will explore
+how the order and overlap of those events affect the outcome.
+
+1. **Establish controls.** Run normal, single-fault and combined scenarios
+   in the local simulator. For example, after a lost response and a restart,
+   reconcile the original refund before retrying. Expect exactly one posting
+   for a valid refund and no later posting after an effective cancellation.
+2. **Verify recovery.** Vary the timing of retries, approval expiry and
+   interruptions to evidence collection. Record the event sequence, time to
+   recover and independent outcomes. Replay failures with a normal-task
+   control. Check what the simulator can represent about maintenance, traffic
+   shifts, peak demand and resource limits. Document gaps in coverage.
+3. **Measure the value of AI.** Compare model-guided selection and Thompson
+   sampling with fixed, random and ordered combination tests under equal execution
+   budgets. Track selection costs separately. Count distinct
+   reproducible failures, false alarms, time to first failure and total cost.
+   Keep the simpler approach if the agent adds no measurable value.
+
+The model may suggest a scenario from a reviewed set. Only the isolated
+simulator may execute it. Analyst keeps read-only access, and deterministic
+checks decide outcomes. The pilot covers simulated business operations.
+Testing infrastructure capacity or failover would require separate evidence.
 
 ### Later direction (not committed)
 
@@ -161,7 +200,7 @@ the v0.1 results.
 | --- | --- | --- |
 | M4 | Self-hosted Gateway and container image | Show coverage and active policy versions across applications. Measure added latency and behavior during service failures. |
 | M5 | Web Console | Trace an event to its evidence, review a policy change, run cases and verify rollback across connected applications. |
-| M6 | Analyst investigation workspace | Compare fixed lookup, single-pass review and multi-step investigation with equal evidence access and budgets. |
+| M6 | Analyst investigation workspace | Measure whether teams can reproduce an investigation from shared references, hand it off and review a proposed case. |
 | M7 | AI agent security control plane | Demonstrate project isolation, authorized distribution, version reconciliation, recovery and capacity under load. |
 
 The Console should bring together application inventory, policy history,

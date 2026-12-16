@@ -5,7 +5,7 @@
 **Continuous Security Infrastructure for AI Agents**
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
-[![Status](https://img.shields.io/badge/status-offline%20refund%20workflow-orange.svg)](#current-status)
+[![Status](https://img.shields.io/badge/status-v0.1%20in%20development-orange.svg)](#current-status)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](#quick-start)
 
 RedCell helps developers verify what a tool-using agent actually did after a
@@ -18,7 +18,8 @@ leave the ledger untouched?
 | Stage | Scope |
 | --- | --- |
 | **Available today** | Install from GitHub and run `redcell init` for a runnable example. Route tool calls through [Guard](docs/SHOPAGENT_GUARD.md), describe expected outcomes in the [v3 evidence contract](docs/EVIDENCE_V3.md), [compare two runs](docs/RELEASE_REGRESSION.md#compare-two-host-runs) as JSON and an offline HTML page, run that comparison [in CI](docs/CI.md), ask [Analyst](docs/ANALYST.md) why a case failed, and turn a confirmed failure into a [reviewed regression case](docs/INCIDENT_CASES.md). Everything runs offline by default. |
-| **Planned for v0.1** | First-time user testing and the v0.1.0 release. |
+| **Next for v0.1** | Run A1–A7 together offline, verify both Analyst entry points, observe first-time users and decide how to distribute 0.1.0. |
+| **Planned after v0.1** | Pilot [AI-driven resilience testing](docs/PRODUCT_ROADMAP.md#ai-driven-resilience-testing) in local ShopAgent simulations. Check whether approvals and business results remain correct across retries, interruptions and recovery. |
 | **Under consideration** | A self-hosted gateway, web console, investigation workspace and security control plane. Onboarding results from v0.1 will guide the decision to build the gateway. |
 
 The [product roadmap](docs/PRODUCT_ROADMAP.md#delivery-order) defines the

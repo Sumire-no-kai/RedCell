@@ -108,6 +108,11 @@ The command exits with `0` when every question was answered and the inputs were 
 when a question stopped, no question was asked or an input changed, and `4` when the inputs or
 provider options are invalid. Use `regression compare` exit codes for release decisions.
 
-The quality of real models is not yet measured. The offline evaluation protocol compares fixed
-lookup, single-pass answers and multi-step investigation on the same evidence. The first live
-trial needs separate approval of the service, model, fields sent and budget.
+The December 2026 live trial exercised both entry points with synthetic ShopAgent
+records. A broad comparison question initially reached the request limit. After
+changes to how the loop reserves its final request, the [recheck](https://github.com/Sumire-no-kai/RedCell/pull/135)
+finished within budget. Model quality remains unmeasured. The planned 60-session
+evaluation compares evidence retrieval across fixed lookup, single-pass answers
+and multi-step investigation. Only the two methods that generate answers are
+scored for answer quality. Each new live evaluation needs its own approval of
+the service, model, fields sent and budget.
