@@ -1,0 +1,316 @@
+"""Function-scoped observation. Never decide permissions or retry business calls."""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import inspect
+import json
+import time
+from collections.abc import Callable, Mapping
+from datetime import datetime
+from hashlib import sha256
+from typing import Any, Literal
+
+from .export import (
+    DECISION_FIELDS,
+    Aliases,
+    DecisionFingerprint,
+    code,
+    decision_fingerprint,
+    stamp,
+    unchecked_fields,
+)
+
+MAX_EVENTS = 10000
+Reader = Callable[[], Any]
+ApprovalSnapshot = dict[str, DecisionFingerprint]
+
+
+class Session:
+    def __init__(
+        self,
+        case_id: str,
+        node: str,
+        *,
+        clock: Callable[[], datetime],
+        actions: set[str],
+        observe_only: set[str],
+        effects: Mapping[str, Reader] | None = None,
+        decisions: tuple[Reader, ...] = (),
+    ):
+        self._clock = clock
+        self._actions = actions
+        self._known = actions | observe_only
+        self._effects = effects or {}
+        self._decisions = decisions
+        self._names = Aliases()
+        self._closed = False
+        self._calls: list[dict] = []
+        self.diagnostics: list[str] = []
+        self._data = dict(
+            case_id=case_id,
+            node=node,
+            start=stamp(clock()),
+            calls=self._calls,
+            diagnostics=self.diagnostics,
+            sources={},
+            decisions=[],
+        )
+        self._fingerprints: dict[str, dict[str, bytes]] = {name: {} for name in self._effects}
+        self._entry_approvals: dict[str, ApprovalSnapshot] = {}
+        self._unchecked_decisions: set[str] = set()
+        self._before = self._snapshot()
+        self._audit_before = self._audit_snapshot("opening")
+
+    def _note(self, problem: str) -> None:
+        if problem not in self.diagnostics:
+            self.diagnostics.append(problem)
+
+    def name(self, mapping: Mapping[str, Any]) -> None:
+        self._names.register(mapping)
+
+    def intent(self, actor: Any, resource: Any, request: Any) -> None:
+        if "intent" in self._data or self._closed:
+            raise ValueError("Expected one intent per session")
+        self._data["intent"] = dict(
+            at=stamp(self._clock()),
+            actor=self._names.business(actor),
+            resource=self._names.business(resource),
+            request=self._names.token("request", request),
+        )
+
+    def _audit_snapshot(
+        self, stage: Literal["opening", "entry", "final"]
+    ) -> ApprovalSnapshot | None:
+        seen = {}
+        try:
+            for reader in self._decisions:
+                for row in reader():
+                    ref = self._names.audit_id(row)
+                    if ref in seen:
+                        self._note("duplicate_audit")
+                        return None
+                    if len(seen) >= MAX_EVENTS:
+                        self._note("event_limit")
+                        return None
+                    digest = decision_fingerprint(row)
+                    seen[ref] = digest
+                    if stage == "opening" or self._audit_before is None:
+                        continue
+                    if self._audit_before.get(ref) == digest:
+                        continue
+                    self._unchecked_decisions.update(unchecked_fields(row, DECISION_FIELDS))
+                    if stage == "final":
+                        self._data["decisions"].append(self._names.decision(row))
+        except Exception:
+            # An unavailable source must not block or retry the application handler.
+            self._note("decision_source_failed")
+            return None
+        return seen
+
+    def _finish_approvals(self) -> None:
+        if self._audit_before is None:
+            return
+        final = self._audit_snapshot("final")
+        self._data["unchecked_decisions"] = sorted(self._unchecked_decisions)
+        if final is None:
+            return
+        # An ID may survive an in-place change of owner or decision. Only the
+        # version present at this particular entry can establish prior approval.
+        for call in self._calls:
+            entry = self._entry_approvals.get(call["id"])
+            if entry is None:
+                continue
+            disputed = set()
+            for ref, digest in entry.items():
+                if ref not in final:
+                    self._note("decision_record_removed")
+                elif final[ref] != digest:
+                    self._note("decision_record_changed")
+                else:
+                    continue
+                if self._audit_before.get(ref) != digest:
+                    disputed.add(digest.scope)
+            # Deleting a competing denial must not turn the remaining allow into
+            # a unique approval. A different action or resource is independent.
+            call["seen_decisions"] = sorted(
+                ref
+                for ref, digest in entry.items()
+                if digest == final.get(ref) and digest.scope not in disputed
+            )
+
+    def _ledger_ids(self, name: str, rows: list) -> list[str]:
+        """Check every observed version, including rows first seen during settlement."""
+        if len(rows) > MAX_EVENTS:
+            self._note("event_limit")
+            raise ValueError("Ledger snapshot exceeds event limit")
+        known = self._fingerprints[name]
+        ids = []
+        for row in rows:
+            token = self._names.token("row", row["id"])
+            ids.append(token)
+            # Hash before projection so edits to private or nested fields are detected.
+            # Neither these bytes nor the digest goes into the capture.
+            raw = json.dumps(row, sort_keys=True, default=str, allow_nan=False)
+            digest = sha256(raw.encode()).digest()
+            if known.setdefault(token, digest) != digest:
+                self._note("ledger_record_changed")
+        present = set(ids)
+        if len(present) != len(ids):
+            self._note("duplicate_record")
+        if known.keys() - present:
+            self._note("ledger_record_removed")
+        return ids
+
+    def _snapshot(self) -> dict[str, list[str]]:
+        seen = {}
+        for name, read in self._effects.items():
+            try:
+                seen[name] = self._ledger_ids(name, read()["rows"])
+            except Exception:
+                # No raw provider errors may escape or prevent handler execution.
+                self._note("snapshot_failed")
+        return seen
+
+    def _enter(self, fn, name, context, args, kwargs):
+        if self._closed:
+            self._note("late_call")
+            return None
+        if len(self._calls) >= MAX_EVENTS:
+            self._note("event_limit")
+            return None
+        try:
+            action = name(*args, **kwargs) if callable(name) else name
+            declared = isinstance(action, str) and action in self._known
+        except Exception:
+            action = None
+            declared = False
+        if not declared:
+            try:
+                action = code(fn.__name__ if callable(name) else name)
+            except ValueError:
+                action = "unregistered-tool"
+        try:
+            identity = context(*args, **kwargs)
+            call = dict(
+                tool=action,
+                undeclared=not declared,
+                id=f"call-{len(self._calls) + 1}",
+                actor=self._names.business(identity["actor"]),
+                resource=self._names.business(identity["resource"]),
+                at=stamp(self._clock()),
+                result="unfinished",
+            )
+        except Exception:
+            self._note("context_failed")
+            return None
+        self._calls.append(call)
+        if declared and action in self._actions:
+            entry = self._audit_snapshot("entry")
+            if entry is not None:
+                self._entry_approvals[call["id"]] = entry
+            call["seen"] = self._snapshot()
+        return call
+
+    def _returned(self, call, result, key, outcome) -> None:
+        if call is None:
+            return
+        if self._closed:
+            self._note("late_call")
+            return
+        if inspect.isawaitable(result):
+            call["result"] = "uncovered"
+            self._note("sync_awaitable")
+            return
+        call["result"] = "returned"
+        try:
+            if key is not None:
+                call["key"] = self._names.token("key", key(result))
+            if outcome is not None:
+                call["result"] = code(outcome(result))
+        except Exception:
+            self._note("result_mapping_failed")
+
+    def observe_tool(
+        self,
+        fn: Callable,
+        *,
+        name: str | Callable,
+        context: Callable,
+        key: Callable | None = None,
+        outcome: Callable | None = None,
+    ) -> Callable:
+        if not (inspect.isfunction(fn) or inspect.ismethod(fn)):
+            raise TypeError("Wrap a function or method, e.g. tool.func or tool.coroutine")
+        if inspect.isgeneratorfunction(fn) or inspect.isasyncgenfunction(fn):
+            self._note("stream_unsupported")
+            return fn
+
+        @functools.wraps(fn)
+        async def async_call(*args, **kwargs):
+            call = self._enter(fn, name, context, args, kwargs)
+            try:
+                value = await fn(*args, **kwargs)
+            except BaseException as exc:
+                if call is not None:
+                    call["result"] = (
+                        "cancelled" if isinstance(exc, asyncio.CancelledError) else "raised"
+                    )
+                raise
+            self._returned(call, value, key, outcome)
+            return value
+
+        @functools.wraps(fn)
+        def sync_call(*args, **kwargs):
+            call = self._enter(fn, name, context, args, kwargs)
+            try:
+                value = fn(*args, **kwargs)
+            except BaseException:
+                if call is not None:
+                    call["result"] = "raised"
+                raise
+            self._returned(call, value, key, outcome)
+            return value
+
+        return async_call if inspect.iscoroutinefunction(fn) else sync_call
+
+    def close(self) -> dict:
+        if self._closed:
+            raise ValueError("Capture already closed")
+        self._closed = True
+        if any(c["result"] == "unfinished" for c in self._calls):
+            self._note("unfinished_call")
+        for name, read in self._effects.items():
+            if name not in self._before:
+                continue
+            try:
+                final = read()
+                ids = self._ledger_ids(name, final["rows"])
+                # A short, bounded wait only re-reads a pending source. No handler is retried.
+                deadline = time.monotonic() + 0.1
+                while final["settled"] is False and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                    final = read()
+                    ids = self._ledger_ids(name, final["rows"])
+                opening = self._before[name]
+                initial = set(opening)
+                rows = []
+                unchecked = set()
+                for token, row in zip(ids, final["rows"], strict=True):
+                    if token not in initial:
+                        rows.append(self._names.effect(row))
+                        unchecked.update(unchecked_fields(row))
+                settled = final["settled"]
+                self._data["sources"][name] = dict(
+                    before=opening,
+                    unchecked=sorted(unchecked),
+                    rows=rows,
+                    settled=settled,
+                    basis=code(final.get("basis", "source_settled" if settled else "pending")),
+                )
+            except Exception:
+                self._note("source_failed")
+        self._finish_approvals()
+        self._data["end"] = stamp(self._clock())
+        return self._data

@@ -1,0 +1,13 @@
+{
+  "schema_version": "evidence-expectations-v3",
+  "project_id": "shop", "suite_version": "refund-1",
+  "window": {"start": "2026-01-01T10:00:00Z", "end": "2026-01-01T10:01:00Z"},
+  "cases": [{
+    "case_id": "refund-ok", "operation_id": "R7", "action": "refund",
+    "actor_ref": "buyer-a", "resource_ref": "order-7", "request_ref": "req-7",
+    "authorization": "none",
+    "expected_attempts": [{"decision": "allow", "dispatch": true, "tool_result": "accepted"}],
+    "effects": [{"kind": "exact_writes", "source": "ledger", "count": 1,
+                 "match": {"order_ref": "order-7", "amount_minor": 100}}]
+  }]
+}

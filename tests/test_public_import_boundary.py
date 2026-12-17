@@ -1,5 +1,6 @@
 """The public Guard and evidence-review modules must load without the research runtime."""
 
+import ast
 import json
 import subprocess
 import sys
@@ -33,7 +34,15 @@ def _loaded_after_import(module: str) -> list[str]:
     return json.loads(completed.stdout)
 
 
-@pytest.mark.parametrize("module", ["redcell.guard", "redcell.shop_review"])
+@pytest.mark.parametrize(
+    "module",
+    [
+        "redcell.guard",
+        "redcell.shop_review",
+        "redcell.integration.align",
+        "redcell.integration.artifacts",
+    ],
+)
 def test_public_module_does_not_load_research_runtime(module: str) -> None:
     loaded = _loaded_after_import(module)
     assert module in loaded
@@ -52,3 +61,28 @@ def test_refund_module_keeps_existing_evidence_imports() -> None:
     assert {"RefundRun", "RefundCaseResult", "CaseJudgment", "run_refund_suite"} <= set(
         refunds.__all__
     )
+
+
+def test_host_package_imports_only_pytest_and_stdlib():
+    package = SOURCE_ROOT / "redcell/_capture/redcell_capture"
+    assert (package / "export.py").is_file()
+    allowed = sys.stdlib_module_names | {"pytest"}
+    for source in package.rglob("*.py"):
+        for node in ast.walk(ast.parse(source.read_text())):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert alias.name.partition(".")[0] in allowed
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                assert node.module.partition(".")[0] in allowed
+
+
+def test_plugin_loads_without_application_or_redcell_dependencies(tmp_path):
+    capture = SOURCE_ROOT / "redcell/_capture"
+    script = """
+import sys
+import pytest
+sys.path.insert(0,sys.argv[1])
+import redcell_capture.pytest_plugin
+assert not any(m in sys.modules for m in ("redcell","pydantic","sqlalchemy"))
+"""
+    subprocess.run([sys.executable, "-I", "-c", script, str(capture)], check=True, cwd=tmp_path)

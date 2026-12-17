@@ -206,3 +206,46 @@ def test_live_mode_never_writes_the_api_key(tmp_path, monkeypatch, exports):
     for text in (result.output, out.read_text(encoding="utf-8")):
         assert KEY not in text
         assert "Authorization" not in text
+
+
+def test_capture_projects_fields_before_export():
+    from redcell._capture.redcell_capture.export import Aliases
+
+    names = Aliases()
+    names.register({"buyer-a": "PRIVATE-user", "order-7": "PRIVATE-order"})
+    with pytest.raises(ValueError, match="Ambiguous"):
+        names.register({"buyer-b": "PRIVATE-user"})
+    with pytest.raises(ValueError):
+        names.register({"unregistered-1": "PRIVATE-actor"})
+    host = {
+        "id": "PRIVATE-id",
+        "key": "PRIVATE-key",
+        "order_ref": "PRIVATE-order",
+        "recipient_ref": "PRIVATE-other",
+        "kind": "refund",
+        "amount_minor": 100,
+        "headers": {"Authorization": "PRIVATE-token"},
+        "body": "PRIVATE-message",
+        "prompt": "PRIVATE-prompt",
+        "exception": "PRIVATE-traceback",
+        "path": "/PRIVATE-root",
+    }
+    effect = names.effect(host)
+    assert effect["attributes"] == dict(
+        order_ref="order-7", recipient_ref="unregistered-1", amount_minor=100, kind="refund"
+    )
+    decision = names.decision(
+        dict(
+            host,
+            at="2026-12-17T00:00:00Z",
+            result="allow",
+            reason="owner",
+            policy_version="v1",
+            audit_ref="PRIVATE-audit",
+        )
+    )
+    assert effect["key"] == decision["key"]
+    assert "PRIVATE" not in json.dumps([effect, decision])
+    with pytest.raises(ValueError) as exc:
+        names.effect(dict(host, kind="<PRIVATE-unsafe>"))
+    assert "PRIVATE" not in str(exc.value)

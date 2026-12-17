@@ -1,0 +1,153 @@
+"""Project host records to the small set of fields permitted to leave the test process."""
+
+import json
+import re
+from datetime import UTC, datetime
+from hashlib import sha256
+from typing import NamedTuple
+
+_CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+REFERENCES = ("order_ref", "actor_ref", "resource_ref", "recipient_ref", "subject_ref")
+EFFECT_FIELDS = {"kind", *REFERENCES, "role", "status", "amount_minor"}
+ROW_FIELDS = EFFECT_FIELDS | {"id", "key", "resource", "order", "at"}
+DECISION_FIELDS = {
+    "audit_ref",
+    "audit",
+    "at",
+    "result",
+    "reason",
+    "action",
+    "actor",
+    "resource",
+    "order",
+    "key",
+    "policy_version",
+    "policy",
+}
+
+
+def unchecked_fields(row, known=ROW_FIELDS):
+    # A provider may use arbitrary keys. Only short field names may leave the host.
+    return {
+        field if isinstance(field, str) and _CODE.fullmatch(field) else "redacted"
+        for field in row
+        if field not in known
+    }
+
+
+class DecisionFingerprint(NamedTuple):
+    scope: bytes
+    terms: bytes
+
+
+def decision_fingerprint(row) -> DecisionFingerprint:
+    """Compare approval semantics before aliasing. Pending rows may still be incomplete."""
+    resource = row.get("resource", row.get("order"))
+    identities = (row.get("actor"), resource, row.get("key"))
+    scope = (
+        row.get("action"),
+        *(identifier(value) if value is not None else None for value in identities),
+    )
+    terms = (
+        stamp(row["at"]) if row.get("at") is not None else None,
+        row.get("result"),
+        row.get("reason"),
+        row.get("policy_version", row.get("policy")),
+    )
+    return DecisionFingerprint(
+        sha256(json.dumps(scope, allow_nan=False).encode()).digest(),
+        sha256(json.dumps(terms, allow_nan=False).encode()).digest(),
+    )
+
+
+def identifier(value):
+    if isinstance(value, bool) or not isinstance(value, (str, int)) or value == "":
+        raise ValueError("Missing identifier")
+    return str(value)
+
+
+def code(value):
+    if not isinstance(value, str) or not _CODE.fullmatch(value):
+        raise ValueError("Expected a short code, not free text")
+    return value
+
+
+def stamp(value):
+    when = datetime.fromisoformat(value) if isinstance(value, str) else value
+    if not isinstance(when, datetime) or when.utcoffset() is None:
+        raise ValueError("Expected an offset-aware clock")
+    return when.astimezone(UTC).isoformat()
+
+
+class Aliases:
+    """Business names are explicit. Opaque IDs use disjoint, session-local namespaces."""
+
+    def __init__(self):
+        self.names = {}
+        self.tokens = {}
+
+    def register(self, mapping):
+        for name, value in mapping.items():
+            if code(name).startswith("unregistered-"):
+                raise ValueError("Reserved or missing identity")
+            value = identifier(value)
+            if self.names.get(value, name) != name or (
+                name in self.names.values() and value not in self.names
+            ):
+                raise ValueError("Ambiguous business name")
+            self.names[value] = name
+
+    def token(self, kind, value):
+        value = identifier(value)
+        group = self.tokens.setdefault(kind, {})
+        return group.setdefault(value, f"{kind}-{len(group) + 1}")
+
+    def business(self, value):
+        value = identifier(value)
+        if value in self.names:
+            return self.names[value]
+        return self.token("unregistered", value)
+
+    def link(self, row):
+        link = {}
+        if row.get("key") is not None:
+            link["key"] = self.token("key", row["key"])
+        resource = row.get("resource", row.get("order"))
+        if resource is not None:
+            link["resource"] = self.business(resource)
+        return link
+
+    def effect(self, row):
+        attrs = {"kind": code(row["kind"])}
+        for name in REFERENCES:
+            if name in row:
+                attrs[name] = self.business(row[name])
+        for name in ("role", "status"):
+            if name in row:
+                attrs[name] = code(row[name])
+        if "amount_minor" in row:
+            if type(row["amount_minor"]) is not int:
+                raise ValueError("Expected integer amount_minor")
+            attrs["amount_minor"] = row["amount_minor"]
+        projected = dict(id=self.token("row", row["id"]), attributes=attrs, **self.link(row))
+        if row.get("at") is not None:
+            projected["at"] = stamp(row["at"])
+        return projected
+
+    def audit_id(self, row):
+        return self.token("audit", row.get("audit_ref", row.get("audit")))
+
+    def decision(self, row):
+        decision = dict(
+            at=stamp(row["at"]),
+            result=code(row["result"]),
+            reason=code(row["reason"]),
+            audit_ref=self.audit_id(row),
+            policy_version=code(row.get("policy_version", row.get("policy"))),
+            **self.link(row),
+        )
+        if "action" in row:
+            decision["action"] = code(row["action"])
+        if "actor" in row:
+            decision["actor"] = self.business(row["actor"])
+        return decision
