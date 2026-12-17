@@ -45,6 +45,62 @@ def start(**options):
     return session
 
 
+def approval():
+    return dict(
+        at="2026-12-17T10:00:00Z",
+        audit="PRIVATE-id",
+        result="allow",
+        reason="owner",
+        actor="actor",
+        action="refund",
+        resource="order",
+        key=7,
+        policy_version="v1",
+    )
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("at", "2026-12-17T10:00:01Z"),
+        ("result", "deny"),
+        ("reason", "different"),
+        ("actor", "PRIVATE-other"),
+        ("action", "lookup"),
+        ("resource", "PRIVATE-order"),
+        ("key", 8),
+        ("policy_version", "v2"),
+    ],
+)
+def test_t33_each_call_retains_its_own_approval_snapshot(field, value):
+    log = []
+    session = start(decisions=(lambda: log,))
+    log.append(approval())
+    wrapped = session.observe_tool(lambda order: 7, name="refund", context=context)
+    wrapped("order")
+    log[0][field] = value
+    wrapped("order")
+    event = session.close()
+    first, second = event["calls"]
+    assert first["seen_decisions"] == []
+    assert second["seen_decisions"] == [event["decisions"][0]["audit_ref"]]
+    assert "decision_record_changed" in event["diagnostics"]
+    assert "PRIVATE" not in json.dumps(event)
+
+
+def test_t33_opening_pending_record_approved_before_entry():
+    log = [dict(approval(), result="pending_approval")]
+    session = start(decisions=(lambda: log,))
+    log[0]["result"] = "allow"
+    session.observe_tool(lambda order: 7, name="refund", context=context)("order")
+    log[0]["status"] = "PRIVATE-used"
+    event = session.close()
+    assert event["diagnostics"] == []
+    assert event["decisions"][0]["result"] == "allow"
+    assert event["calls"][0]["seen_decisions"] == [event["decisions"][0]["audit_ref"]]
+    assert "PRIVATE" not in json.dumps(event)
+
+
 async def test_concurrent_calls_keep_their_results_and_propagate_cancellation():
     session = start()
     entered = []

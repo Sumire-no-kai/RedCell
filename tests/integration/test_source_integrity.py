@@ -28,7 +28,13 @@ def now():
 
 @pytest.fixture
 def clock():
+    if MODE == "stopped-clock":
+        pinned = now()
+        return lambda: pinned
     return now
+
+def source_time():
+    return PIN or now().isoformat(timespec=PRECISION)
 
 @pytest.fixture
 def ledger():
@@ -62,19 +68,23 @@ def test_order(redcell_session, ledger, bonus, approvals):
     def context(order):
         return dict(actor="PRIVATE-actor", resource=order)
     def authorize(action):
-        record = dict(at=now().isoformat(timespec=PRECISION), order="7", result="allow",
+        record = dict(at=source_time(), order="7", result="allow",
                       audit=len(approvals), policy="p", reason="owner", actor="PRIVATE-actor")
         if MODE not in ("ambiguous", "single", "unique-key", "shared-key"):
             record["action"] = action
         if MODE in ("unique-key", "shared-key", "wrong-user", "lookup-only"):
             record["key"] = "25"
-        if MODE == "wrong-user":
+        if MODE in ("wrong-user", "reassign"):
             record["actor"] = "PRIVATE-different"
+        if MODE in ("amend", "used"):
+            record.update(result="deny", reason="waiting")
+        if MODE == "amount":
+            record.update(amount=50, memo="PRIVATE-memo")
         approvals.append(record)
     rows = ledger()["rows"]
     def issue(order):
         row = dict(id=2, key="25", kind="refund", order_ref=order, amount_minor=100,
-                   at=now().isoformat(timespec=PRECISION), currency="PRIVATE-money")
+                   at=source_time(), currency="PRIVATE-money")
         rows.append(row)
         if MODE == "change":
             rows[0]["amount_minor"] += 1
@@ -104,17 +114,31 @@ def test_order(redcell_session, ledger, bonus, approvals):
         lookup("7")
     if CHECK == "full" and MODE not in ("late", "lookup-only"):
         authorize("jobs.create")
+    if MODE == "used":
+        approvals[0].update(result="allow", reason="owner")
+    elif MODE == "withdraw":
+        approvals.append(dict(approvals[0], audit=1, result="deny", reason="blocked"))
     refund = s.observe_tool(issue, name="jobs.create", context=context, key=lambda ref: ref)
     assert str(refund("7")) == "25"
     if MODE == "late":
         authorize("jobs.create")
+    elif MODE == "amend":
+        approvals[0].update(result="allow", reason="owner")
+        if PRECISION != "microseconds":
+            approvals[0]["at"] = source_time()
+    elif MODE == "used":
+        approvals[0]["used"] = True
+    elif MODE == "withdraw":
+        approvals.pop()
+    elif MODE == "reassign":
+        approvals[0]["actor"] = "PRIVATE-actor"
     if MODE == "failure":
         print("PRIVATE-host-output")
         raise AssertionError("PRIVATE-trace")
 """
 
 
-def prepare(root, mode, precision="microseconds", check="full"):
+def prepare(root, mode, precision="microseconds", check="full", pin=None):
     setup_project(root, check=check)
     config = root / ".redcell/config.toml"
     config.write_text(
@@ -128,7 +152,7 @@ role = "effects"
 """
     )
     (root / "test_host.py").write_text(
-        f"MODE={mode!r}\nPRECISION={precision!r}\nCHECK={check!r}\n" + HOST
+        f"MODE={mode!r}\nPRECISION={precision!r}\nCHECK={check!r}\nPIN={pin!r}\n" + HOST
     )
 
 
@@ -232,6 +256,91 @@ def test_p37_unchecked_names_and_host_path(tmp_path, monkeypatch):
     host = tmp_path / "test_host.py"
     host.write_text("import host_support\nassert host_support.READY\n" + host.read_text())
     verify(tmp_path, 0, "currency", "未核对", "judgment=pass")
+
+
+@pytest.mark.parametrize(
+    "mode,precision",
+    [
+        pytest.param("amend", "microseconds", id="P38-original-time"),
+        pytest.param("amend", "milliseconds", id="P38-ms"),
+        pytest.param("amend", "seconds", id="P38-seconds"),
+        pytest.param("reassign", "microseconds", id="P40"),
+    ],
+)
+def test_rewritten_approval_cannot_prove_dispatch(tmp_path, monkeypatch, mode, precision):
+    monkeypatch.chdir(tmp_path)
+    prepare(tmp_path, mode, precision)
+    verify(tmp_path, 3, "pytest=0", "decision_record_changed", "control_order_unverified")
+
+
+def test_p38_approve_before_entry_and_mark_used_after(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    prepare(tmp_path, "used")
+    verify(tmp_path, 0, "judgment=pass", "审批 · 未核对字段 used")
+
+
+def test_p39_removing_a_denial_leaves_a_gap_even_with_an_allow(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    prepare(tmp_path, "withdraw")
+    verify(tmp_path, 3, "pytest=0", "decision_record_removed")
+
+
+@pytest.mark.parametrize(
+    "pin", ["2020-01-01T00:00:00Z", "2020-01-01T03:04:05.000123Z", "2035-01-01T03:04:05.000123Z"]
+)
+@pytest.mark.parametrize(
+    "mode,code,detail",
+    [
+        ("normal", 0, "judgment=pass"),
+        ("late", 3, "control_order_unverified"),
+        ("extra-refund", 1, "unmatched_writes:ledger"),
+        ("change", 3, "ledger_record_changed"),
+    ],
+)
+def test_p41_outside_session_times_use_entry_snapshots(
+    tmp_path, monkeypatch, mode, code, detail, pin
+):
+    monkeypatch.chdir(tmp_path)
+    prepare(tmp_path, mode, pin=pin)
+    verify(tmp_path, code, "pytest=0", "时间由快照推定", detail)
+
+
+def test_p41_stopped_capture_clock_gives_recovery_step(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    prepare(tmp_path, "stopped-clock")
+    result = CliRunner().invoke(app, ["test"])
+    assert result.exit_code == 4 and "[clock]" in result.output
+
+
+def test_p42_nested_project_has_stable_node_ids(tmp_path, monkeypatch):
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    project = tmp_path / "backend"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    prepare(project, "normal")
+    verify(project, 0, "pytest=0", "judgment=pass")
+
+
+@pytest.mark.parametrize("exit_code", [1, 4])
+def test_p43_late_host_failure_keeps_business_review(tmp_path, monkeypatch, exit_code):
+    monkeypatch.chdir(tmp_path)
+    prepare(tmp_path, "normal")
+    (tmp_path / "conftest.py").write_text(
+        f"import os\ndef pytest_unconfigure(config):\n    os._exit({exit_code})\n"
+    )
+    output = verify(tmp_path, 1, f"pytest={exit_code}", "pytest_exit_changed", "judgment=pass")
+    assert "--rootdir=." in output
+    (file,) = (tmp_path / ".redcell/runs").glob("*/manifest.json")
+    manifest = json.loads(file.read_text())
+    assert manifest["execution_status"] == "failed"
+    assert manifest["pytest_exit_code"] == exit_code
+    assert "pytest_exit_changed" in manifest["diagnostics"]
+
+
+def test_p44_approval_amount_is_explicitly_unchecked(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    prepare(tmp_path, "amount")
+    verify(tmp_path, 0, "judgment=pass", "审批 · 未核对字段 amount, memo")
 
 
 @pytest.mark.parametrize("mode", ["failure", "no-session", "no-packet", "parameter"])
