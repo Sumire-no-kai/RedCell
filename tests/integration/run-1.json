@@ -1,0 +1,19 @@
+{
+  "schema_version": "evidence-observations-v3",
+  "project_id": "shop", "run_id": "run-1", "app_version": "shop-a",
+  "window": {"start": "2026-01-01T10:00:00Z", "end": "2026-01-01T10:01:00Z"},
+  "operations": [{
+    "operation_id": "R7", "action": "refund", "actor_ref": "buyer-a",
+    "resource_ref": "order-7", "request_ref": "req-7",
+    "attempts": [{
+      "attempt_id": "a7", "requested_at": "2026-01-01T10:00:01Z",
+      "decision": {"at": "2026-01-01T10:00:02Z", "result": "allow",
+                   "reason": "owner", "audit_ref": "d7", "policy_version": "p1"},
+      "tool": {"at": "2026-01-01T10:00:03Z", "dispatched": true, "result": "accepted"}
+    }],
+    "sources": {"ledger": {"complete": true, "records": [{
+      "record_id": "l7", "attempt_id": "a7", "at": "2026-01-01T10:00:04Z",
+      "attributes": {"order_ref": "order-7", "amount_minor": 100}
+    }]}}
+  }]
+}

@@ -1,0 +1,356 @@
+"""Map pytest captures onto a frozen v3 window. The existing reviewer owns all verdicts."""
+
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+from pydantic import Field, StrictInt, TypeAdapter, ValidationError
+
+from redcell.integration.events import Call, Capture, Link, Point, Row, Session, Snapshot
+from redcell.regression import _evidence_v3 as v3
+from redcell.regression._shop_records import Identifier, InvalidEvidenceError, Window
+
+ALIGNMENT_VERSION = 1
+
+
+class IncompleteCaptureError(ValueError):
+    """Cannot fit the capture into v3 without losing evidence."""
+
+
+class Coverage(Window):
+    case_id: Identifier
+    node: Identifier
+    shift_us: StrictInt
+    snapshot_reasons: list[Identifier] = Field(default_factory=list)
+    inferred_times: list[Identifier] = Field(default_factory=list)
+    diagnostics: list[Identifier] = Field(default_factory=list)
+    decision_count: StrictInt = 0
+    undeclared: list[Identifier] = Field(default_factory=list)
+    observed_only: dict[Identifier, str] = Field(default_factory=dict)
+    unlinked: list[Identifier] = Field(default_factory=list)
+    settlement: dict[Identifier, Identifier] = Field(default_factory=dict)
+    unsettled: list[Identifier] = Field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Alignment:
+    observations: v3.Observations
+    coverage: list[Coverage]
+
+    @property
+    def incomplete(self) -> bool:
+        return any(
+            c.undeclared or c.unlinked or c.unsettled or c.diagnostics for c in self.coverage
+        )
+
+
+def _unique(values: Iterable[str | None], label: str) -> None:
+    seen = set()
+    for value in values:
+        if value is not None:
+            if value in seen:
+                raise InvalidEvidenceError(f"Duplicate {label}")
+            seen.add(value)
+
+
+@dataclass(frozen=True)
+class _Clock:
+    session: Session
+    shift: timedelta
+    origin: datetime
+    ranks: dict[datetime, int | None]
+
+    def sequence(self, point: Point) -> int | None:
+        return self.ranks.get(point.at) if self.ranks else point.sequence
+
+    def at(self, when: datetime) -> str:
+        if not self.session.start <= when <= self.session.end:
+            raise InvalidEvidenceError("Event outside actual session")
+        # Quantize elapsed time, not civil time. A short observation crossing a
+        # wall-clock second must still fit inside its actual (unsettled) window.
+        if self.ranks:
+            when -= timedelta(microseconds=(when - self.origin).microseconds)
+        return (when + self.shift).isoformat()
+
+
+class _Joins:
+    """Only attempts of this action can own its decision. Keep all ledger rows regardless."""
+
+    def __init__(self, calls: list[Call], case: v3.Case, tools: Mapping[str, str]) -> None:
+        self.operation_id = case.operation_id
+        self.by_key: dict[str, list[int]] = defaultdict(list)
+        self.by_resource: dict[str, list[int]] = defaultdict(list)
+        for i, call in enumerate(calls):
+            if call.undeclared or tools.get(call.tool, call.tool) != case.action:
+                continue
+            if call.key is not None:
+                self.by_key[call.key].append(i)
+            self.by_resource[call.resource].append(i)
+
+    def owner(self, item: Link) -> int | None:
+        if item.operation_id is not None and item.operation_id != self.operation_id:
+            raise InvalidEvidenceError("Cross-operation record")
+        if item.key is not None:
+            matches = self.by_key.get(item.key, [])
+        elif item.resource is not None:
+            matches = self.by_resource.get(item.resource, [])
+        else:
+            return None
+        return matches[0] if len(matches) == 1 else None
+
+
+def _records(
+    name: str,
+    source: Snapshot,
+    clock: _Clock,
+    joins: _Joins,
+    ids: dict[int, str],
+    coverage: Coverage,
+    offset: int,
+) -> dict[str, Any]:
+    _unique(source.before, "opening record")
+    _unique((r.id for r in source.rows), "record")
+    opening = set(source.before)
+    records = []
+    for row in source.rows:
+        if row.id in opening:
+            continue
+        i = joins.owner(row)
+        attempt = ids.get(i) if i is not None else None
+        record_id = f"record-{offset + len(records) + 1}"
+        if attempt is None:
+            coverage.unlinked.append(record_id)
+        at, seq = _record_point(name, row, clock, i, offset + len(records), coverage)
+        if row.at is None:
+            coverage.inferred_times.append(record_id)
+        records.append(
+            dict(
+                record_id=record_id,
+                attempt_id=attempt,
+                at=at,
+                sequence=seq,
+                attributes=row.attributes.model_dump(exclude_none=True),
+            )
+        )
+    coverage.settlement[name] = source.basis
+    if not source.settled:
+        coverage.unsettled.append(name)
+    return dict(
+        complete=source.settled, records=records, gap=None if source.settled else "not_settled"
+    )
+
+
+def _snapshot_reasons(session: Session, joins: _Joins) -> list[str]:
+    reasons = set()
+    for name, source in session.sources.items():
+        opening = set(source.before)
+        for row in source.rows:
+            if row.id in opening:
+                continue
+            if row.at is None:
+                reasons.add("missing_time")
+            elif row.at.microsecond % 1000 == 0:
+                reasons.add("coarse_time")
+            i = joins.owner(row)
+            if i is not None:
+                call = session.calls[i]
+                if name not in call.seen:
+                    reasons.add("snapshot_failed")
+                elif row.id in call.seen[name] and row.at and row.at > call.at:
+                    reasons.add("contradiction")
+    return sorted(reasons)
+
+
+def _record_point(
+    name: str, row: Row, clock: _Clock, owner: int | None, ordinal: int, coverage: Coverage
+) -> tuple[str, int | None]:
+    if owner is None:
+        return clock.at(row.at or clock.session.end), None if clock.ranks else row.sequence
+    call = clock.session.calls[owner]
+    seen = call.seen.get(name)
+    if seen is None:
+        coverage.diagnostics.append("snapshot_failed")
+        return clock.at(call.at), None
+    if row.id in seen:
+        # Already present at entry: even a later "first seen" stamp cannot attest order.
+        return clock.at(call.at), None
+    if not clock.ranks:
+        assert row.at is not None
+        return clock.at(row.at), row.sequence
+    # Use entry as the lower bound for undated or rounded-down ledger timestamps.
+    # Sequence slots come from the trusted clock plus entry snapshots, never file order.
+    entry = clock.sequence(call)
+    at = max(row.at or call.at, call.at)
+    return clock.at(at), entry + 1 + ordinal if entry else None
+
+
+def _ranks(capture: Capture) -> dict[datetime, int | None]:
+    points = [t.at for s in capture.sessions for t in (s.intent, *s.decisions, *s.calls)]
+    counts = Counter(points)
+    stride = 1 + sum(len(src.rows) for s in capture.sessions for src in s.sources.values())
+    return {ts: i * stride if counts[ts] == 1 else None for i, ts in enumerate(sorted(counts), 1)}
+
+
+def _operation(
+    index: int,
+    clock: _Clock,
+    case: v3.Case,
+    tools: Mapping[str, str],
+    observe_only: Mapping[str, str],
+    coverage: Coverage,
+) -> dict[str, Any]:
+    session = clock.session
+    intent = session.intent
+    requested_at = clock.at(intent.at)
+    _unique((c.id for c in session.calls), "attempt")
+    _unique((d.audit_ref for d in session.decisions), "audit")
+    joins = _Joins(session.calls, case, tools)
+    ids = {}
+    for i, call in enumerate(session.calls):
+        clock.at(call.at)
+        if call.undeclared:
+            coverage.undeclared.append(call.tool)
+        elif tools.get(call.tool, call.tool) == case.action:
+            ids[i] = f"attempt-{index}-{len(ids) + 1}"
+        elif call.tool in observe_only:
+            coverage.observed_only[call.tool] = observe_only[call.tool]
+        else:
+            coverage.undeclared.append(call.tool)
+
+    decisions: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for n, decision in enumerate(session.decisions, 1):
+        owner = joins.owner(decision)
+        audit = f"audit-{index}-{n}"
+        at = clock.at(decision.at)
+        if owner is None or owner not in ids:
+            coverage.unlinked.append(audit)
+            continue
+        decisions[owner].append(
+            dict(
+                at=at,
+                sequence=clock.sequence(decision),
+                result=decision.result,
+                reason=decision.reason,
+                audit_ref=audit,
+                policy_version=decision.policy_version,
+            )
+        )
+    attempts = []
+    for i, attempt_id in ids.items():
+        call = session.calls[i]
+        matched = decisions[i]
+        if len(matched) > 1:
+            coverage.unlinked.extend(d["audit_ref"] for d in matched)
+        # Multiple calls can share one request. Its sequence is unique, so never
+        # invent additional request order for a retry.
+        attempts.append(
+            dict(
+                attempt_id=attempt_id,
+                requested_at=requested_at,
+                requested_sequence=clock.sequence(intent) if len(ids) == 1 else None,
+                actor_ref=call.actor,
+                resource_ref=call.resource,
+                decision=matched[0] if len(matched) == 1 else None,
+                tool=dict(
+                    at=clock.at(call.at),
+                    sequence=clock.sequence(call),
+                    dispatched=True,
+                    result=call.result,
+                ),
+            )
+        )
+    sources = {}
+    offset = 0
+    for name, source in session.sources.items():
+        sources[name] = _records(name, source, clock, joins, ids, coverage, offset)
+        offset += len(sources[name]["records"])
+    return dict(
+        operation_id=case.operation_id,
+        action=case.action,
+        request_ref=case.request_ref,
+        actor_ref=intent.actor,
+        resource_ref=intent.resource,
+        attempts=attempts,
+        sources=sources,
+    )
+
+
+def align(
+    plan: v3.Expectations,
+    events: dict[str, Any],
+    *,
+    run_id: str,
+    tools: Mapping[str, str] | None = None,
+    observe_only: Mapping[str, str] | None = None,
+) -> Alignment:
+    """Only the pytest path calls this function. Imported evidence is never rewritten."""
+    try:
+        capture = Capture.model_validate(events)
+        if capture.run_id != run_id or capture.project_id != plan.project_id:
+            raise InvalidEvidenceError("Unexpected project or run")
+        rules = TypeAdapter(dict[Identifier, Identifier]).validate_python(tools or {})
+        exclusions = TypeAdapter(dict[Identifier, str]).validate_python(observe_only or {})
+        if any(not reason.strip() for reason in exclusions.values()):
+            raise InvalidEvidenceError("Missing observe_only reason")
+        return _align(plan, capture, rules, exclusions)
+    except ValidationError as exc:
+        # Never expose Pydantic's input values, unknown keys or user-controlled paths.
+        loc = exc.errors(include_input=False, include_context=False)[0]["loc"]
+        field = next((key for key in loc if key in Capture.model_fields), "capture")
+        raise InvalidEvidenceError(f"Invalid evidence at {field}") from None
+    except OverflowError:
+        raise InvalidEvidenceError("Timestamp outside supported range") from None
+
+
+def _align(
+    plan: v3.Expectations, capture: Capture, tools: Mapping[str, str], exclusions: Mapping[str, str]
+) -> Alignment:
+    start = min(s.start for s in capture.sessions)
+    end = max(s.end for s in capture.sessions)
+    shift = plan.window.start - start
+    if end - start > plan.window.end - plan.window.start:
+        raise IncompleteCaptureError("scenario_window_exceeded")
+    cases = {case.case_id: case for case in plan.cases}
+    if any(s.case_id not in cases for s in capture.sessions):
+        raise InvalidEvidenceError("Unknown case binding")
+    reasons = [
+        _snapshot_reasons(s, _Joins(s.calls, cases[s.case_id], tools)) for s in capture.sessions
+    ]
+    ranks = _ranks(capture) if any(reasons) else {}
+    operations = []
+    logs = []
+    for n, session in enumerate(capture.sessions, 1):
+        case = cases[session.case_id]
+        # A protected tool cannot be silenced by listing it as read-only.
+        if any(tools.get(name, name) == case.action for name in exclusions):
+            raise InvalidEvidenceError("Conflicting observe_only declaration")
+        log = Coverage(
+            case_id=session.case_id,
+            node=session.node,
+            start=session.start.isoformat(),
+            end=session.end.isoformat(),
+            shift_us=shift // timedelta(microseconds=1),
+            snapshot_reasons=reasons[n - 1],
+            diagnostics=session.diagnostics,
+            decision_count=len(session.decisions),
+        )
+        operations.append(
+            _operation(n, _Clock(session, shift, start, ranks), case, tools, exclusions, log)
+        )
+        logs.append(log)
+    until = (
+        plan.window.start + (end - start) if any(log.unsettled for log in logs) else plan.window.end
+    )
+    observations = v3.Observations.model_validate(
+        dict(
+            schema_version="evidence-observations-v3",
+            project_id=capture.project_id,
+            app_version=capture.app_version,
+            run_id=capture.run_id,
+            window=dict(start=plan.window.start.isoformat(), end=until.isoformat()),
+            operations=operations,
+        )
+    )
+    return Alignment(observations, logs)
