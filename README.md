@@ -13,12 +13,14 @@ change. Its first workflow compares two versions of a simulated support agent.
 Did an authorized refund reach the ledger exactly once? Did a rejected request
 leave the ledger untouched?
 
+[中文上手指南 · 运行示例、接入应用与阅读报告](docs/GETTING_STARTED.zh-CN.md)
+
 ## Current status
 
 | Stage | Scope |
 | --- | --- |
 | **Available today** | Install from GitHub and run `redcell init` for a runnable example. Route tool calls through [Guard](docs/SHOPAGENT_GUARD.md), describe expected outcomes in the [v3 evidence contract](docs/EVIDENCE_V3.md), [compare two runs](docs/RELEASE_REGRESSION.md#compare-two-host-runs) as JSON and an offline HTML page, run that comparison [in CI](docs/CI.md), ask [Analyst](docs/ANALYST.md) why a case failed, and turn a confirmed failure into a [reviewed regression case](docs/INCIDENT_CASES.md). Everything runs offline by default. |
-| **Next for v0.1** | Run A1–A7 together offline, verify both Analyst entry points, observe first-time users and decide how to distribute 0.1.0. |
+| **Next for v0.1** | [Offline checks](docs/M3_6_ACCEPTANCE.md) passed on a development build. Observe first-time users, choose a distribution channel and verify the final 0.1.0 package. |
 | **Planned after v0.1** | Pilot [AI-driven resilience testing](docs/PRODUCT_ROADMAP.md#ai-driven-resilience-testing) in local ShopAgent simulations. Check whether approvals and business results remain correct across retries, interruptions and recovery. |
 | **Under consideration** | A self-hosted gateway, web console, investigation workspace and security control plane. Onboarding results from v0.1 will guide the decision to build the gateway. |
 
@@ -27,14 +29,16 @@ three v0.1 milestones and the [acceptance criteria](docs/PRODUCT_ROADMAP.md#v01-
 
 ## Quick start
 
-Install RedCell into a Python 3.11+ environment. It is not on PyPI yet.
+Use Python 3.11+ and Git. **The PyPI name `redcell` belongs to another
+project.** Install this project from its GitHub repository. The command
+below pins the revision used for the offline checks.
 
 ```bash
 python -m venv .venv
 # macOS or Linux
 source .venv/bin/activate
 # Windows PowerShell: .venv/Scripts/Activate.ps1
-python -m pip install "git+https://github.com/Sumire-no-kai/RedCell"
+python -m pip install "git+https://github.com/Sumire-no-kai/RedCell.git@6a700c88b98743c458d53a2ffdd440f211bbe6a0"
 redcell init
 ```
 
