@@ -147,6 +147,13 @@ class Aliases:
         )
         if row.get("revoked_at") is not None:
             grant["revoked_at"] = stamp(row["revoked_at"])
+        if (
+            grant["choice"] not in {"approve", "refuse"}
+            or grant["expires_at"] <= grant["valid_from"]
+            or grant.get("revoked_at", grant["valid_from"]) < grant["valid_from"]
+            or (row.get("request_ref") is not None and row.get("operation_id") is None)
+        ):
+            raise ValueError("Invalid authorization terms")
         # Explicit operation and request bindings must be registered as scenario names.
         for key in ("operation_id", "request_ref"):
             if row.get(key) is not None:
