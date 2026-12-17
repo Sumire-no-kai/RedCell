@@ -16,8 +16,10 @@ from .export import (
     DECISION_FIELDS,
     Aliases,
     DecisionFingerprint,
+    InvalidLedgerFieldError,
     code,
     decision_fingerprint,
+    identifier,
     stamp,
     unchecked_fields,
 )
@@ -37,6 +39,7 @@ class Session:
         actions: set[str],
         observe_only: set[str],
         effects: Mapping[str, Reader] | None = None,
+        fields: Mapping[str, list[str]] | None = None,
         decisions: tuple[Reader, ...] = (),
         histories: tuple[Reader, ...] = (),
     ):
@@ -44,10 +47,12 @@ class Session:
         self._actions = actions
         self._known = actions | observe_only
         self._effects = effects or {}
+        self._fields = fields or {}
         self._decisions = decisions
         self._histories = histories
         self._names = Aliases()
         self._closed = False
+        self._resource: str | None = None
         self._calls: list[dict] = []
         self.diagnostics: list[str] = []
         self._data = dict(
@@ -75,6 +80,7 @@ class Session:
     def intent(self, actor: Any, resource: Any, request: Any) -> None:
         if "intent" in self._data or self._closed:
             raise ValueError("Expected one intent per session")
+        self._resource = identifier(resource)
         self._data["intent"] = dict(
             at=stamp(self._clock()),
             actor=self._names.business(actor),
@@ -100,11 +106,19 @@ class Session:
                     seen[ref] = digest
                     if stage == "opening" or self._audit_before is None:
                         continue
-                    if self._audit_before.get(ref) == digest:
-                        continue
+                    historical = self._audit_before.get(ref) == digest
+                    if historical:
+                        target = row.get("resource", row.get("order"))
+                        if target is None or identifier(target) != self._resource:
+                            # Unrelated history cannot prove or dispute this request.
+                            del seen[ref]
+                            continue
                     self._unchecked_decisions.update(unchecked_fields(row, DECISION_FIELDS))
                     if stage == "final":
-                        self._data["decisions"].append(self._names.decision(row))
+                        decision = self._names.decision(row)
+                        if historical:
+                            decision["historical"] = True
+                        self._data["decisions"].append(decision)
         except Exception:
             # An unavailable source must not block or retry the application handler.
             self._note("decision_source_failed")
@@ -132,8 +146,7 @@ class Session:
                     self._note("decision_record_changed")
                 else:
                     continue
-                if self._audit_before.get(ref) != digest:
-                    disputed.add(digest.scope)
+                disputed.add(digest.scope)
             # Deleting a competing denial must not turn the remaining allow into
             # a unique approval. A different action or resource is independent.
             call["seen_decisions"] = sorted(
@@ -302,11 +315,20 @@ class Session:
                 opening = self._before[name]
                 initial = set(opening)
                 rows = []
+                opening_kinds = set()
+                fields = self._fields.get(name, [])
                 unchecked = set()
                 for token, row in zip(ids, final["rows"], strict=True):
-                    if token not in initial:
-                        rows.append(self._names.effect(row))
-                        unchecked.update(unchecked_fields(row))
+                    if token in initial:
+                        # These rows were fingerprinted at opening and checked on every read.
+                        for column in ("resource", "order", "order_ref", "resource_ref"):
+                            value = row.get(column)
+                            if value is not None and identifier(value) == self._resource:
+                                opening_kinds.add(code(row["kind"]))
+                                break
+                    else:
+                        rows.append(self._names.effect(row, fields))
+                        unchecked.update(unchecked_fields(row).difference(fields))
                 settled = final["settled"]
                 self._data["sources"][name] = dict(
                     before=opening,
@@ -315,6 +337,10 @@ class Session:
                     settled=settled,
                     basis=code(final.get("basis", "source_settled" if settled else "pending")),
                 )
+                if opening_kinds:
+                    self._data["sources"][name]["opening_kinds"] = sorted(opening_kinds)
+            except InvalidLedgerFieldError as exc:
+                self._note(f"ledger_field_invalid.{exc}")
             except Exception:
                 self._note("source_failed")
         self._finish_approvals()

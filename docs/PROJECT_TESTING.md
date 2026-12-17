@@ -13,7 +13,12 @@ interpreter, targets and names of common credential variables before starting.
 
 From the project root, run `redcell init --example none`. Existing files
 are kept. Edit `.redcell/config.toml` and uncomment the example settings.
-Use an interpreter inside the project with pytest installed. Test paths
+Use an interpreter with pytest installed. Keep `pytest.python` project-relative.
+For an external environment omit that key or override it for one run with
+`redcell test --python "$(poetry env info -e)"` or
+`redcell test --python "$CONDA_PREFIX/bin/python"`. Only use an executable
+you trust. Its path appears in the terminal and is omitted from reports.
+`doctor` can only check the configuration on disk. Test paths
 are relative to the project. Do not use shell commands or directory links.
 Keep `.redcell/runs/` out of version control.
 
@@ -79,11 +84,23 @@ wrapper in an opt-in fixture if you also run ordinary pytest.
   needs a stable `id`, a `kind` and a joining `key` or `resource`. Include
   `order_ref` and `amount_minor` for the rule above. Only report
   `settled=true` when further writes are ruled out.
+  To check currency, add `fields = ["currency"]` to that effects source and
+  `"currency": "EUR"` to the expected match. Extra columns must be present
+  on each new row. Values use registered aliases first, then integers,
+  booleans or short codes. Other values make the source unavailable (exit 3).
+  **Never select personal or sensitive fields.** Short codes are exported
+  verbatim. Decision and authorization sources do not accept `fields`.
 - A decisions reader returns records with `audit`, offset-aware `at`,
   `result` (allow, deny or pending_approval), `reason`, `policy`, and a
   `key` or `resource`. Include `action` and `actor` to disambiguate.
   An approval needs to be visible on entry and unchanged at close.
   Two snapshots cannot detect a change that is undone between them.
+  A matching new decision takes precedence over an unchanged fixture
+  decision. Prior decisions need an explicit action and unique ownership.
+  An earlier posting for this resource of the expected kind (any kind
+  if unspecified) can mean the approval was already used. The result
+  stays unknown. Even an old denial with no action conflicts with
+  effects-only checking for that resource.
 - If required, declare a separate source with `role = "authorizations"`.
   Its reader returns the complete [grant history](EVIDENCE_V3.md), including
   refusals and revocations. Supply an explicit `choice` on every grant.

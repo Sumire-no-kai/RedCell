@@ -181,6 +181,10 @@ def doctor() -> None:
 
 @app.command(name="test")
 def test_project(
+    python: Annotated[
+        Path | None,
+        typer.Option("--python", help="Override the pytest interpreter for this test only."),
+    ] = None,
     baseline: Annotated[
         Path | None, typer.Option(help="Complete baseline manifest inside this project.")
     ] = None,
@@ -191,7 +195,7 @@ def test_project(
     """Review configured suites in an authorized local project."""
     from redcell.integration.cli import test_project as run_test
 
-    run_test(baseline, change)
+    run_test(baseline, change, python)
 
 
 @app.command()

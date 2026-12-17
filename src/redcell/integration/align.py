@@ -8,11 +8,22 @@ from typing import Any
 
 from pydantic import Field, StrictInt, TypeAdapter, ValidationError
 
-from redcell.integration.events import Call, Capture, Decision, Link, Point, Row, Session, Snapshot
+from redcell.integration.events import (
+    Attributes,
+    Call,
+    Capture,
+    Decision,
+    Diagnostic,
+    Link,
+    Point,
+    Row,
+    Session,
+    Snapshot,
+)
 from redcell.regression import _evidence_v3 as v3
 from redcell.regression._shop_records import Identifier, InvalidEvidenceError, Window
 
-ALIGNMENT_VERSION = 3
+ALIGNMENT_VERSION = 4
 
 
 class IncompleteCaptureError(ValueError):
@@ -25,7 +36,7 @@ class Coverage(Window):
     shift_us: StrictInt
     snapshot_reasons: list[Identifier] = Field(default_factory=list)
     inferred_times: list[Identifier] = Field(default_factory=list)
-    diagnostics: list[Identifier] = Field(default_factory=list)
+    diagnostics: list[Diagnostic] = Field(default_factory=list)
     decision_count: StrictInt = 0
     undeclared: list[Identifier] = Field(default_factory=list)
     observed_only: dict[Identifier, str] = Field(default_factory=dict)
@@ -145,7 +156,11 @@ def _source_time(session: Session, at: datetime | None) -> datetime | None:
 
 
 def _precise_approval(session: Session, decision: Decision) -> bool:
-    return _source_time(session, decision.at) is not None and decision.at.microsecond % 1000 != 0
+    return (
+        not decision.historical
+        and _source_time(session, decision.at) is not None
+        and decision.at.microsecond % 1000 != 0
+    )
 
 
 def _records(
@@ -178,7 +193,7 @@ def _records(
                 attempt_id=attempt,
                 at=at,
                 sequence=seq,
-                attributes=row.attributes.model_dump(exclude_none=True),
+                attributes=row.attributes.model_dump(exclude_none=True) | row.fields,
             )
         )
     coverage.settlement[name] = source.basis
@@ -201,6 +216,8 @@ def _snapshot_reasons(session: Session, joins: _Joins) -> list[str]:
             continue
         if decision.audit_ref not in session.calls[owner].seen_decisions:
             reasons.add("approval_not_seen_at_entry")
+        elif decision.historical:
+            reasons.add("approval_before_session")
         elif _source_time(session, decision.at) is None:
             reasons.add("approval_time_outside_session")
         elif not _precise_approval(session, decision):
@@ -283,6 +300,17 @@ def _ranks(capture: Capture, bindings: list[_Joins]) -> dict[datetime, int | Non
     return {ts: i * stride if counts[ts] == 1 else None for i, ts in enumerate(sorted(counts), 1)}
 
 
+def _may_be_used(case: v3.Case, session: Session) -> bool:
+    for rule in case.effects:
+        source = session.sources.get(rule.source)
+        if not source or not source.opening_kinds:
+            continue
+        kind = rule.match.get("kind") if isinstance(rule, v3.ExactWrites) else None
+        if kind is None or kind in source.opening_kinds:
+            return True
+    return False
+
+
 def _operation(
     index: int,
     clock: _Clock,
@@ -308,12 +336,31 @@ def _operation(
         else:
             coverage.undeclared.append(call.tool)
 
+    # A new, attributable decision supersedes history for its own call only.
+    fresh = {
+        owner
+        for d in session.decisions
+        if not d.historical
+        and joins.relevant(d)
+        and (owner := joins.owner(d)) is not None
+        and d.audit_ref in session.calls[owner].seen_decisions
+    }
+    previously_used = _may_be_used(case, session)
     decisions: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for n, decision in enumerate(session.decisions, 1):
         if not joins.relevant(decision):
             continue
         owner = joins.owner(decision)
         audit = f"audit-{index}-{n}"
+        if decision.historical:
+            if decision.resource != intent.resource or owner in fresh:
+                continue
+            if decision.action is None:
+                owner = None
+            elif decision.result == "allow" and previously_used:
+                if "approval_may_be_used" not in coverage.diagnostics:
+                    coverage.diagnostics.append("approval_may_be_used")
+                owner = None
         if owner is None or owner not in ids:
             coverage.unlinked.append(audit)
             if decision.resource is not None and decision.resource not in joins.by_resource:
@@ -397,10 +444,18 @@ def align(
     run_id: str,
     tools: Mapping[str, str] | None = None,
     observe_only: Mapping[str, str] | None = None,
+    fields: Mapping[str, set[str]] | None = None,
 ) -> Alignment:
     """Only the pytest path calls this function. Imported evidence is never rewritten."""
     try:
         capture = Capture.model_validate(events)
+        for session in capture.sessions:
+            for name, src in session.sources.items():
+                allowed = (fields or {}).get(name, set())
+                if allowed & Attributes.model_fields.keys() or any(
+                    row.fields.keys() != allowed for row in src.rows
+                ):
+                    raise InvalidEvidenceError("Unexpected ledger fields")
         if capture.run_id != run_id or capture.project_id != plan.project_id:
             raise InvalidEvidenceError("Unexpected project or run")
         rules = TypeAdapter(dict[Identifier, Identifier]).validate_python(tools or {})
@@ -450,7 +505,9 @@ def _align(
             shift_us=shift // timedelta(microseconds=1),
             snapshot_reasons=reasons[n - 1],
             diagnostics=session.diagnostics,
-            decision_count=len(session.decisions),
+            decision_count=sum(
+                not d.historical or bindings[n - 1].relevant(d) for d in session.decisions
+            ),
             unchecked_decisions=session.unchecked_decisions,
         )
         operations.append(
