@@ -158,3 +158,46 @@ def test_p47_opening_projection_contains_only_matching_kinds():
     assert source["opening_kinds"] == ["credit"]
     assert not source["rows"]
     assert "PRIVATE" not in json.dumps(source)
+
+
+@pytest.mark.parametrize("choice,code", [("approve", 0), ("refuse", 1)])
+def test_p47_p48_existing_decision_does_not_shift_the_grant_clock(
+    tmp_path, monkeypatch, choice, code
+):
+    from tests.integration.test_entry_history import GRANT
+
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path, "normal", approval=True)
+    CONFIG.write_text(
+        CONFIG.read_text() + '\n[sources.grants]\nrole="authorizations"\nfixture="history"\n'
+    )
+    change(
+        HOST,
+        "events=[]",
+        'events=[dict(at="2020-01-01T00:00:00Z", action="jobs.create",order="PRIVATE-order",'
+        'result="allow", reason="owner", policy="p1", audit="PRIVATE-old")]',
+    )
+    change(HOST, "actor=user,resource=r)", 'actor=user,resource=r,authorization_ref="PRIVATE-id")')
+    HOST.write_text(
+        HOST.read_text()
+        + f"""
+@pytest.fixture
+def history():
+    return lambda: [{dict(GRANT, choice=choice)!r}]
+"""
+    )
+    output = run(code)
+    assert "authorization_time_unverified" not in output
+    assert "approval_before_session" in output
+
+
+def test_p48_reject_previous_close_time_authorization_baseline(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path, "allow")
+    run(0)
+    (path,) = Path(".redcell/runs").glob("*/manifest.json")
+    old = json.loads(path.read_bytes())
+    old["alignment_version"] = 4
+    path.write_text(json.dumps(old))
+    change(HOST, "amount_minor=100", "amount_minor=101")
+    assert "alignment version" in run(4, "--baseline", path, "--change", "Changed refund amount")

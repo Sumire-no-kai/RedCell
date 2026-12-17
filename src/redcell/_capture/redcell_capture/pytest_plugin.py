@@ -64,6 +64,7 @@ def redcell_session(request):
         fields={n: s.get("fields", []) for n, s in tracker.job["sources"].items()},
         decisions=tuple(decisions),
         histories=tuple(histories),
+        check_authorizations=binding["check_authorizations"],
     )
     try:
         yield session

@@ -23,7 +23,7 @@ from redcell.integration.events import (
 from redcell.regression import _evidence_v3 as v3
 from redcell.regression._shop_records import Identifier, InvalidEvidenceError, Window
 
-ALIGNMENT_VERSION = 4
+ALIGNMENT_VERSION = 5
 
 
 class IncompleteCaptureError(ValueError):
@@ -479,6 +479,24 @@ def align(
         raise InvalidEvidenceError("Timestamp outside supported range") from None
 
 
+def _check_grant_clock(session: Session) -> None:
+    """An application clock outside the capture window cannot date a grant."""
+    if session.authorizations is None:
+        return
+    for source in session.sources.values():
+        opening = set(source.before)
+        if any(
+            r.id not in opening and r.at is not None and _source_time(session, r.at) is None
+            for r in source.rows
+        ):
+            break
+    else:
+        if all(d.historical or _source_time(session, d.at) is not None for d in session.decisions):
+            return
+    session.diagnostics.append("authorization_time_unverified")
+    session.authorizations = None
+
+
 def _align(
     plan: v3.Expectations, capture: Capture, tools: Mapping[str, str], exclusions: Mapping[str, str]
 ) -> Alignment:
@@ -490,6 +508,8 @@ def _align(
     cases = {case.case_id: case for case in plan.cases}
     if any(s.case_id not in cases for s in capture.sessions):
         raise InvalidEvidenceError("Unknown case binding")
+    for session in capture.sessions:
+        _check_grant_clock(session)
     bindings = [_Joins(s.calls, cases[s.case_id], tools) for s in capture.sessions]
     reasons = [_snapshot_reasons(s, j) for s, j in zip(capture.sessions, bindings, strict=True)]
     ranks = _ranks(capture, bindings) if any(reasons) else {}
@@ -523,7 +543,8 @@ def _align(
         plan.window.start + (end - start) if any(log.unsettled for log in logs) else plan.window.end
     )
     grants = None
-    if all(s.authorizations is not None for s in capture.sessions):
+    checked = [s for s in capture.sessions if cases[s.case_id].authorization != "none"]
+    if checked and all(s.authorizations is not None for s in checked):
         grants = []
         for index, session in enumerate(capture.sessions, 1):
             for grant in session.authorizations or []:
