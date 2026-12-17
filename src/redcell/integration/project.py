@@ -85,6 +85,7 @@ class Settings(RedCellModel):
                             "请检查 match 字段，当前采集器无法核对这些字段。"
                         )
         case_ids = {c.case_id for c in plan.cases}
+        checks = {c.case_id for c in plan.cases if c.authorization != "none"}
         if any(b.case_id not in case_ids or b.suite != self.suites[0].name for b in self.bindings):
             raise InvalidEvidenceError("Unknown bindings.case_id")
         actions = {c.action for c in plan.cases}
@@ -97,7 +98,12 @@ class Settings(RedCellModel):
             tools=list(self.tools),
             observe_only=list(self.observe_only),
             bindings=[
-                dict(test=b.test, case_id=b.case_id, node=f"node-{i}")
+                dict(
+                    test=b.test,
+                    case_id=b.case_id,
+                    node=f"node-{i}",
+                    check_authorizations=b.case_id in checks,
+                )
                 for i, b in enumerate(self.bindings, 1)
             ],
         )

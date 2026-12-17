@@ -63,6 +63,7 @@ def redcell_session(request):
         effects=effects,
         decisions=tuple(decisions),
         histories=tuple(histories),
+        check_authorizations=binding["check_authorizations"],
     )
     try:
         yield session

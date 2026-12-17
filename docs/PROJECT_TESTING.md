@@ -91,6 +91,12 @@ wrapper in an opt-in fixture if you also run ordinary pytest.
   register any operation/request names, and include the actual
   `authorization_ref` in the tool context. A missing reader result is
   different from an explicitly empty history.
+  For `checked` and `required`, RedCell takes a snapshot at each declared
+  action, including calls without a grant reference. A later edit or deletion
+  cannot rewrite what the handler saw. Repeated IDs within one read, invalid
+  terms or reader errors make the history unavailable. Use the same clock for
+  grants, new ledger entries and decisions. If their times fall outside the
+  capture window, check `authorization_time_unverified` before retrying.
 - Give a reason under `[observe_only]` for each read-only lookup. Undeclared
   calls leave a coverage gap. Reports identify fields that were not checked.
   Include all material supported fields in `match`.
@@ -103,8 +109,11 @@ redcell test
 ```
 
 `doctor` reads declarations and parses test files and local conftest files
-without importing the application. It cannot prove plugin-provided fixtures
-or settlement. Exit 0 means static checks passed, 3 means missing prerequisites,
+without importing the application. It checks the bound test name and looks
+for `redcell_session` directly or in fixtures. Named fixture imports count as
+declarations. With wildcard imports or `pytest_plugins`, unresolved names
+need confirmation at runtime. Static checks cannot prove collection, fixture
+resolution or settlement. Exit 0 means static checks passed, 3 means missing prerequisites,
 and 4 means invalid configuration or input.
 
 `test` prints the effect and judgment separately. Open the printed

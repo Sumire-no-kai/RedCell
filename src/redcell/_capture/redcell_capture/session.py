@@ -39,13 +39,16 @@ class Session:
         effects: Mapping[str, Reader] | None = None,
         decisions: tuple[Reader, ...] = (),
         histories: tuple[Reader, ...] = (),
+        check_authorizations: bool = True,
     ):
         self._clock = clock
         self._actions = actions
         self._known = actions | observe_only
         self._effects = effects or {}
         self._decisions = decisions
-        self._histories = histories
+        self._histories = histories if check_authorizations else ()
+        self._check_authorizations = check_authorizations
+        self._grant_versions: dict[tuple, str] = {}
         self._names = Aliases()
         self._closed = False
         self._calls: list[dict] = []
@@ -204,7 +207,7 @@ class Session:
                 at=stamp(self._clock()),
                 result="unfinished",
             )
-            if identity.get("authorization_ref") is not None:
+            if self._check_authorizations and identity.get("authorization_ref") is not None:
                 call["authorization_ref"] = self._names.token(
                     "grant", identity["authorization_ref"]
                 )
@@ -217,7 +220,42 @@ class Session:
             if entry is not None:
                 self._entry_approvals[call["id"]] = entry
             call["seen"] = self._snapshot()
+            if self._histories:
+                self._capture_grants(call)
         return call
+
+    def _capture_grants(self, call: dict) -> None:
+        """Bind this attempt to the history visible before the handler runs."""
+        seen = set()
+        cited = call.get("authorization_ref")
+        try:
+            grants = self._data.setdefault("authorizations", [])
+            for reader in self._histories:
+                for row in reader():
+                    grant = self._names.grant(row)
+                    ref = grant["ref"]
+                    if ref in seen or len(seen) >= MAX_EVENTS:
+                        raise ValueError("Duplicate or excessive authorization records")
+                    seen.add(ref)
+                    # The projection contains only immutable scalars. Share identical
+                    # versions, but never conflate edited terms under the same host ID.
+                    terms = tuple(sorted(grant.items()))
+                    if terms not in self._grant_versions:
+                        if len(grants) >= MAX_EVENTS:
+                            raise ValueError("Authorization limit exceeded")
+                        version = f"version-{len(grants) + 1}"
+                        self._grant_versions[terms] = version
+                        grants.append(dict(grant, ref=version))
+                    if ref == cited:
+                        call["authorization_ref"] = self._grant_versions[terms]
+            # An absent citation stays in the disjoint grant-* namespace.
+            # A later entry therefore cannot fill in an earlier missing grant.
+        except Exception:
+            # Host readers are arbitrary callbacks. A partial history must not
+            # appear complete, or prevent the handler from running.
+            self._data.pop("authorizations", None)
+            self._histories = ()
+            self._note("authorization_source_failed")
 
     def _returned(self, call, result, key, outcome) -> None:
         if call is None:
@@ -318,17 +356,5 @@ class Session:
             except Exception:
                 self._note("source_failed")
         self._finish_approvals()
-        if self._histories:
-            # An unavailable history and a verified empty history differ in v3.
-            try:
-                grants = []
-                for reader in self._histories:
-                    for row in reader():
-                        if len(grants) >= MAX_EVENTS:
-                            raise ValueError("Authorization limit exceeded")
-                        grants.append(self._names.grant(row))
-                self._data["authorizations"] = grants
-            except Exception:
-                self._note("authorization_source_failed")
         self._data["end"] = stamp(self._clock())
         return self._data

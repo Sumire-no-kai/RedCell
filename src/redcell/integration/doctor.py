@@ -26,9 +26,52 @@ class Issue:
         )
 
 
-def _fixtures(project: Path, filename: str) -> set[str]:
+@dataclass
+class _Declarations:
+    fixtures: set[str]
+    tests: dict[str, bool]
+    fixture_session: bool = False
+    dynamic: bool = False
+
+    def unresolved(self, code: str, location: str, message: str) -> Issue:
+        if self.dynamic:
+            return Issue(code, "info", location, message, "存在动态注册，运行后确认")
+        return Issue(code, "missing", location, message, "检查测试和夹具声明")
+
+
+def _uses_session(fn: ast.AST) -> bool:
+    for node in ast.walk(fn):
+        if isinstance(node, ast.arg) and node.arg == "redcell_session":
+            return True
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"usefixtures", "getfixturevalue"}
+            and any(
+                isinstance(arg, ast.Constant) and arg.value == "redcell_session"
+                for arg in node.args
+            )
+        ):
+            return True
+    return False
+
+
+def _test_nodes(module: ast.Module) -> dict[str, bool]:
+    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+    nodes = {}
+    for item in module.body:
+        if isinstance(item, functions) and item.name.startswith("test"):
+            nodes[item.name] = _uses_session(item)
+        elif isinstance(item, ast.ClassDef) and item.name.startswith("Test"):
+            for method in item.body:
+                if isinstance(method, functions) and method.name.startswith("test"):
+                    nodes[f"{item.name}::{method.name}"] = _uses_session(method)
+    return nodes
+
+
+def _declarations(project: Path, filename: str) -> _Declarations:
     target = input_path(project, filename)
-    declared = set()
+    declared = _Declarations(set(), {})
     files = [target]
     for parent in target.parents:
         files.append(parent / "conftest.py")
@@ -41,7 +84,18 @@ def _fixtures(project: Path, filename: str) -> set[str]:
             module = ast.parse(bounded(path, 1024 * 1024))
         except (SyntaxError, UnicodeError, RecursionError, ValueError):
             raise InvalidEvidenceError("Cannot parse test module or conftest.py") from None
+        if path == target:
+            declared.tests = _test_nodes(module)
+        for node in ast.walk(module):
+            if isinstance(node, ast.Name) and node.id == "pytest_plugins":
+                declared.dynamic = True
         for fn in module.body:
+            if isinstance(fn, ast.ImportFrom):
+                for alias in fn.names:
+                    if alias.name == "*":
+                        declared.dynamic = True
+                    else:
+                        declared.fixtures.add(alias.asname or alias.name)
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             for dec in fn.decorator_list:
@@ -55,7 +109,9 @@ def _fixtures(project: Path, filename: str) -> set[str]:
                         for kw in dec.keywords:
                             if kw.arg == "name" and isinstance(kw.value, ast.Constant):
                                 name = kw.value.value
-                    declared.add(name)
+                    if isinstance(name, str):
+                        declared.fixtures.add(name)
+                        declared.fixture_session |= _uses_session(fn)
     return declared
 
 
@@ -140,21 +196,40 @@ def _check_declarations(project: Path, settings: Settings, plan: Expectations) -
     fixtures = {f"sources.{k}.fixture": v.fixture for k, v in settings.sources.items()}
     if settings.clock:
         fixtures["clock.fixture"] = settings.clock.fixture
-    for filename in dict.fromkeys(b.test.partition("::")[0] for b in settings.bindings):
+    files: dict[str, list[str]] = {}
+    for binding in settings.bindings:
+        filename, _, node = binding.test.partition("::")
+        files.setdefault(filename, []).append(node.partition("[")[0])
+    for filename, nodes in files.items():
         try:
-            declared = _fixtures(project, filename)
+            declared = _declarations(project, filename)
         except (InvalidEvidenceError, OSError) as exc:
             issues.append(_issue("bindings.test", exc))
             continue
-        for key, name in fixtures.items():
-            if name not in declared:
+
+        for node in nodes:
+            location = f"{filename}::{node}" if node else filename
+            if not declared.tests or (node and node not in declared.tests):
                 issues.append(
-                    Issue(
-                        "fixture_unresolved",
-                        "missing",
-                        key,
-                        f"{name} 未在测试文件或 conftest.py 中找到",
-                        "检查夹具声明，动态注册需在运行后确认",
+                    declared.unresolved(
+                        "test_unresolved", "bindings.test", f"找不到测试 {location}"
+                    )
+                )
+                continue
+            uses = declared.tests[node] if node else any(declared.tests.values())
+            if not uses and not declared.fixture_session:
+                issues.append(
+                    declared.unresolved(
+                        "session_unresolved",
+                        "bindings.test",
+                        f"{location} 和夹具未使用 redcell_session",
+                    )
+                )
+        for key, name in fixtures.items():
+            if name not in declared.fixtures:
+                issues.append(
+                    declared.unresolved(
+                        "fixture_unresolved", key, f"{name} 未在测试文件或 conftest.py 中找到"
                     )
                 )
     return issues
