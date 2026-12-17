@@ -1,6 +1,7 @@
 """User-facing command for a single explicitly configured local pytest suite."""
 
 import os
+import shlex
 from pathlib import Path
 
 import typer
@@ -8,8 +9,16 @@ import typer
 from redcell.integration.align import IncompleteCaptureError
 from redcell.integration.report import render, summary
 from redcell.integration.runner import NoCaptureError, run
-from redcell.integration.settings import load
+from redcell.integration.settings import Settings, load
 from redcell.regression._shop_records import InvalidEvidenceError
+
+
+def _host_command(settings: Settings) -> None:
+    # Parameter IDs can contain business values. Re-run all variants of the selected test.
+    targets = dict.fromkeys(binding.test.partition("[")[0] for binding in settings.bindings)
+    command = ["./" + settings.pytest.python, "-m", "pytest", "-p", "no:cacheprovider", *targets]
+    typer.echo("请在项目根目录单独运行宿主测试查看报错。参数化测试会运行全部参数组。", err=True)
+    typer.echo(shlex.join(command), err=True)
 
 
 def test_project() -> None:
@@ -39,6 +48,8 @@ def test_project() -> None:
         if keys:
             typer.echo("Model credentials present: " + ", ".join(keys))
         result = run(root, settings)
+        if result.packet.pytest_exit_code or result.status != "passed":
+            _host_command(settings)
         try:
             manifest = result.publish(render(result))
         except (OSError, InvalidEvidenceError) as exc:
@@ -60,6 +71,7 @@ def test_project() -> None:
         raise typer.Exit(4) from exc
     except NoCaptureError as exc:
         typer.echo(str(exc), err=True)
+        _host_command(settings)
         raise typer.Exit(exc.code) from exc
     except IncompleteCaptureError as exc:
         typer.echo(str(exc), err=True)

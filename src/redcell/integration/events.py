@@ -28,6 +28,7 @@ class Call(Point):
     key: Identifier | None = None
     result: Identifier
     seen: dict[Identifier, list[Identifier]] = Field(default_factory=dict)
+    seen_decisions: list[Identifier] = Field(default_factory=list)
     undeclared: StrictBool = False
 
 
@@ -38,6 +39,8 @@ class Link(RedCellModel):
 
 
 class Decision(Point, Link):
+    action: Identifier | None = None
+    actor: Identifier | None = None
     audit_ref: Identifier
     policy_version: Identifier
     result: Result
@@ -67,6 +70,7 @@ class Row(Link):
 
 class Snapshot(RedCellModel):
     before: list[Identifier]
+    unchecked: list[Identifier] = Field(default_factory=list)
     rows: list[Row]
     settled: StrictBool
     basis: Identifier

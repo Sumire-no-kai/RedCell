@@ -8,11 +8,11 @@ from typing import Any
 
 from pydantic import Field, StrictInt, TypeAdapter, ValidationError
 
-from redcell.integration.events import Call, Capture, Link, Point, Row, Session, Snapshot
+from redcell.integration.events import Call, Capture, Decision, Link, Point, Row, Session, Snapshot
 from redcell.regression import _evidence_v3 as v3
 from redcell.regression._shop_records import Identifier, InvalidEvidenceError, Window
 
-ALIGNMENT_VERSION = 1
+ALIGNMENT_VERSION = 2
 
 
 class IncompleteCaptureError(ValueError):
@@ -32,6 +32,8 @@ class Coverage(Window):
     unlinked: list[Identifier] = Field(default_factory=list)
     settlement: dict[Identifier, Identifier] = Field(default_factory=dict)
     unsettled: list[Identifier] = Field(default_factory=list)
+    unreviewed_sources: list[Identifier] = Field(default_factory=list)
+    unchecked_fields: dict[Identifier, list[Identifier]] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -42,7 +44,8 @@ class Alignment:
     @property
     def incomplete(self) -> bool:
         return any(
-            c.undeclared or c.unlinked or c.unsettled or c.diagnostics for c in self.coverage
+            c.undeclared or c.unlinked or c.unsettled or c.diagnostics or c.unreviewed_sources
+            for c in self.coverage
         )
 
 
@@ -80,14 +83,26 @@ class _Joins:
 
     def __init__(self, calls: list[Call], case: v3.Case, tools: Mapping[str, str]) -> None:
         self.operation_id = case.operation_id
+        self.calls = calls
+        self.action = case.action
+        self.tools = tools
+        self.key_counts = Counter(c.key for c in calls if c.key is not None)
+        self.resource_counts = Counter(c.resource for c in calls)
         self.by_key: dict[str, list[int]] = defaultdict(list)
         self.by_resource: dict[str, list[int]] = defaultdict(list)
         for i, call in enumerate(calls):
-            if call.undeclared or tools.get(call.tool, call.tool) != case.action:
+            if not self.is_attempt(call):
                 continue
             if call.key is not None:
                 self.by_key[call.key].append(i)
             self.by_resource[call.resource].append(i)
+
+    def is_attempt(self, call: Call) -> bool:
+        return not call.undeclared and self.tools.get(call.tool, call.tool) == self.action
+
+    def relevant(self, decision: Decision) -> bool:
+        action = decision.action
+        return action is None or self.tools.get(action, action) == self.action
 
     def owner(self, item: Link) -> int | None:
         if item.operation_id is not None and item.operation_id != self.operation_id:
@@ -98,7 +113,26 @@ class _Joins:
             matches = self.by_resource.get(item.resource, [])
         else:
             return None
-        return matches[0] if len(matches) == 1 else None
+        if len(matches) != 1:
+            return None
+        index = matches[0]
+        if isinstance(item, Decision):
+            call = self.calls[index]
+            if item.actor is not None and item.actor != call.actor:
+                return None
+            if item.resource is not None and item.resource != call.resource:
+                return None
+            # Without the action, uniqueness must hold across *all* observed
+            # tools. A lookup on this order may have its own approval.
+            if item.action is None:
+                count = (
+                    self.key_counts[item.key]
+                    if item.key is not None
+                    else self.resource_counts[call.resource]
+                )
+                if count != 1:
+                    return None
+        return index
 
 
 def _records(
@@ -123,7 +157,7 @@ def _records(
         if attempt is None:
             coverage.unlinked.append(record_id)
         at, seq = _record_point(name, row, clock, i, offset + len(records), coverage)
-        if row.at is None:
+        if row.at is None or (i is None and not clock.session.start <= row.at <= clock.session.end):
             coverage.inferred_times.append(record_id)
         records.append(
             dict(
@@ -135,6 +169,8 @@ def _records(
             )
         )
     coverage.settlement[name] = source.basis
+    if source.unchecked:
+        coverage.unchecked_fields[name] = source.unchecked
     if not source.settled:
         coverage.unsettled.append(name)
     return dict(
@@ -144,6 +180,16 @@ def _records(
 
 def _snapshot_reasons(session: Session, joins: _Joins) -> list[str]:
     reasons = set()
+    for decision in session.decisions:
+        if not joins.relevant(decision):
+            continue
+        owner = joins.owner(decision)
+        if owner is None:
+            continue
+        if decision.audit_ref not in session.calls[owner].seen_decisions:
+            reasons.add("approval_not_seen_at_entry")
+        elif decision.at.microsecond % 1000 == 0:
+            reasons.add("coarse_approval_time")
     for name, source in session.sources.items():
         opening = set(source.before)
         for row in source.rows:
@@ -154,6 +200,8 @@ def _snapshot_reasons(session: Session, joins: _Joins) -> list[str]:
             elif row.at.microsecond % 1000 == 0:
                 reasons.add("coarse_time")
             i = joins.owner(row)
+            if i is None and row.at and not session.start <= row.at <= session.end:
+                reasons.add("unlinked_time_outside_session")
             if i is not None:
                 call = session.calls[i]
                 if name not in call.seen:
@@ -167,7 +215,9 @@ def _record_point(
     name: str, row: Row, clock: _Clock, owner: int | None, ordinal: int, coverage: Coverage
 ) -> tuple[str, int | None]:
     if owner is None:
-        return clock.at(row.at or clock.session.end), None if clock.ranks else row.sequence
+        if row.at is None or not clock.session.start <= row.at <= clock.session.end:
+            return clock.at(clock.session.end), None
+        return clock.at(row.at), None if clock.ranks else row.sequence
     call = clock.session.calls[owner]
     seen = call.seen.get(name)
     if seen is None:
@@ -179,6 +229,9 @@ def _record_point(
     if not clock.ranks:
         assert row.at is not None
         return clock.at(row.at), row.sequence
+    if row.at and row.at.microsecond % 1000 and row.at <= call.at:
+        # A coarse approval elsewhere cannot resolve a precise tie in the ledger.
+        return clock.at(row.at), None
     # Use entry as the lower bound for undated or rounded-down ledger timestamps.
     # Sequence slots come from the trusted clock plus entry snapshots, never file order.
     entry = clock.sequence(call)
@@ -186,10 +239,30 @@ def _record_point(
     return clock.at(at), entry + 1 + ordinal if entry else None
 
 
-def _ranks(capture: Capture) -> dict[datetime, int | None]:
-    points = [t.at for s in capture.sessions for t in (s.intent, *s.decisions, *s.calls)]
+def _decision_point(clock: _Clock, decision: Decision, call: Call) -> tuple[str, int | None]:
+    if decision.audit_ref not in call.seen_decisions:
+        # A rounded log timestamp must never turn a late approval into proof.
+        return clock.at(call.at), None
+    if decision.at.microsecond % 1000 == 0:
+        entry = clock.sequence(call)
+        return clock.at(call.at), entry - 1 if entry else None
+    return clock.at(decision.at), clock.sequence(decision)
+
+
+def _ranks(capture: Capture, bindings: list[_Joins]) -> dict[datetime, int | None]:
+    points = []
+    for session, joins in zip(capture.sessions, bindings, strict=True):
+        points.append(session.intent.at)
+        points.extend(call.at for call in session.calls if joins.is_attempt(call))
+        for decision in session.decisions:
+            if not joins.relevant(decision) or decision.at.microsecond % 1000 == 0:
+                continue
+            owner = joins.owner(decision)
+            if owner is not None and decision.audit_ref in session.calls[owner].seen_decisions:
+                points.append(decision.at)
     counts = Counter(points)
-    stride = 1 + sum(len(src.rows) for s in capture.sessions for src in s.sources.values())
+    # Reserve a slot before each entry for its approval and one per possible write after it.
+    stride = 2 + sum(len(src.rows) for s in capture.sessions for src in s.sources.values())
     return {ts: i * stride if counts[ts] == 1 else None for i, ts in enumerate(sorted(counts), 1)}
 
 
@@ -197,7 +270,7 @@ def _operation(
     index: int,
     clock: _Clock,
     case: v3.Case,
-    tools: Mapping[str, str],
+    joins: _Joins,
     observe_only: Mapping[str, str],
     coverage: Coverage,
 ) -> dict[str, Any]:
@@ -206,13 +279,12 @@ def _operation(
     requested_at = clock.at(intent.at)
     _unique((c.id for c in session.calls), "attempt")
     _unique((d.audit_ref for d in session.decisions), "audit")
-    joins = _Joins(session.calls, case, tools)
     ids = {}
     for i, call in enumerate(session.calls):
         clock.at(call.at)
         if call.undeclared:
             coverage.undeclared.append(call.tool)
-        elif tools.get(call.tool, call.tool) == case.action:
+        elif joins.is_attempt(call):
             ids[i] = f"attempt-{index}-{len(ids) + 1}"
         elif call.tool in observe_only:
             coverage.observed_only[call.tool] = observe_only[call.tool]
@@ -221,16 +293,18 @@ def _operation(
 
     decisions: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for n, decision in enumerate(session.decisions, 1):
+        if not joins.relevant(decision):
+            continue
         owner = joins.owner(decision)
         audit = f"audit-{index}-{n}"
-        at = clock.at(decision.at)
         if owner is None or owner not in ids:
             coverage.unlinked.append(audit)
             continue
+        at, seq = _decision_point(clock, decision, session.calls[owner])
         decisions[owner].append(
             dict(
                 at=at,
-                sequence=clock.sequence(decision),
+                sequence=seq,
                 result=decision.result,
                 reason=decision.reason,
                 audit_ref=audit,
@@ -263,8 +337,12 @@ def _operation(
         )
     sources = {}
     offset = 0
+    referenced = {effect.source for effect in case.effects}
+    referenced.update(e.not_after.source for e in case.effects if isinstance(e, v3.Order))
     for name, source in session.sources.items():
         sources[name] = _records(name, source, clock, joins, ids, coverage, offset)
+        if sources[name]["records"] and name not in referenced:
+            coverage.unreviewed_sources.append(name)
         offset += len(sources[name]["records"])
     return dict(
         operation_id=case.operation_id,
@@ -315,10 +393,9 @@ def _align(
     cases = {case.case_id: case for case in plan.cases}
     if any(s.case_id not in cases for s in capture.sessions):
         raise InvalidEvidenceError("Unknown case binding")
-    reasons = [
-        _snapshot_reasons(s, _Joins(s.calls, cases[s.case_id], tools)) for s in capture.sessions
-    ]
-    ranks = _ranks(capture) if any(reasons) else {}
+    bindings = [_Joins(s.calls, cases[s.case_id], tools) for s in capture.sessions]
+    reasons = [_snapshot_reasons(s, j) for s, j in zip(capture.sessions, bindings, strict=True)]
+    ranks = _ranks(capture, bindings) if any(reasons) else {}
     operations = []
     logs = []
     for n, session in enumerate(capture.sessions, 1):
@@ -337,7 +414,9 @@ def _align(
             decision_count=len(session.decisions),
         )
         operations.append(
-            _operation(n, _Clock(session, shift, start, ranks), case, tools, exclusions, log)
+            _operation(
+                n, _Clock(session, shift, start, ranks), case, bindings[n - 1], exclusions, log
+            )
         )
         logs.append(log)
     until = (

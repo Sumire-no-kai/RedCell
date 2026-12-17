@@ -39,6 +39,10 @@ def summary(result: Result) -> str:
             lines.append("时间由快照推定 · " + ", ".join(log.snapshot_reasons))
         if log.unlinked:
             lines.append("unlinked " + ", ".join(log.unlinked))
+        for name in log.unreviewed_sources:
+            lines.append(f"unreviewed_source {name} · 发现新增流水，请核对该来源的业务预期。")
+        for name, fields in log.unchecked_fields.items():
+            lines.append(f"{name} · 未核对字段 {', '.join(fields)}")
         lines.extend(log.diagnostics)
     lines.extend(note for note in result.diagnostics if note != "undeclared")
     return "\n".join(lines)

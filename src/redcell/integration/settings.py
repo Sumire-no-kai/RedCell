@@ -8,7 +8,8 @@ from pydantic import Field, StrictInt, ValidationError
 
 from redcell._base import RedCellModel
 from redcell.integration.artifacts import bounded
-from redcell.regression._evidence_v3 import Expectations
+from redcell.integration.events import Attributes
+from redcell.regression._evidence_v3 import ExactWrites, Expectations
 from redcell.regression._shop_records import Identifier, InvalidEvidenceError
 
 
@@ -50,6 +51,16 @@ class Settings(RedCellModel):
     sources: dict[Identifier, Source]
 
     def job(self, plan: Expectations, run_id: str) -> dict:
+        for case in plan.cases:
+            for effect in case.effects:
+                if isinstance(effect, ExactWrites):
+                    unsupported = effect.match.keys() - Attributes.model_fields.keys()
+                    if unsupported:
+                        raise InvalidEvidenceError(
+                            f"unsupported_match_field · {case.case_id} / {effect.source} · "
+                            f"{', '.join(sorted(unsupported))} 未核对。"
+                            "请检查 match 字段，当前采集器无法核对这些字段。"
+                        )
         case_ids = {c.case_id for c in plan.cases}
         if any(b.case_id not in case_ids or b.suite != self.suites[0].name for b in self.bindings):
             raise InvalidEvidenceError("Unknown case binding")

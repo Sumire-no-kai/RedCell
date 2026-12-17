@@ -71,9 +71,12 @@ def _launch(project: Path, settings: Settings, job: dict, directory: Path) -> Pa
     with TemporaryDirectory(dir=directory) as tmp:
         request = Path(tmp) / "job.json"
         request.write_text(json.dumps(job), encoding="utf-8")
+        pythonpath = str(PLUGIN)
+        if "PYTHONPATH" in os.environ:
+            pythonpath += os.pathsep + os.environ["PYTHONPATH"]
         env = dict(
             os.environ,
-            PYTHONPATH=str(PLUGIN),
+            PYTHONPATH=pythonpath,
             PYTHONDONTWRITEBYTECODE="1",
             REDCELL_JOB=str(request),
         )
@@ -110,9 +113,7 @@ def _launch(project: Path, settings: Settings, job: dict, directory: Path) -> Pa
                 raise NoCaptureError(3, reason) from None
         output = request.with_name("events.json")
         if rc == 4:
-            raise InvalidEvidenceError(
-                "Check pytest target, plugins and unsupported worker options"
-            )
+            raise NoCaptureError(4, "Check pytest target, plugins and unsupported worker options")
         if not output.exists():
             raise NoCaptureError(1 if rc == 1 else 3, f"missing_capture pytest={rc}")
         packet = decode(bounded(output, MAX_PACKET), Packet)

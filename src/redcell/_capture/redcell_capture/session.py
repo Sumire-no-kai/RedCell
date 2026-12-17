@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import functools
 import inspect
+import json
 import time
 from collections.abc import Callable, Mapping
 from datetime import datetime
+from hashlib import sha256
 from typing import Any
 
-from .export import Aliases, code, stamp
+from .export import Aliases, code, stamp, unchecked_fields
 
 MAX_EVENTS = 10000
 Reader = Callable[[], Any]
@@ -46,13 +48,9 @@ class Session:
             sources={},
             decisions=[],
         )
+        self._fingerprints: dict[str, dict[str, bytes]] = {name: {} for name in self._effects}
         self._before = self._snapshot()
-        self._audit_before = set()
-        for reader in decisions:
-            for row in reader():
-                self._audit_before.add(
-                    self._names.token("audit", row.get("audit_ref", row.get("audit")))
-                )
+        self._audit_before = self._audit_snapshot()
 
     def _note(self, problem: str) -> None:
         if problem not in self.diagnostics:
@@ -71,19 +69,53 @@ class Session:
             request=self._names.token("request", request),
         )
 
+    def _audit_snapshot(self) -> set[str] | None:
+        seen: set[str] = set()
+        try:
+            for reader in self._decisions:
+                for row in reader():
+                    ref = self._names.audit_id(row)
+                    if ref in seen:
+                        self._note("duplicate_audit")
+                        return None
+                    if len(seen) >= MAX_EVENTS:
+                        self._note("event_limit")
+                        return None
+                    seen.add(ref)
+        except Exception:
+            # An unavailable source must not block or retry the application handler.
+            self._note("decision_source_failed")
+            return None
+        return seen
+
+    def _ledger_ids(self, name: str, rows: list) -> list[str]:
+        """Check every observed version, including rows first seen during settlement."""
+        if len(rows) > MAX_EVENTS:
+            self._note("event_limit")
+            raise ValueError("Ledger snapshot exceeds event limit")
+        known = self._fingerprints[name]
+        ids = []
+        for row in rows:
+            token = self._names.token("row", row["id"])
+            ids.append(token)
+            # Hash before projection so edits to private or nested fields are detected.
+            # Neither these bytes nor the digest goes into the capture.
+            raw = json.dumps(row, sort_keys=True, default=str, allow_nan=False)
+            digest = sha256(raw.encode()).digest()
+            if known.setdefault(token, digest) != digest:
+                self._note("ledger_record_changed")
+        present = set(ids)
+        if len(present) != len(ids):
+            self._note("duplicate_record")
+        if known.keys() - present:
+            self._note("ledger_record_removed")
+        return ids
+
     def _snapshot(self) -> dict[str, list[str]]:
         seen = {}
         for name, read in self._effects.items():
             try:
-                rows = read()["rows"]
-                if len(rows) > MAX_EVENTS:
-                    self._note("event_limit")
-                    continue
-                keys = [self._names.token("row", row["id"]) for row in rows]
-                if len(set(keys)) != len(keys):
-                    self._note("duplicate_record")
-                    continue
-                seen[name] = keys
+                seen[name] = self._ledger_ids(name, read()["rows"])
             except Exception:
                 # No raw provider errors may escape or prevent handler execution.
                 self._note("snapshot_failed")
@@ -123,6 +155,7 @@ class Session:
             return None
         self._calls.append(call)
         if declared and action in self._actions:
+            call["seen_decisions"] = sorted(self._audit_snapshot() or ())
             call["seen"] = self._snapshot()
         return call
 
@@ -199,28 +232,25 @@ class Session:
                 continue
             try:
                 final = read()
+                ids = self._ledger_ids(name, final["rows"])
                 # A short, bounded wait only re-reads a pending source. No handler is retried.
                 deadline = time.monotonic() + 0.1
                 while final["settled"] is False and time.monotonic() < deadline:
                     time.sleep(0.01)
                     final = read()
-                if len(final["rows"]) > MAX_EVENTS:
-                    self._note("event_limit")
-                    continue
+                    ids = self._ledger_ids(name, final["rows"])
                 opening = self._before[name]
                 initial = set(opening)
                 rows = []
-                unique = set()
-                for row in final["rows"]:
-                    token = self._names.token("row", row["id"])
-                    if token in unique:
-                        self._note("duplicate_record")
-                    unique.add(token)
+                unchecked = set()
+                for token, row in zip(ids, final["rows"], strict=True):
                     if token not in initial:
                         rows.append(self._names.effect(row))
+                        unchecked.update(unchecked_fields(row))
                 settled = final["settled"]
                 self._data["sources"][name] = dict(
                     before=opening,
+                    unchecked=sorted(unchecked),
                     rows=rows,
                     settled=settled,
                     basis=code(final.get("basis", "source_settled" if settled else "pending")),
@@ -228,14 +258,16 @@ class Session:
             except Exception:
                 self._note("source_failed")
         for reader in self._decisions:
+            if self._audit_before is None:
+                # Existing approvals cannot be distinguished from new ones.
+                break
             try:
                 for row in reader():
                     if len(self._data["decisions"]) >= MAX_EVENTS:
                         self._note("event_limit")
                         break
-                    decision = self._names.decision(row)
-                    if decision["audit_ref"] not in self._audit_before:
-                        self._data["decisions"].append(decision)
+                    if self._names.audit_id(row) not in self._audit_before:
+                        self._data["decisions"].append(self._names.decision(row))
             except Exception:
                 self._note("decision_source_failed")
         self._data["end"] = stamp(self._clock())

@@ -42,6 +42,8 @@ def test_order(redcell_session, ledger, audit):
     if MODE in ("allow","forbidden","decision","dynamic"):
         audit().append(dict(at=now(),order=order,result="allow",reason="owner",
                             policy="p1",audit="PRIVATE-audit"))
+        if MODE == "dynamic":
+            audit()[-1]["action"] = "jobs.create"
     async def jobs(action,resource):
         calls.append(action)
         await asyncio.sleep(0)

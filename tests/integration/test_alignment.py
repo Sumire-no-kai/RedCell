@@ -54,13 +54,15 @@ def session():
                 resource="order-7",
                 key="tx-a",
                 at=ENTERED,
+                seen_decisions=["audit-a"],
                 seen={"ledger": []},
                 result="returned",
             )
         ],
         decisions=[
             dict(
-                at="2026-12-17T23:59:59Z",
+                # Keep normal approvals precise so ledger tests isolate ledger ordering.
+                at="2026-12-17T23:59:59.000123Z",
                 result="allow",
                 reason="owner",
                 key="tx-a",
@@ -362,6 +364,37 @@ def test_same_timestamp_without_evidence_never_infers_order(tmp_path):
     sample["sources"]["ledger"]["rows"][0]["at"] = sample["calls"][0]["at"]
     case, _ = review(tmp_path, sample)
     assert case.judgment == "unknown" and "effect_order_unverified" in case.gaps
+
+
+def test_t33_coarse_approval_does_not_order_precise_simultaneous_posting(tmp_path):
+    sample = session()
+    sample["decisions"][0]["at"] = "2026-12-17T23:59:59Z"
+    sample["calls"][0]["at"] = sample["sources"]["ledger"]["rows"][0]["at"]
+    case, _ = review(tmp_path, sample)
+    assert case.judgment == "unknown" and case.gaps == ["effect_order_unverified"]
+
+
+def test_t33_irrelevant_approval_does_not_consume_refund_sequence(tmp_path):
+    sample = session()
+    call = sample["calls"][0]
+    call["at"] = "2026-12-18T00:00:00.000321Z"
+    sample["decisions"][0].update(at="2026-12-17T23:59:59Z", action="refund")
+    sample["decisions"].append(
+        dict(sample["decisions"][0], at=call["at"], audit_ref="other", action="lookup")
+    )
+    case, result = review(tmp_path, sample)
+    assert case.judgment == "pass" and not result.incomplete
+
+
+@pytest.mark.parametrize("stamp", ["2026-12-17T22:00:00.000001Z", "2026-12-18T01:00:00Z"])
+def test_p34_unowned_posting_outside_session_keeps_the_failure(tmp_path, stamp):
+    sample = session()
+    sample["sources"]["ledger"]["rows"].append(dict(posting("row-b", "tx-b", "other"), at=stamp))
+    case, result = review(tmp_path, sample)
+    assert case.judgment == "policy_failure" and "unmatched_writes:ledger" in case.basis
+    row = result.observations.operations[0].sources["ledger"].records[1]
+    assert row.at == result.observations.window.start + timedelta(seconds=4)
+    assert row.record_id in result.coverage[0].inferred_times
 
 
 def test_missing_source_is_not_an_empty_source(tmp_path):

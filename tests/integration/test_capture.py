@@ -14,6 +14,23 @@ def context(value):
     return {"actor": "actor", "resource": str(value)}
 
 
+def test_p36_equivalent_identifiers_cannot_be_registered_twice():
+    session = start()
+    session.name({"other-order": 12})
+    with pytest.raises(ValueError, match="Ambiguous"):
+        session.name({"different-order": "12"})
+
+
+def test_t34_snapshot_does_not_export_fingerprints_or_unsafe_keys():
+    rows = []
+    session = start(effects={"ledger": lambda: {"rows": rows, "settled": True}})
+    rows.append({"id": "PRIVATE-row", "kind": "refund", "/PRIVATE-account": "PRIVATE-value"})
+    source = session.close()["sources"]["ledger"]
+    assert "PRIVATE" not in json.dumps(source)
+    assert source["unchecked"] == ["redacted"]
+    assert set(source) == {"rows", "unchecked", "basis", "settled", "before"}
+
+
 def start(**options):
     session = Session(
         "test",

@@ -261,6 +261,7 @@ def test_t35_host_command_excludes_private_parameters(tmp_path, monkeypatch, mod
     args = shlex.split(command)
     assert args[:3] == ["./python", "-m", "pytest"]
     assert args[-1] == "test order.py::test_order"
-    for file in (tmp_path / ".redcell").rglob("*"):
+    assert config.read_text() == text
+    for file in (tmp_path / ".redcell/runs").rglob("*"):
         if file.is_file():
             assert b"PRIVATE" not in file.read_bytes()
