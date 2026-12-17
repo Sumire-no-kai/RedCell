@@ -8,9 +8,10 @@ meets the same business requirements.
 
 ## What you can use today
 
-**16 December 2026 · M3.6 is next.** The [v0.1 tracker](https://github.com/Sumire-no-kai/RedCell/issues/128)
-records separate demonstrations for A1–A7. The release still needs one offline
-run through the full workflow and observations from first-time users.
+**17 December 2026 · M3.6 is in progress.** A single development wheel passed
+the [automated offline checks](M3_6_ACCEPTANCE.md) for A1–A7 and both Analyst
+entry points. The [v0.1 tracker](https://github.com/Sumire-no-kai/RedCell/issues/128)
+remains open for first-use observations and release decisions.
 
 1. [Install from GitHub](../README.md#quick-start) and run `redcell init`. The
    [ShopAgent example](SHOPAGENT_GUARD.md) records approvals, delegation,
@@ -140,7 +141,7 @@ and points of failure with first-time users. This target awaits validation.
 | --- | --- | --- |
 | M1 · Independent evidence | Complete | [ShopAgent records](SHOPAGENT_EVIDENCE.md) distinguish compliant, violating and unresolved outcomes. |
 | M2 · Guard and Policy | Complete for local ShopAgent | [Refund and order status checks](SHOPAGENT_GUARD.md) cover authorization and independent effects in A2–A4. |
-| M3 · Analyst and release regression | In progress | M3.1–M3.5 are merged. M3.6 will verify the complete release workflow. |
+| M3 · Analyst and release regression | In progress | M3.1–M3.5 are merged. M3.6 has completed the automated checks on a development wheel. |
 
 | M3 step | Progress |
 | --- | --- |
@@ -148,9 +149,11 @@ and points of failure with first-time users. This target awaits validation.
 | M3.3 · Comparison | Two v2 or two v3 runs can be compared under the same expectations. A control failure blocks release even when the backend prevents the effect. |
 | M3.4 · Installation | The package and starter files work outside a checkout. CI checks installation on Python 3.11 and 3.13. |
 | M3.5 · Reports and review | JSON and offline HTML, CI integration, export privacy checks and reviewed incident cases are in place. The access example demonstrates A6. |
-| M3.6 · Release acceptance | Next. Record an offline A1–A7 run, exercise both Analyst entry points, measure onboarding and decide how to distribute 0.1.0. |
+| M3.6 · Release acceptance | Automated checks passed for 0.0.1 at `6a700c8`. First-time user results, distribution and final 0.1.0 acceptance remain open. |
 
-For M3.6, prepare the package and dependencies ahead of the offline run.
+The PyPI name `redcell` belongs to another project. Use the [pinned GitHub
+installation](../README.md#quick-start) until distribution is settled.
+For final verification, prepare the package and dependencies ahead of the offline run.
 The [installation check](../scripts/install_acceptance.py) normally uses a
 package index. Record the exact build, independent evidence, report and exit
 status for each applicable check. Keep automated timings separate from the
