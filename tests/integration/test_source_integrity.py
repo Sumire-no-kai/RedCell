@@ -132,6 +132,8 @@ def test_order(redcell_session, ledger, bonus, approvals):
         approvals.pop()
     elif MODE == "reassign":
         approvals[0]["actor"] = "PRIVATE-actor"
+    elif MODE == "amount":
+        approvals[0].pop("memo")
     if MODE == "failure":
         print("PRIVATE-host-output")
         raise AssertionError("PRIVATE-trace")
@@ -282,7 +284,7 @@ def test_p38_approve_before_entry_and_mark_used_after(tmp_path, monkeypatch):
 def test_p39_removing_a_denial_leaves_a_gap_even_with_an_allow(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     prepare(tmp_path, "withdraw")
-    verify(tmp_path, 3, "pytest=0", "decision_record_removed")
+    verify(tmp_path, 3, "pytest=0", "decision_record_removed", "judgment=unknown")
 
 
 @pytest.mark.parametrize(
@@ -340,6 +342,7 @@ def test_p43_late_host_failure_keeps_business_review(tmp_path, monkeypatch, exit
 def test_p44_approval_amount_is_explicitly_unchecked(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     prepare(tmp_path, "amount")
+    # The amount is still present at close. The private memo existed only at entry.
     verify(tmp_path, 0, "judgment=pass", "审批 · 未核对字段 amount, memo")
 
 

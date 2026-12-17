@@ -101,6 +101,17 @@ def test_t33_opening_pending_record_approved_before_entry():
     assert "PRIVATE" not in json.dumps(event)
 
 
+def test_t33_deleted_lookup_does_not_invalidate_an_independent_refund():
+    log = []
+    session = start(decisions=(lambda: log,))
+    log.extend([approval(), dict(approval(), audit="other", action="lookup")])
+    session.observe_tool(lambda order: 7, name="refund", context=context)("order")
+    log.pop()
+    event = session.close()
+    assert "decision_record_removed" in event["diagnostics"]
+    assert event["calls"][0]["seen_decisions"] == [event["decisions"][0]["audit_ref"]]
+
+
 async def test_concurrent_calls_keep_their_results_and_propagate_cancellation():
     session = start()
     entered = []

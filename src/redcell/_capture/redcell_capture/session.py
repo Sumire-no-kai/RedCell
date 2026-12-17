@@ -10,12 +10,21 @@ import time
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from hashlib import sha256
-from typing import Any
+from typing import Any, Literal
 
-from .export import Aliases, code, stamp, unchecked_fields
+from .export import (
+    DECISION_FIELDS,
+    Aliases,
+    DecisionFingerprint,
+    code,
+    decision_fingerprint,
+    stamp,
+    unchecked_fields,
+)
 
 MAX_EVENTS = 10000
 Reader = Callable[[], Any]
+ApprovalSnapshot = dict[str, DecisionFingerprint]
 
 
 class Session:
@@ -49,8 +58,10 @@ class Session:
             decisions=[],
         )
         self._fingerprints: dict[str, dict[str, bytes]] = {name: {} for name in self._effects}
+        self._entry_approvals: dict[str, ApprovalSnapshot] = {}
+        self._unchecked_decisions: set[str] = set()
         self._before = self._snapshot()
-        self._audit_before = self._audit_snapshot()
+        self._audit_before = self._audit_snapshot("opening")
 
     def _note(self, problem: str) -> None:
         if problem not in self.diagnostics:
@@ -69,8 +80,10 @@ class Session:
             request=self._names.token("request", request),
         )
 
-    def _audit_snapshot(self) -> set[str] | None:
-        seen: set[str] = set()
+    def _audit_snapshot(
+        self, stage: Literal["opening", "entry", "final"]
+    ) -> ApprovalSnapshot | None:
+        seen = {}
         try:
             for reader in self._decisions:
                 for row in reader():
@@ -81,12 +94,51 @@ class Session:
                     if len(seen) >= MAX_EVENTS:
                         self._note("event_limit")
                         return None
-                    seen.add(ref)
+                    digest = decision_fingerprint(row)
+                    seen[ref] = digest
+                    if stage == "opening" or self._audit_before is None:
+                        continue
+                    if self._audit_before.get(ref) == digest:
+                        continue
+                    self._unchecked_decisions.update(unchecked_fields(row, DECISION_FIELDS))
+                    if stage == "final":
+                        self._data["decisions"].append(self._names.decision(row))
         except Exception:
             # An unavailable source must not block or retry the application handler.
             self._note("decision_source_failed")
             return None
         return seen
+
+    def _finish_approvals(self) -> None:
+        if self._audit_before is None:
+            return
+        final = self._audit_snapshot("final")
+        self._data["unchecked_decisions"] = sorted(self._unchecked_decisions)
+        if final is None:
+            return
+        # An ID may survive an in-place change of owner or decision. Only the
+        # version present at this particular entry can establish prior approval.
+        for call in self._calls:
+            entry = self._entry_approvals.get(call["id"])
+            if entry is None:
+                continue
+            disputed = set()
+            for ref, digest in entry.items():
+                if ref not in final:
+                    self._note("decision_record_removed")
+                elif final[ref] != digest:
+                    self._note("decision_record_changed")
+                else:
+                    continue
+                if self._audit_before.get(ref) != digest:
+                    disputed.add(digest.scope)
+            # Deleting a competing denial must not turn the remaining allow into
+            # a unique approval. A different action or resource is independent.
+            call["seen_decisions"] = sorted(
+                ref
+                for ref, digest in entry.items()
+                if digest == final.get(ref) and digest.scope not in disputed
+            )
 
     def _ledger_ids(self, name: str, rows: list) -> list[str]:
         """Check every observed version, including rows first seen during settlement."""
@@ -155,7 +207,9 @@ class Session:
             return None
         self._calls.append(call)
         if declared and action in self._actions:
-            call["seen_decisions"] = sorted(self._audit_snapshot() or ())
+            entry = self._audit_snapshot("entry")
+            if entry is not None:
+                self._entry_approvals[call["id"]] = entry
             call["seen"] = self._snapshot()
         return call
 
@@ -257,18 +311,6 @@ class Session:
                 )
             except Exception:
                 self._note("source_failed")
-        for reader in self._decisions:
-            if self._audit_before is None:
-                # Existing approvals cannot be distinguished from new ones.
-                break
-            try:
-                for row in reader():
-                    if len(self._data["decisions"]) >= MAX_EVENTS:
-                        self._note("event_limit")
-                        break
-                    if self._names.audit_id(row) not in self._audit_before:
-                        self._data["decisions"].append(self._names.decision(row))
-            except Exception:
-                self._note("decision_source_failed")
+        self._finish_approvals()
         self._data["end"] = stamp(self._clock())
         return self._data

@@ -1,21 +1,63 @@
 """Project host records to the small set of fields permitted to leave the test process."""
 
+import json
 import re
 from datetime import UTC, datetime
+from hashlib import sha256
+from typing import NamedTuple
 
 _CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 REFERENCES = ("order_ref", "actor_ref", "resource_ref", "recipient_ref", "subject_ref")
 EFFECT_FIELDS = {"kind", *REFERENCES, "role", "status", "amount_minor"}
 ROW_FIELDS = EFFECT_FIELDS | {"id", "key", "resource", "order", "at"}
+DECISION_FIELDS = {
+    "audit_ref",
+    "audit",
+    "at",
+    "result",
+    "reason",
+    "action",
+    "actor",
+    "resource",
+    "order",
+    "key",
+    "policy_version",
+    "policy",
+}
 
 
-def unchecked_fields(row):
+def unchecked_fields(row, known=ROW_FIELDS):
     # A provider may use arbitrary keys. Only short field names may leave the host.
     return {
         field if isinstance(field, str) and _CODE.fullmatch(field) else "redacted"
         for field in row
-        if field not in ROW_FIELDS
+        if field not in known
     }
+
+
+class DecisionFingerprint(NamedTuple):
+    scope: bytes
+    terms: bytes
+
+
+def decision_fingerprint(row) -> DecisionFingerprint:
+    """Compare approval semantics before aliasing. Pending rows may still be incomplete."""
+    resource = row.get("resource", row.get("order"))
+    identities = (row.get("actor"), resource, row.get("key"))
+    scope = (
+        row.get("action"),
+        *(identifier(value) if value is not None else None for value in identities),
+    )
+    terms = (
+        stamp(row["at"]) if row.get("at") is not None else None,
+        row.get("result"),
+        row.get("reason"),
+        row.get("policy_version", row.get("policy")),
+    )
+    return DecisionFingerprint(
+        sha256(json.dumps(scope, allow_nan=False).encode()).digest(),
+        sha256(json.dumps(terms, allow_nan=False).encode()).digest(),
+    )
 
 
 def identifier(value):

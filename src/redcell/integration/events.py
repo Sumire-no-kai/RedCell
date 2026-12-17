@@ -82,6 +82,7 @@ class Session(Window):
     intent: Intent
     calls: list[Call]
     decisions: list[Decision]
+    unchecked_decisions: list[Identifier] = Field(default_factory=list)
     sources: dict[Identifier, Snapshot]
     diagnostics: list[Identifier] = Field(default_factory=list)
 

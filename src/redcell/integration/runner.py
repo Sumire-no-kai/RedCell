@@ -84,6 +84,7 @@ def _launch(project: Path, settings: Settings, job: dict, directory: Path) -> Pa
             str(project / settings.pytest.python),
             "-m",
             "pytest",
+            "--rootdir=.",
             "-p",
             "no:cacheprovider",
             "-p",
@@ -112,13 +113,22 @@ def _launch(project: Path, settings: Settings, job: dict, directory: Path) -> Pa
                 reason = "timeout" if isinstance(exc, subprocess.TimeoutExpired) else "interrupted"
                 raise NoCaptureError(3, reason) from None
         output = request.with_name("events.json")
-        if rc == 4:
-            raise NoCaptureError(4, "Check pytest target, plugins and unsupported worker options")
+        target_error = "Check pytest target, plugins and unsupported worker options"
         if not output.exists():
+            if rc == 4:
+                raise NoCaptureError(4, target_error)
             raise NoCaptureError(1 if rc == 1 else 3, f"missing_capture pytest={rc}")
         packet = decode(bounded(output, MAX_PACKET), Packet)
-        if packet.run_id != job["run_id"] or packet.pytest_exit_code != rc:
-            raise InvalidEvidenceError("Capture identity or pytest status mismatch")
+        if packet.run_id != job["run_id"]:
+            raise InvalidEvidenceError("Capture identity mismatch")
+        if packet.pytest_exit_code != rc:
+            # A plugin can fail the process after pytest_sessionfinish wrote the packet.
+            if rc == 0:
+                raise InvalidEvidenceError("Capture pytest status mismatch")
+            packet.pytest_exit_code = rc
+            packet.diagnostics.append("pytest_exit_changed")
+        elif rc == 4:
+            raise NoCaptureError(4, target_error)
         if not packet.complete:
             raise NoCaptureError(1 if rc == 1 else 3, f"capture_incomplete pytest={rc}")
         return packet
@@ -128,6 +138,8 @@ def _execution(packet: Packet, job: dict) -> tuple[str, bool]:
     expected = {b["node"]: b["case_id"] for b in job["bindings"]}
     if packet.phases.keys() - expected.keys():
         raise InvalidEvidenceError("Unexpected test identity")
+    if "pytest_exit_changed" in packet.diagnostics:
+        return "failed", True
     if any(p.get("call") == "failed" for p in packet.phases.values()):
         return "failed", True
     if any("failed" in p.values() for p in packet.phases.values()):
@@ -156,6 +168,10 @@ def run(project: Path, settings: Settings) -> Result:
         raise NoCaptureError(
             1 if failed else 3, f"{status} pytest={packet.pytest_exit_code} no_session {details}"
         )
+    if settings.clock and any(
+        s.get("start") is not None and s["start"] == s.get("end") for s in packet.sessions
+    ):
+        raise InvalidEvidenceError("采集时钟没有前进。请去掉 [clock]，使用系统时钟后重试。")
     events = dict(
         schema_version=1,
         project_id=settings.project_id,

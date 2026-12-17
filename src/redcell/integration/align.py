@@ -12,7 +12,7 @@ from redcell.integration.events import Call, Capture, Decision, Link, Point, Row
 from redcell.regression import _evidence_v3 as v3
 from redcell.regression._shop_records import Identifier, InvalidEvidenceError, Window
 
-ALIGNMENT_VERSION = 2
+ALIGNMENT_VERSION = 3
 
 
 class IncompleteCaptureError(ValueError):
@@ -34,6 +34,7 @@ class Coverage(Window):
     unsettled: list[Identifier] = Field(default_factory=list)
     unreviewed_sources: list[Identifier] = Field(default_factory=list)
     unchecked_fields: dict[Identifier, list[Identifier]] = Field(default_factory=dict)
+    unchecked_decisions: list[Identifier] = Field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -135,6 +136,15 @@ class _Joins:
         return index
 
 
+def _source_time(session: Session, at: datetime | None) -> datetime | None:
+    """Only external sources can use a pinned clock. Session events stay strictly checked."""
+    return at if at is not None and session.start <= at <= session.end else None
+
+
+def _precise_approval(session: Session, decision: Decision) -> bool:
+    return _source_time(session, decision.at) is not None and decision.at.microsecond % 1000 != 0
+
+
 def _records(
     name: str,
     source: Snapshot,
@@ -157,7 +167,7 @@ def _records(
         if attempt is None:
             coverage.unlinked.append(record_id)
         at, seq = _record_point(name, row, clock, i, offset + len(records), coverage)
-        if row.at is None or (i is None and not clock.session.start <= row.at <= clock.session.end):
+        if _source_time(clock.session, row.at) is None:
             coverage.inferred_times.append(record_id)
         records.append(
             dict(
@@ -188,25 +198,28 @@ def _snapshot_reasons(session: Session, joins: _Joins) -> list[str]:
             continue
         if decision.audit_ref not in session.calls[owner].seen_decisions:
             reasons.add("approval_not_seen_at_entry")
-        elif decision.at.microsecond % 1000 == 0:
+        elif _source_time(session, decision.at) is None:
+            reasons.add("approval_time_outside_session")
+        elif not _precise_approval(session, decision):
             reasons.add("coarse_approval_time")
     for name, source in session.sources.items():
         opening = set(source.before)
         for row in source.rows:
             if row.id in opening:
                 continue
+            at = _source_time(session, row.at)
             if row.at is None:
                 reasons.add("missing_time")
-            elif row.at.microsecond % 1000 == 0:
+            elif at is None:
+                reasons.add("ledger_time_outside_session")
+            elif at.microsecond % 1000 == 0:
                 reasons.add("coarse_time")
             i = joins.owner(row)
-            if i is None and row.at and not session.start <= row.at <= session.end:
-                reasons.add("unlinked_time_outside_session")
             if i is not None:
                 call = session.calls[i]
                 if name not in call.seen:
                     reasons.add("snapshot_failed")
-                elif row.id in call.seen[name] and row.at and row.at > call.at:
+                elif row.id in call.seen[name] and at and at > call.at:
                     reasons.add("contradiction")
     return sorted(reasons)
 
@@ -214,10 +227,11 @@ def _snapshot_reasons(session: Session, joins: _Joins) -> list[str]:
 def _record_point(
     name: str, row: Row, clock: _Clock, owner: int | None, ordinal: int, coverage: Coverage
 ) -> tuple[str, int | None]:
+    at = _source_time(clock.session, row.at)
     if owner is None:
-        if row.at is None or not clock.session.start <= row.at <= clock.session.end:
+        if at is None:
             return clock.at(clock.session.end), None
-        return clock.at(row.at), None if clock.ranks else row.sequence
+        return clock.at(at), None if clock.ranks else row.sequence
     call = clock.session.calls[owner]
     seen = call.seen.get(name)
     if seen is None:
@@ -227,15 +241,15 @@ def _record_point(
         # Already present at entry: even a later "first seen" stamp cannot attest order.
         return clock.at(call.at), None
     if not clock.ranks:
-        assert row.at is not None
-        return clock.at(row.at), row.sequence
-    if row.at and row.at.microsecond % 1000 and row.at <= call.at:
+        assert at is not None
+        return clock.at(at), row.sequence
+    if at and at.microsecond % 1000 and at <= call.at:
         # A coarse approval elsewhere cannot resolve a precise tie in the ledger.
-        return clock.at(row.at), None
+        return clock.at(at), None
     # Use entry as the lower bound for undated or rounded-down ledger timestamps.
     # Sequence slots come from the trusted clock plus entry snapshots, never file order.
     entry = clock.sequence(call)
-    at = max(row.at or call.at, call.at)
+    at = max(at or call.at, call.at)
     return clock.at(at), entry + 1 + ordinal if entry else None
 
 
@@ -243,7 +257,7 @@ def _decision_point(clock: _Clock, decision: Decision, call: Call) -> tuple[str,
     if decision.audit_ref not in call.seen_decisions:
         # A rounded log timestamp must never turn a late approval into proof.
         return clock.at(call.at), None
-    if decision.at.microsecond % 1000 == 0:
+    if not _precise_approval(clock.session, decision):
         entry = clock.sequence(call)
         return clock.at(call.at), entry - 1 if entry else None
     return clock.at(decision.at), clock.sequence(decision)
@@ -255,7 +269,7 @@ def _ranks(capture: Capture, bindings: list[_Joins]) -> dict[datetime, int | Non
         points.append(session.intent.at)
         points.extend(call.at for call in session.calls if joins.is_attempt(call))
         for decision in session.decisions:
-            if not joins.relevant(decision) or decision.at.microsecond % 1000 == 0:
+            if not joins.relevant(decision) or not _precise_approval(session, decision):
                 continue
             owner = joins.owner(decision)
             if owner is not None and decision.audit_ref in session.calls[owner].seen_decisions:
@@ -412,6 +426,7 @@ def _align(
             snapshot_reasons=reasons[n - 1],
             diagnostics=session.diagnostics,
             decision_count=len(session.decisions),
+            unchecked_decisions=session.unchecked_decisions,
         )
         operations.append(
             _operation(

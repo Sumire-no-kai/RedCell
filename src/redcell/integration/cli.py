@@ -16,7 +16,15 @@ from redcell.regression._shop_records import InvalidEvidenceError
 def _host_command(settings: Settings) -> None:
     # Parameter IDs can contain business values. Re-run all variants of the selected test.
     targets = dict.fromkeys(binding.test.partition("[")[0] for binding in settings.bindings)
-    command = ["./" + settings.pytest.python, "-m", "pytest", "-p", "no:cacheprovider", *targets]
+    command = [
+        "./" + settings.pytest.python,
+        "-m",
+        "pytest",
+        "--rootdir=.",
+        "-p",
+        "no:cacheprovider",
+        *targets,
+    ]
     typer.echo("请在项目根目录单独运行宿主测试查看报错。参数化测试会运行全部参数组。", err=True)
     typer.echo(shlex.join(command), err=True)
 
