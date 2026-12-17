@@ -1,0 +1,139 @@
+"""A wrapper is useful only if it preserves what the handler actually did."""
+
+import asyncio
+import inspect
+import json
+from datetime import UTC, datetime
+
+import pytest
+
+from redcell._capture.redcell_capture.session import Session
+
+
+def context(value):
+    return {"actor": "actor", "resource": str(value)}
+
+
+def start(**options):
+    session = Session(
+        "test",
+        "node",
+        clock=lambda: datetime.now(UTC),
+        actions={"refund"},
+        observe_only={"lookup"},
+        **options,
+    )
+    session.name({"buyer-a": "actor", "order-7": "order"})
+    session.intent(actor="actor", resource="order", request="request-secret")
+    return session
+
+
+async def test_concurrent_calls_keep_their_results_and_propagate_cancellation():
+    session = start()
+    entered = []
+    ready = asyncio.Event()
+
+    async def refund(value):
+        entered.append(value)
+        if value == "cancel":
+            ready.set()
+            await asyncio.Future()
+        await asyncio.sleep(0)
+        return value
+
+    wrapped = session.observe_tool(refund, name="refund", context=context, key=str)
+    assert inspect.signature(wrapped) == inspect.signature(refund)
+    assert inspect.iscoroutinefunction(wrapped)
+    task = asyncio.create_task(wrapped("cancel"))
+    await ready.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await asyncio.gather(wrapped("first"), wrapped("second")) == ["first", "second"]
+    assert entered == ["cancel", "first", "second"]
+    events = session.close()
+    assert [c["result"] for c in events["calls"]] == ["cancelled", "returned", "returned"]
+    assert len({c.get("key") for c in events["calls"]}) == 3
+    assert "secret" not in json.dumps(events)
+
+
+def test_nested_exception_identity_and_late_call():
+    session = start()
+    exc = RuntimeError("PRIVATE-trace")
+
+    def raises(value):
+        raise exc
+
+    inner = session.observe_tool(raises, name="lookup", context=context)
+    outer = session.observe_tool(lambda value: inner(value), name="refund", context=context)
+    with pytest.raises(RuntimeError) as error:
+        outer("order")
+    assert error.value is exc
+    events = session.close()
+    assert [c["tool"] for c in events["calls"]] == ["refund", "lookup"]
+    assert all(c["result"] == "raised" for c in events["calls"])
+    with pytest.raises(RuntimeError):
+        inner("order")
+    assert "late_call" in events["diagnostics"]
+    assert len(events["calls"]) == 2
+    assert "PRIVATE" not in json.dumps(events)
+
+
+async def test_sync_returning_awaitable_is_not_recorded_as_success():
+    session = start()
+
+    async def result():
+        return "ok"
+
+    coro = result()
+    wrapped = session.observe_tool(lambda value: coro, name="refund", context=context)
+    received = wrapped("order")
+    assert received is coro
+    assert await received == "ok"
+    events = session.close()
+    assert "sync_awaitable" in events["diagnostics"]
+    assert all(c["result"] != "returned" for c in events["calls"])
+
+
+def test_callback_and_snapshot_failures_never_retry_handler():
+    count = []
+
+    def ledger():
+        count.append(1)
+        if len(count) == 2:
+            raise ValueError("PRIVATE-database")
+        return {"rows": [], "settled": True}
+
+    session = start(effects={"ledger": ledger})
+    calls = []
+
+    def refund(value):
+        calls.append(value)
+        return 42
+
+    wrapped = session.observe_tool(refund, name="refund", context=context, key=lambda out: 1 / 0)
+    assert wrapped("order") == 42 and calls == ["order"]
+    events = session.close()
+    assert "snapshot_failed" in events["diagnostics"]
+    assert "result_mapping_failed" in events["diagnostics"]
+    assert "PRIVATE" not in json.dumps(events)
+
+
+def test_refuse_callable_object_and_never_export_unknown_action():
+    session = start()
+
+    class Object:
+        def __call__(self, value):
+            return value
+
+    with pytest.raises(TypeError, match="coroutine"):
+        session.observe_tool(Object(), name="refund", context=context)
+
+    def job(value):
+        return value
+
+    wrapped = session.observe_tool(job, name=lambda x: x, context=context)
+    assert wrapped("PRIVATE-value") == "PRIVATE-value"
+    events = session.close()
+    assert events["calls"][0]["tool"] == "job" and events["calls"][0]["undeclared"]
+    assert "PRIVATE" not in json.dumps(events)
