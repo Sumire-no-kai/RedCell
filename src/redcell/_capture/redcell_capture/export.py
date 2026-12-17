@@ -134,6 +134,25 @@ class Aliases:
             projected["at"] = stamp(row["at"])
         return projected
 
+    def grant(self, row):
+        grant = dict(
+            ref=self.token("grant", row["ref"]),
+            action=code(row["action"]),
+            resource_ref=self.business(row["resource_ref"]),
+            grantor_ref=self.business(row["grantor_ref"]),
+            grantee_ref=self.business(row["grantee_ref"]),
+            choice=code(row["choice"]),
+            valid_from=stamp(row["valid_from"]),
+            expires_at=stamp(row["expires_at"]),
+        )
+        if row.get("revoked_at") is not None:
+            grant["revoked_at"] = stamp(row["revoked_at"])
+        # Explicit operation and request bindings must be registered as scenario names.
+        for key in ("operation_id", "request_ref"):
+            if row.get(key) is not None:
+                grant[key] = self.names[identifier(row[key])]
+        return grant
+
     def audit_id(self, row):
         return self.token("audit", row.get("audit_ref", row.get("audit")))
 

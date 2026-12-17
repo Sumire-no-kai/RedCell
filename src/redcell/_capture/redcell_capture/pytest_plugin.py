@@ -45,10 +45,13 @@ def redcell_session(request):
     clock = get(tracker.job["clock"]) if tracker.job["clock"] else _now
     effects = {}
     decisions = []
+    histories = []
     for name, source in tracker.job["sources"].items():
         read = get(source["fixture"])
         if source["role"] == "effects":
             effects[name] = read
+        elif source["role"] == "authorizations":
+            histories.append(read)
         else:
             decisions.append(read)
     session = Session(
@@ -59,6 +62,7 @@ def redcell_session(request):
         observe_only=set(tracker.job["observe_only"]),
         effects=effects,
         decisions=tuple(decisions),
+        histories=tuple(histories),
     )
     try:
         yield session
@@ -121,6 +125,7 @@ class _Tracker:
             1
             + len(s["calls"])
             + len(s["decisions"])
+            + len(s.get("authorizations", []))
             + sum(len(src["rows"]) for src in s["sources"].values())
             for s in self.sessions
         )

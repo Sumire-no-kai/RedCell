@@ -29,6 +29,7 @@ class Coverage(Window):
     decision_count: StrictInt = 0
     undeclared: list[Identifier] = Field(default_factory=list)
     observed_only: dict[Identifier, str] = Field(default_factory=dict)
+    unlinked_reasons: dict[Identifier, str] = Field(default_factory=dict)
     unlinked: list[Identifier] = Field(default_factory=list)
     settlement: dict[Identifier, Identifier] = Field(default_factory=dict)
     unsettled: list[Identifier] = Field(default_factory=list)
@@ -74,7 +75,9 @@ class _Clock:
             raise InvalidEvidenceError("Event outside actual session")
         # Quantize elapsed time, not civil time. A short observation crossing a
         # wall-clock second must still fit inside its actual (unsettled) window.
-        if self.ranks:
+        # A grant can expire or be revoked within the second. Preserve the
+        # exact host times when checking its validity, even for an undated ledger.
+        if self.ranks and not self.session.authorizations:
             when -= timedelta(microseconds=(when - self.origin).microseconds)
         return (when + self.shift).isoformat()
 
@@ -313,6 +316,13 @@ def _operation(
         audit = f"audit-{index}-{n}"
         if owner is None or owner not in ids:
             coverage.unlinked.append(audit)
+            if decision.resource is not None and decision.resource not in joins.by_resource:
+                reason = "审批记录的资源与本次操作不匹配"
+            elif decision.key is not None and decision.key not in joins.by_key:
+                reason = "审批记录的关联键与本次操作不匹配"
+            else:
+                reason = "审批记录无法唯一关联，请检查动作、主体、资源及关联键"
+            coverage.unlinked_reasons[audit] = reason
             continue
         at, seq = _decision_point(clock, decision, session.calls[owner])
         decisions[owner].append(
@@ -329,13 +339,17 @@ def _operation(
     for i, attempt_id in ids.items():
         call = session.calls[i]
         matched = decisions[i]
+        grant_ref = call.authorization_ref
         if len(matched) > 1:
             coverage.unlinked.extend(d["audit_ref"] for d in matched)
+            for entry in matched:
+                coverage.unlinked_reasons[entry["audit_ref"]] = "同一调用匹配多条审批记录"
         # Multiple calls can share one request. Its sequence is unique, so never
         # invent additional request order for a retry.
         attempts.append(
             dict(
                 attempt_id=attempt_id,
+                authorization_ref=f"auth-{index}-{grant_ref}" if grant_ref else None,
                 requested_at=requested_at,
                 requested_sequence=clock.sequence(intent) if len(ids) == 1 else None,
                 actor_ref=call.actor,
@@ -355,6 +369,13 @@ def _operation(
     referenced.update(e.not_after.source for e in case.effects if isinstance(e, v3.Order))
     for name, source in session.sources.items():
         sources[name] = _records(name, source, clock, joins, ids, coverage, offset)
+        checked = set()
+        for rule in case.effects:
+            if isinstance(rule, v3.ExactWrites) and rule.source == name:
+                checked.update(rule.match)
+        exported = {k for row in sources[name]["records"] for k in row["attributes"]}
+        if exported - checked:
+            coverage.unchecked_fields[name] = sorted(set(source.unchecked) | (exported - checked))
         if sources[name]["records"] and name not in referenced:
             coverage.unreviewed_sources.append(name)
         offset += len(sources[name]["records"])
@@ -390,6 +411,10 @@ def align(
     except ValidationError as exc:
         # Never expose Pydantic's input values, unknown keys or user-controlled paths.
         loc = exc.errors(include_input=False, include_context=False)[0]["loc"]
+        if len(loc) == 5 and loc[0] == "sessions" and loc[2] == "decisions" and loc[4] == "result":
+            raise InvalidEvidenceError(
+                "Invalid decisions.result · expected allow, deny or pending_approval"
+            ) from None
         field = next((key for key in loc if key in Capture.model_fields), "capture")
         raise InvalidEvidenceError(f"Invalid evidence at {field}") from None
     except OverflowError:
@@ -437,6 +462,17 @@ def _align(
     until = (
         plan.window.start + (end - start) if any(log.unsettled for log in logs) else plan.window.end
     )
+    grants = None
+    if all(s.authorizations is not None for s in capture.sessions):
+        grants = []
+        for index, session in enumerate(capture.sessions, 1):
+            for grant in session.authorizations or []:
+                data = grant.model_dump(exclude_none=True)
+                data["ref"] = f"auth-{index}-{grant.ref}"
+                for field in ("valid_from", "expires_at", "revoked_at"):
+                    if field in data:
+                        data[field] = (data[field] + shift).isoformat()
+                grants.append(data)
     observations = v3.Observations.model_validate(
         dict(
             schema_version="evidence-observations-v3",
@@ -445,6 +481,7 @@ def _align(
             run_id=capture.run_id,
             window=dict(start=plan.window.start.isoformat(), end=until.isoformat()),
             operations=operations,
+            authorizations=grants,
         )
     )
     return Alignment(observations, logs)

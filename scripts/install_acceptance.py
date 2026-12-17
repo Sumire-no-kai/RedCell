@@ -28,6 +28,7 @@ REPO = Path(__file__).resolve().parents[1]
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 TEMPLATES = {
     "starter/README.md",
+    "starter/config.toml",
     "starter/expectations.json",
     "shopagent/guarded.py",
     "shopagent/run_guard.py",
@@ -149,7 +150,9 @@ def main() -> int:
         project.mkdir(exist_ok=True)
         first = a.run([redcell, "init"], cwd=project)
         a.check(
-            "init creates the starter files", first.returncode == 0, first.stdout.count("created")
+            "init creates the starter files",
+            first.returncode == 0 and (project / ".redcell/config.toml").is_file(),
+            first.stdout.count("created"),
         )
         before = digests(project / ".redcell")
         second = a.run([redcell, "init"], cwd=project)
@@ -240,10 +243,10 @@ def main() -> int:
         # Typer forces colored output when GITHUB_ACTIONS is set, so drop styles before parsing.
         help_text = ANSI.sub("", a.run([redcell, "--help"], cwd=work).stdout)
         a.check(
-            "root help lists init, test, regression, analyst and cases",
+            "root help lists init, doctor, test, regression, analyst and cases",
             all(
                 f"│ {name}" in help_text
-                for name in ("init", "test", "regression", "analyst", "cases")
+                for name in ("init", "doctor", "test", "regression", "analyst", "cases")
             )
             and "│ run " not in help_text,
         )

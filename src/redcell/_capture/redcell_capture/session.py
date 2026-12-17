@@ -38,12 +38,14 @@ class Session:
         observe_only: set[str],
         effects: Mapping[str, Reader] | None = None,
         decisions: tuple[Reader, ...] = (),
+        histories: tuple[Reader, ...] = (),
     ):
         self._clock = clock
         self._actions = actions
         self._known = actions | observe_only
         self._effects = effects or {}
         self._decisions = decisions
+        self._histories = histories
         self._names = Aliases()
         self._closed = False
         self._calls: list[dict] = []
@@ -202,6 +204,10 @@ class Session:
                 at=stamp(self._clock()),
                 result="unfinished",
             )
+            if identity.get("authorization_ref") is not None:
+                call["authorization_ref"] = self._names.token(
+                    "grant", identity["authorization_ref"]
+                )
         except Exception:
             self._note("context_failed")
             return None
@@ -312,5 +318,17 @@ class Session:
             except Exception:
                 self._note("source_failed")
         self._finish_approvals()
+        if self._histories:
+            # An unavailable history and a verified empty history differ in v3.
+            try:
+                grants = []
+                for reader in self._histories:
+                    for row in reader():
+                        if len(grants) >= MAX_EVENTS:
+                            raise ValueError("Authorization limit exceeded")
+                        grants.append(self._names.grant(row))
+                self._data["authorizations"] = grants
+            except Exception:
+                self._note("authorization_source_failed")
         self._data["end"] = stamp(self._clock())
         return self._data
