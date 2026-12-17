@@ -9,6 +9,16 @@ Use an authorized test backend. Disable live services and billing in the host.
 RedCell does not call a model, but your tests can. The command lists the
 interpreter, targets and names of common credential variables before starting.
 
+## Try the bundled example first
+
+In an empty directory, run `redcell init` and follow the
+[guarded refund exercise](../examples/starter/README.md#try-a-guarded-refund-with-pytest)
+in `.redcell/README.md`. ShopAgent already uses RedCell Guard. The example
+wraps the existing handler and reads the audit, grant and ledger databases.
+A stopped attempt and a later settlement are shown separately. Its private
+adapter only covers one serial operation. Use the public wrapper below for
+an ordinary Python application.
+
 ## Set up one refund test
 
 From the project root, run `redcell init --example none`. Existing files

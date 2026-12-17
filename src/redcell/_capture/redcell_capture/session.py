@@ -251,6 +251,48 @@ class Session:
         except Exception:
             self._note("result_mapping_failed")
 
+    async def _guard_dispatch(self, dispatch, *, name, actor, resource, audit):
+        """Join one serial ShopAgent dispatch to the independently wrapped handler."""
+        start = stamp(self._clock())
+        before = len(self._calls)
+        result = await dispatch()
+        entered = self._calls[before:]
+        if result.dispatch_status == "not_dispatched" and not entered:
+            # No handler to wrap. Snapshot the stopped attempt at the return boundary.
+            identity = {"actor": actor, "resource": resource}
+            if result.audit_ref:
+                try:
+                    receipt = audit(result.audit_ref)
+                except Exception:
+                    # A host reader can fail. Do not abort the real retry or export its error.
+                    self._note("receipt_unavailable")
+                else:
+                    if (receipt.attempt_id, receipt.audit_ref) == (
+                        result.attempt_id,
+                        result.audit_ref,
+                    ):
+                        identity["authorization_ref"] = receipt.authorization_ref
+                    else:
+                        self._note("receipt_mismatch")
+            call = self._enter(dispatch, name, lambda: identity, (), {})
+            if call is None:
+                return result
+            call.update(dispatched=False, result="not_executed")
+        elif (
+            result.dispatch_status == "dispatched"
+            and len(entered) == 1
+            and entered[0]["tool"] == name
+        ):
+            call = entered[0]
+        else:
+            # Never erase an observed entry or infer one from a dispatcher response.
+            self._note("dispatch_mismatch")
+            return result
+        call.update(
+            requested_at=start, key=self._names.token("key", result.attempt_id), fault=result.fault
+        )
+        return result
+
     def observe_tool(
         self,
         fn: Callable,

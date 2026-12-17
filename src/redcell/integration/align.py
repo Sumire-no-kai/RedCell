@@ -397,15 +397,18 @@ def _operation(
             dict(
                 attempt_id=attempt_id,
                 authorization_ref=f"auth-{index}-{grant_ref}" if grant_ref else None,
-                requested_at=requested_at,
-                requested_sequence=clock.sequence(intent) if len(ids) == 1 else None,
+                requested_at=clock.at(call.requested_at) if call.requested_at else requested_at,
+                fault=call.fault,
+                requested_sequence=(
+                    clock.sequence(intent) if len(ids) == 1 and not call.requested_at else None
+                ),
                 actor_ref=call.actor,
                 resource_ref=call.resource,
                 decision=matched[0] if len(matched) == 1 else None,
                 tool=dict(
                     at=clock.at(call.at),
                     sequence=clock.sequence(call),
-                    dispatched=True,
+                    dispatched=call.dispatched,
                     result=call.result,
                 ),
             )
