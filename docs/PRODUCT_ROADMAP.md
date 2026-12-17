@@ -151,7 +151,7 @@ and points of failure with first-time users. This target awaits validation.
 | M3.4 · Installation | The package and starter files work outside a checkout. CI checks installation on Python 3.11 and 3.13. |
 | M3.5 · Reports and review | JSON and offline HTML, CI integration, export privacy checks and reviewed incident cases are in place. The access example demonstrates A6. |
 | M3.6 · Release acceptance | Automated checks passed for 0.0.1 at `6a700c8`. First-time user results, distribution and final 0.1.0 acceptance remain open. |
-| M3.7 · Easier onboarding | [Designed](https://github.com/Sumire-no-kai/RedCell/issues/150), not built. A Python agent project that already has pytest should be able to verify business effects without changing its business code. Step 0 tests this on a third-party project first. LangGraph and systems that only export log files are outside the first batch. |
+| M3.7 · Easier onboarding | [Designed](https://github.com/Sumire-no-kai/RedCell/issues/150), not built. A Python agent project that already has pytest should be able to verify business effects without changing its business code. Step 0 checked this on one third-party test suite with no business code changes. Questions to real agent projects are still open. LangGraph and systems that only export log files are outside the first batch. |
 
 The PyPI name `redcell` belongs to another project. Use the [pinned GitHub
 installation](../README.md#quick-start) until distribution is settled.
