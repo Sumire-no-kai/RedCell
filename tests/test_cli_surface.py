@@ -1,4 +1,4 @@
-"""The supported CLI surface for v0.1: init, regression, analyst and cases (#137 option A, #142)."""
+"""The supported product CLI surface and the hidden research commands."""
 
 import re
 
@@ -35,7 +35,7 @@ def listed_commands(help_text: str) -> set[str]:
 def test_root_help_lists_only_the_product_commands():
     result = CliRunner().invoke(app, ["--help"], terminal_width=120)
     assert result.exit_code == 0
-    assert listed_commands(result.output) == {"init", "regression", "analyst", "cases"}
+    assert listed_commands(result.output) == {"init", "test", "regression", "analyst", "cases"}
     assert "authorized testing only" in result.output
 
 

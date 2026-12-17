@@ -1,0 +1,121 @@
+"""Static, offline review of a single execution. No analysis or new decisions."""
+
+from html import escape
+
+from redcell.integration.runner import Result
+
+
+def summary(result: Result) -> str:
+    review = result.review
+    lines = [
+        f"{review.project_id} / {review.suite_version} / {review.run_id}",
+        f"execution={result.artifacts.directory.name} app={review.app_version} "
+        f"pytest={result.packet.pytest_exit_code} "
+        f"{result.status} covered={len(result.aligned.coverage)}/{len(review.cases)} "
+        f"exit={result.code}",
+    ]
+    if result.check == "effects":
+        lines.append("仅核对效果 · 审批未核对")
+    operations = {op.operation_id: op for op in result.aligned.observations.operations}
+    for case in review.cases:
+        details = " ".join([*case.basis, *case.gaps])
+        effect = case.effect
+        if result.check == "effects" and effect == "satisfied":
+            effect += " (效果符合，审批未核对)"
+        lines.append(
+            f"{case.case_id} / {case.operation_id} · {case.action} "
+            f"effect={effect} judgment={case.judgment} {details}".rstrip()
+        )
+        if case.operation_id in operations:
+            op = operations[case.operation_id]
+            writes = " ".join(f"{name}={len(src.records)}" for name, src in op.sources.items())
+            lines.append(f"  attempts={len(op.attempts)} {writes}".rstrip())
+    for log in result.aligned.coverage:
+        for name, reason in log.observed_only.items():
+            lines.append(f"observe_only {name} · {reason}")
+        for name in log.undeclared:
+            lines.append(f"undeclared {name}")
+        if log.snapshot_reasons:
+            lines.append("时间由快照推定 · " + ", ".join(log.snapshot_reasons))
+        if log.unlinked:
+            lines.append("unlinked " + ", ".join(log.unlinked))
+        lines.extend(log.diagnostics)
+    lines.extend(note for note in result.diagnostics if note != "undeclared")
+    return "\n".join(lines)
+
+
+def render(result: Result) -> bytes:
+    review = result.review
+    parts = [
+        """<!doctype html><html lang="zh"><meta charset="utf-8">
+<title>RedCell · 单次核验</title><style>
+body{max-width:68rem;margin:auto;padding:2rem;font:1rem/1.6 system-ui;color:#17324a}
+h1,h2{color:#143e48}section{padding:1rem 0;border-top:1px solid #c9d7dc}
+pre,code{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.93rem}
+pre{background:#eff5f6;padding:1rem}table{border-collapse:collapse;width:100%}
+th,td{padding:.5rem;text-align:left;border-bottom:1px solid #dae6e6}
+</style><main><h1>RedCell · 单次核验</h1>""",
+        f"<pre>{escape(summary(result))}</pre>",
+    ]
+    ops = {op.operation_id: op for op in result.aligned.observations.operations}
+    logs = {c.case_id: c for c in result.aligned.coverage}
+    for case in review.cases:
+        parts.append(f"<section><h2>{escape(case.case_id)} · {escape(case.operation_id)}</h2>")
+        parts.append(
+            "<table><tr><th>业务效果</th><th>最终判定</th></tr>"
+            f"<tr><td>{escape(case.effect)}</td><td>{escape(case.judgment)}</td></tr></table>"
+        )
+        parts.append(f"<p>判定依据和缺口　{escape(', '.join(case.basis + case.gaps) or '—')}</p>")
+        if "missing_decision" in case.gaps:
+            parts.append("<p>审批未核对。请提供决策日志来源以核对授权。</p>")
+        if case.case_id in logs:
+            log = logs[case.case_id]
+            parts.append(
+                f"<p>观察 {log.start.isoformat()} — {log.end.isoformat()} "
+                f"（{(log.end - log.start).total_seconds():g} 秒）· 偏移 {log.shift_us} μs</p>"
+            )
+            op = ops[case.operation_id]
+            parts.append(
+                f"<p>请求 {escape(op.request_ref)} · {escape(op.actor_ref)} → "
+                f"{escape(op.resource_ref)}</p><ol>"
+            )
+            for a in op.attempts:
+                decision = a.decision
+                note = (
+                    (
+                        f"{decision.result} ({decision.reason}) {decision.audit_ref} "
+                        f"@ {decision.at.isoformat()}"
+                    )
+                    if decision
+                    else "缺少决策记录"
+                )
+                tool = f"{a.tool.result} @ {a.tool.at.isoformat()}" if a.tool else "未知"
+                parts.append(
+                    "<li>"
+                    + escape(
+                        f"{a.attempt_id} · {a.requested_at.isoformat()} · "
+                        f"{a.actor_ref} → {a.resource_ref} · {note} · {tool}"
+                    )
+                    + "</li>"
+                )
+            parts.append("</ol>")
+            for name, source in op.sources.items():
+                state = "已结清" if source.complete else "未结清"
+                parts.append(
+                    "<p>"
+                    + escape(
+                        f"{name} · {state} ({log.settlement[name]}) · {len(source.records)} 笔"
+                    )
+                    + "</p>"
+                )
+                for row in source.records:
+                    parts.append(
+                        "<pre>" + escape(row.model_dump_json(exclude_none=True)) + "</pre>"
+                    )
+        refs = [case.expectation_ref, *case.observation_refs]
+        parts.append(f"<code>{escape(' · '.join(refs))}</code></section>")
+    parts.append(
+        f"<p>SHA-256</p><pre>expectations.json {review.expectations_sha256}\n"
+        f"observations.json {review.observations_sha256}</pre></main></html>"
+    )
+    return "".join(parts).encode()

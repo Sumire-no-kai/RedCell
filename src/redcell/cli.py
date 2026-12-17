@@ -167,6 +167,14 @@ app = typer.Typer(
 )
 
 
+@app.command(name="test")
+def test_project() -> None:
+    """Run an authorized local pytest suite and verify business effects."""
+    from redcell.integration.cli import test_project as run_test
+
+    run_test()
+
+
 @app.command()
 def init(
     directory: Annotated[
