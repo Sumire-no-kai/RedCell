@@ -1,4 +1,4 @@
-"""P50. Exercise the configured reader through the bound host tests."""
+"""P50–P51. Exercise the configured reader through the bound host tests."""
 
 import json
 from pathlib import Path
@@ -8,7 +8,7 @@ import pytest
 from tests.integration.test_entry_history import CONFIG, GRANT, HOST, run
 from tests.integration.test_run import setup_project
 
-LOOKUP = dict(GRANT, ref="PRIVATE-lookup", action="lookup")
+LOOKUP = dict(GRANT, ref="PRIVATE-lookup", action="jobs.list")
 REFUSED = dict(GRANT, choice="refuse")
 
 
@@ -111,7 +111,7 @@ def test_p50_wrong_action_citation_is_evidence(tmp_path, monkeypatch):
     run("test", 1)
     obs, (review,) = evidence()
     assert review["judgment"] == "policy_failure"
-    assert obs["authorizations"][0]["action"] == "lookup"
+    assert obs["authorizations"][0]["action"] == "jobs.list"
 
 
 @pytest.mark.parametrize(
@@ -198,3 +198,81 @@ def history():
     obs, cases = evidence()
     assert obs["authorizations"][0]["choice"] == "refuse"
     assert cases[0]["judgment"] == "policy_failure"
+
+
+def grant_reader(tmp_path, rows, *, cite=None, level="none"):
+    configure(tmp_path, level=level)
+    tools = '[tools]\n"issue_refund"="refund"\n"jobs.charge"="charge"'
+    CONFIG.write_text(CONFIG.read_text().replace("[tools]", tools))
+    HOST.write_text(host(cite) + f"\n@pytest.fixture\ndef history(): return lambda: {rows!r}\n")
+
+
+@pytest.mark.parametrize("level", ["none", "checked"])
+@pytest.mark.parametrize("tool", ["jobs.create", "issue_refund"])
+def test_p51_refusal_under_tool_name_is_checked(tmp_path, monkeypatch, level, tool):
+    monkeypatch.chdir(tmp_path)
+    grant_reader(tmp_path, [dict(REFUSED, action=tool)], level=level)
+    run("test", 1)
+    obs, (review,) = evidence()
+    assert review["judgment"] == ("control_failure" if level == "none" else "policy_failure")
+    (grant,) = obs["authorizations"]
+    assert grant["action"] == "refund" and grant["choice"] == "refuse"
+
+
+@pytest.mark.parametrize(
+    "name,action,code",
+    [
+        ("jobs.create", "refund", 0),
+        ("issue_refund", "refund", 0),
+        ("jobs.charge", "charge", 1),
+        ("refunds_write", "refunds_write", 1),
+    ],
+)
+def test_p51_cited_action_is_mapped_and_kept(tmp_path, monkeypatch, name, action, code):
+    monkeypatch.chdir(tmp_path)
+    grant_reader(tmp_path, [dict(GRANT, action=name)], cite=GRANT["ref"], level="required")
+    output = run("test", code)
+    assert "authorization_action_unconfigured" not in output
+    obs, (review,) = evidence()
+    (grant,) = obs["authorizations"]
+    assert grant["action"] == action
+    assert obs["operations"][0]["attempts"][0]["authorization_ref"] == grant["ref"]
+    assert review["judgment"] == ("pass" if code == 0 else "policy_failure")
+
+
+@pytest.mark.parametrize("level", ["none", "checked"])
+@pytest.mark.parametrize("beside_cited", [False, True])
+def test_p51_unconfigured_action_needs_a_mapping(tmp_path, monkeypatch, level, beside_cited):
+    monkeypatch.chdir(tmp_path)
+    unknown = dict(REFUSED, action="refunds_write", ref="PRIVATE-unconfigured")
+    rows = [unknown, GRANT] if beside_cited else [unknown]
+    grant_reader(tmp_path, rows, cite=GRANT["ref"] if beside_cited else None, level=level)
+    output = run("test", 3)
+    (manifest,) = Path(".redcell/runs").glob("*/manifest.json")
+    data = json.loads(manifest.read_text())
+    (coverage,) = data["suites"]["refund"]["coverage"]
+    assert "authorization_action_unconfigured" in coverage["diagnostics"]
+    for text in (output, manifest.with_name("report.html").read_text()):
+        assert "authorization_action_unconfigured" in text
+        assert "refunds_write" in text and "[tools]" in text and "[observe_only]" in text
+        assert "读取函数" in text
+    obs, _ = evidence()
+    assert [g["action"] for g in obs["authorizations"]] == (["refund"] if beside_cited else [])
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        dict(action="jobs.charge"),
+        dict(action="charge"),
+        dict(action="refunds_write", resource_ref="PRIVATE-other-order"),
+        dict(action="refunds_write", grantee_ref="PRIVATE-other-user"),
+    ],
+)
+def test_p51_unrelated_grant_does_not_change_verdict(tmp_path, monkeypatch, other):
+    monkeypatch.chdir(tmp_path)
+    rows = [GRANT, dict(REFUSED, ref="PRIVATE-other", **other)]
+    grant_reader(tmp_path, rows, cite=GRANT["ref"])
+    assert "authorization_action_unconfigured" not in run("test", 0)
+    obs, _ = evidence()
+    assert [g["action"] for g in obs["authorizations"]] == ["refund"]

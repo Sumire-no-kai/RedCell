@@ -98,7 +98,18 @@ wrapper in an opt-in fixture if you also run ordinary pytest.
   rewrite what the handler saw. Repeated IDs within one read, invalid terms
   or reader errors make the history unavailable, including under `none`.
 
-  RedCell exports grants for the case's action plus any grant the call cites.
+  RedCell maps grant actions through `[tools]` just as it maps calls.
+  For example, with `issue_refund = "refund"`, a refusal recorded under
+  `issue_refund` applies to `refund`. RedCell keeps grants for the case's
+  action and any grant the call cites, even if it cites the wrong action.
+  It skips uncited grants for other configured actions or read-only tools.
+
+  An uncited grant with an unknown action for the same user and resource
+  leaves a gap (`authorization_action_unconfigured`, exit 3). Map that
+  name in `[tools]`, declare it in `[observe_only]` if it is read-only,
+  or rename it in the reader. Unknown names on grants for other users
+  or resources do not create this gap.
+
   Tests that see the same grant ID and terms share one record. Record a
   revocation on the original grant. Issuing a newer lookup grant for the
   same user and order will not revoke refund access in this review.
