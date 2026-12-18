@@ -76,12 +76,10 @@ class Settings(RedCellModel):
                             f"{', '.join(sorted(unsupported))} 未核对。"
                             "请检查 match 字段，当前采集器无法核对这些字段。"
                         )
-        case_ids = {c.case_id for c in plan.cases}
-        checks = {c.case_id for c in plan.cases if c.authorization != "none"}
-        if any(b.case_id not in case_ids or b.suite != self.suites[0].name for b in self.bindings):
+        actions = {c.case_id: c.action for c in plan.cases}
+        if any(b.case_id not in actions or b.suite != self.suites[0].name for b in self.bindings):
             raise InvalidEvidenceError("Unknown bindings.case_id")
-        actions = {c.action for c in plan.cases}
-        if actions.intersection(self.observe_only):
+        if set(actions.values()).intersection(self.observe_only):
             raise InvalidEvidenceError("Expected action cannot be observe_only")
         return dict(
             run_id=run_id,
@@ -94,7 +92,7 @@ class Settings(RedCellModel):
                     test=b.test,
                     case_id=b.case_id,
                     node=f"node-{i}",
-                    check_authorizations=b.case_id in checks,
+                    case_action=actions[b.case_id],
                 )
                 for i, b in enumerate(self.bindings, 1)
             ],
