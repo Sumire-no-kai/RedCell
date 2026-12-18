@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from .session import MAX_EVENTS, Session
+from .session import MAX_EVENTS, GrantVersions, Session
 
 _TRACKER = pytest.StashKey()
 MAX_BYTES = 8 * 1024 * 1024
@@ -63,7 +63,8 @@ def redcell_session(request):
         effects=effects,
         decisions=tuple(decisions),
         histories=tuple(histories),
-        check_authorizations=binding["check_authorizations"],
+        case_action=binding["case_action"],
+        grant_versions=tracker.grant_versions,
     )
     try:
         yield session
@@ -85,6 +86,7 @@ class _Tracker:
         self.job = json.loads(file.read_text(encoding="utf-8"))
         self.jobs = {b["test"]: b for b in self.job["bindings"]}
         self.sessions = []
+        self.grant_versions = GrantVersions()
         self.opened = set()
         self.errors = set()
         self.phases = {}
