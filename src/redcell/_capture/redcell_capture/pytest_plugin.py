@@ -64,7 +64,6 @@ def redcell_session(request):
         fields={n: s.get("fields", []) for n, s in tracker.job["sources"].items()},
         decisions=tuple(decisions),
         histories=tuple(histories),
-        case_action=binding["case_action"],
         grant_versions=tracker.grant_versions,
     )
     try:

@@ -70,6 +70,12 @@ def summary(result: Result) -> str:
         if log.unchecked_decisions:
             lines.append(f"审批 · 未核对字段 {', '.join(log.unchecked_decisions)}")
         lines.extend(log.diagnostics)
+        if log.unconfigured_grant_actions:
+            names = ", ".join(log.unconfigured_grant_actions)
+            lines.append(
+                f"{log.case_id} · 授权动作 {names} 未配置。请在 [tools] 或 [observe_only] "
+                "中声明该名称，或在授权读取函数中改名。"
+            )
     lines.extend(note for note in result.diagnostics if note != "undeclared")
     return "\n".join(lines)
 

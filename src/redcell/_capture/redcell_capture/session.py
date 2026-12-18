@@ -62,7 +62,6 @@ class Session:
         fields: Mapping[str, list[str]] | None = None,
         decisions: tuple[Reader, ...] = (),
         histories: tuple[Reader, ...] = (),
-        case_action: str | None = None,
         grant_versions: GrantVersions | None = None,
     ):
         self._clock = clock
@@ -72,7 +71,6 @@ class Session:
         self._fields = fields or {}
         self._decisions = decisions
         self._histories = histories
-        self._case_action = case_action
         self._grant_versions = grant_versions or GrantVersions()
         self._exported_versions: set[str] = set()
         self._names = Aliases(self._grant_versions.unregistered if histories else None)
@@ -272,8 +270,7 @@ class Session:
                     if ref in seen or len(seen) >= MAX_EVENTS:
                         raise ValueError("Duplicate or excessive authorization records")
                     seen.add(ref)
-                    if self._case_action and grant["action"] != self._case_action and ref != cited:
-                        continue
+                    # Only alignment has the complete tool-to-action mapping.
                     version = self._grant_versions.reference(row, grant)
                     if version not in self._exported_versions:
                         self._exported_versions.add(version)
