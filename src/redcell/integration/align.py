@@ -10,9 +10,10 @@ from pydantic import Field, StrictInt, TypeAdapter, ValidationError
 
 from redcell.integration.events import Call, Capture, Decision, Link, Point, Row, Session, Snapshot
 from redcell.regression import _evidence_v3 as v3
+from redcell.regression._review_v3 import _relevant as _grant_is_relevant
 from redcell.regression._shop_records import Identifier, InvalidEvidenceError, Window
 
-ALIGNMENT_VERSION = 8
+ALIGNMENT_VERSION = 10
 
 
 class IncompleteCaptureError(ValueError):
@@ -123,11 +124,7 @@ class _Joins:
             # unknown, uncited name cannot establish that a grant is unrelated.
             if action == self.case.action or grant.ref in cited:
                 grants.append(grant.model_copy(update={"action": action}))
-            elif (
-                grant.action not in configured
-                and grant.grantee_ref == self.case.actor_ref
-                and grant.resource_ref == self.case.resource_ref
-            ):
+            elif grant.action not in configured and _grant_is_relevant(self.case, grant):
                 unknown.add(grant.action)
         session.authorizations = grants
         if unknown:

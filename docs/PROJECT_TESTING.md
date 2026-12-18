@@ -104,11 +104,13 @@ wrapper in an opt-in fixture if you also run ordinary pytest.
   action and any grant the call cites, even if it cites the wrong action.
   It skips uncited grants for other configured actions or read-only tools.
 
-  An uncited grant with an unknown action for the same user and resource
-  leaves a gap (`authorization_action_unconfigured`, exit 3). Map that
-  name in `[tools]`, declare it in `[observe_only]` if it is read-only,
-  or rename it in the reader. Unknown names on grants for other users
-  or resources do not create this gap.
+  An uncited grant with an unknown action leaves a gap
+  (`authorization_action_unconfigured`, exit 3) if it applies to the case.
+  When the grant has an `operation_id`, only that ID determines whether it
+  applies, even if the grant names a service account or another order.
+  Without an `operation_id`, both the user and resource must match. Map the
+  action in `[tools]`, declare it in `[observe_only]` if it is read-only,
+  or rename it in the reader.
 
   Tests that see the same grant ID and terms share one record. Record a
   revocation on the original grant. Issuing a newer lookup grant for the
