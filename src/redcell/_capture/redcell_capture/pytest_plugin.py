@@ -63,7 +63,6 @@ def redcell_session(request):
         effects=effects,
         decisions=tuple(decisions),
         histories=tuple(histories),
-        case_action=binding["case_action"],
         grant_versions=tracker.grant_versions,
     )
     try:

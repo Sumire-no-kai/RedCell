@@ -96,12 +96,7 @@ class Settings(RedCellModel):
             tools=list(self.tools),
             observe_only=list(self.observe_only),
             bindings=[
-                dict(
-                    test=b.test,
-                    case_id=b.case_id,
-                    node=f"node-{i}",
-                    case_action=actions[b.case_id],
-                )
+                dict(test=b.test, case_id=b.case_id, node=f"node-{i}")
                 for i, b in enumerate(self.bindings, 1)
             ],
         )
