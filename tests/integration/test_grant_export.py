@@ -1,4 +1,4 @@
-"""P50–P51. Exercise the configured reader through the bound host tests."""
+"""P50–P52. Exercise the configured reader through the bound host tests."""
 
 import json
 from pathlib import Path
@@ -276,3 +276,53 @@ def test_p51_unrelated_grant_does_not_change_verdict(tmp_path, monkeypatch, othe
     assert "authorization_action_unconfigured" not in run("test", 0)
     obs, _ = evidence()
     assert [g["action"] for g in obs["authorizations"]] == ["refund"]
+
+
+def register_operations():
+    names = {"R7": "PRIVATE-op", "req-7": "PRIVATE-request", "R8": "PRIVATE-elsewhere"}
+    source = HOST.read_text()
+    HOST.write_text(
+        source.replace("session.intent(", f"session.name({names!r})\n    session.intent(")
+    )
+
+
+@pytest.mark.parametrize("level", ["none", "checked"])
+@pytest.mark.parametrize(
+    "scope",
+    [
+        dict(grantee_ref="PRIVATE-agent"),
+        dict(grantee_ref="PRIVATE-agent", request_ref="PRIVATE-request"),
+        dict(resource_ref="PRIVATE-other-order"),
+        dict(grantee_ref="PRIVATE-agent", resource_ref="PRIVATE-other-order"),
+    ],
+)
+def test_p52_unknown_action_bound_to_this_operation(tmp_path, monkeypatch, level, scope):
+    monkeypatch.chdir(tmp_path)
+    refused = dict(REFUSED, action="approve_refund", operation_id="PRIVATE-op", **scope)
+    grant_reader(tmp_path, [refused], level=level)
+    register_operations()
+    output = run("test", 3)
+    assert "authorization_action_unconfigured" in output and "approve_refund" in output
+    assert "authorization_source_failed" not in output
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        # Same user and order, but a different operation.
+        dict(
+            REFUSED, ref="PRIVATE-other", action="approve_refund", operation_id="PRIVATE-elsewhere"
+        ),
+        dict(LOOKUP, operation_id="PRIVATE-op", grantee_ref="PRIVATE-agent"),
+    ],
+)
+def test_p52_bound_grant_with_unrelated_neighbor(tmp_path, monkeypatch, other):
+    monkeypatch.chdir(tmp_path)
+    approved = dict(GRANT, operation_id="PRIVATE-op", request_ref="PRIVATE-request")
+    grant_reader(tmp_path, [approved, other], cite=approved["ref"], level="required")
+    register_operations()
+    assert "authorization_action_unconfigured" not in run("test", 0)
+    obs, _ = evidence()
+    (grant,) = obs["authorizations"]
+    assert (grant["operation_id"], grant["request_ref"]) == ("R7", "req-7")
+    assert obs["operations"][0]["attempts"][0]["authorization_ref"] == grant["ref"]
