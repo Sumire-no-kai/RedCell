@@ -29,6 +29,7 @@ class Example(StrEnum):
 # Template path (relative to the template root) -> target path (relative to .redcell).
 STARTER = {
     "starter/README.md": "README.md",
+    "starter/config.toml": "config.toml",
     "starter/expectations.json": "cases/expectations.json",
 }
 EXAMPLES = {

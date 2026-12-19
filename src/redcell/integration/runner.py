@@ -17,7 +17,7 @@ from pydantic import StrictBool, StrictInt
 from redcell._base import RedCellModel
 from redcell.integration.align import Alignment, IncompleteCaptureError, align
 from redcell.integration.artifacts import RunArtifacts, bounded, decode
-from redcell.integration.settings import Settings
+from redcell.integration.project import Settings, input_path
 from redcell.integration.status import check_code
 from redcell.regression._evidence_v3 import Expectations
 from redcell.regression._shop_records import Identifier, InvalidEvidenceError
@@ -50,16 +50,6 @@ class Result:
     diagnostics: tuple[str, ...]
     artifacts: RunArtifacts
 
-    def publish(self, html: bytes) -> Path:
-        return self.artifacts.finish(
-            html,
-            exit_code=self.code,
-            pytest_exit_code=self.packet.pytest_exit_code,
-            execution_status=self.status,
-            phases=self.packet.phases,
-            diagnostics=self.diagnostics,
-        )
-
 
 class NoCaptureError(IncompleteCaptureError):
     def __init__(self, code: int, reason: str):
@@ -68,6 +58,7 @@ class NoCaptureError(IncompleteCaptureError):
 
 
 def _launch(project: Path, settings: Settings, job: dict, directory: Path) -> Packet:
+    assert settings.pytest
     with TemporaryDirectory(dir=directory) as tmp:
         request = Path(tmp) / "job.json"
         request.write_text(json.dumps(job), encoding="utf-8")
@@ -154,11 +145,13 @@ def _execution(packet: Packet, job: dict) -> tuple[str, bool]:
     return "passed", False
 
 
-def run(project: Path, settings: Settings) -> Result:
+def run_suite(project: Path, settings: Settings, artifacts: RunArtifacts, expected: Path) -> Result:
     suite = settings.suites[0]
     run_id = uuid4().hex
-    artifacts = RunArtifacts(project, settings.project_id)
-    expected = artifacts.freeze(suite.name, project / suite.expectations)
+    assert settings.pytest
+    input_path(project, settings.pytest.python, python=True)
+    for binding in settings.bindings:
+        input_path(project, binding.test.partition("::")[0])
     plan = decode(bounded(expected), Expectations)
     job = settings.job(plan, run_id)
     packet = _launch(project, settings, job, artifacts.directory)
@@ -190,6 +183,7 @@ def run(project: Path, settings: Settings) -> Result:
         1
         + len(s["calls"])
         + len(s["decisions"])
+        + len(s.get("authorizations", []))
         + sum(len(src["rows"]) for src in s["sources"].values())
         for s in packet.sessions
     )
@@ -206,12 +200,22 @@ def run(project: Path, settings: Settings) -> Result:
     review = evaluate_files(expected, observed, run_id=run_id)
     if not isinstance(review, GenericReview):
         raise InvalidEvidenceError("Expected v3 review")
-    artifacts.save_review(suite.name, review, coverage=aligned.coverage, check=suite.check)
     code = check_code(
         review.cases,
         check=suite.check,
         has_decisions=any(c.decision_count for c in aligned.coverage),
         incomplete=bool(aligned.incomplete or diagnostics or status != "passed"),
         host_failed=failed,
+    )
+    artifacts.save_review(
+        suite.name,
+        review,
+        coverage=aligned.coverage,
+        check=suite.check,
+        exit_code=code,
+        pytest_exit_code=packet.pytest_exit_code,
+        execution_status=status,
+        diagnostics=diagnostics,
+        phases=packet.phases,
     )
     return Result(review, aligned, packet, status, suite.check, code, tuple(diagnostics), artifacts)

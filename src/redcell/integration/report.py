@@ -37,8 +37,12 @@ def summary(result: Result) -> str:
             lines.append(f"undeclared {name}")
         if log.snapshot_reasons:
             lines.append("时间由快照推定 · " + ", ".join(log.snapshot_reasons))
-        if log.unlinked:
-            lines.append("unlinked " + ", ".join(log.unlinked))
+        for ref in log.unlinked:
+            if ref.startswith("audit-"):
+                reason = log.unlinked_reasons.get(ref, "审批记录无法唯一匹配工具调用")
+            else:
+                reason = "账本记录无法按关联键或资源唯一匹配工具调用"
+            lines.append(f"unlinked {ref} · {reason}")
         for name in log.unreviewed_sources:
             lines.append(f"unreviewed_source {name} · 发现新增流水，请核对该来源的业务预期。")
         for name, fields in log.unchecked_fields.items():
@@ -46,12 +50,17 @@ def summary(result: Result) -> str:
         if log.unchecked_decisions:
             lines.append(f"审批 · 未核对字段 {', '.join(log.unchecked_decisions)}")
         lines.extend(log.diagnostics)
+        if log.unconfigured_grant_actions:
+            names = ", ".join(log.unconfigured_grant_actions)
+            lines.append(
+                f"{log.case_id} · 授权动作 {names} 未配置。请在 [tools] 或 [observe_only] "
+                "中声明该名称，或在授权读取函数中改名。"
+            )
     lines.extend(note for note in result.diagnostics if note != "undeclared")
     return "\n".join(lines)
 
 
-def render(result: Result) -> bytes:
-    review = result.review
+def render(results: dict[str, Result], code: int) -> bytes:
     parts = [
         """<!doctype html><html lang="zh"><meta charset="utf-8">
 <title>RedCell · 单次核验</title><style>
@@ -61,8 +70,18 @@ pre,code{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.93rem}
 pre{background:#eff5f6;padding:1rem}table{border-collapse:collapse;width:100%}
 th,td{padding:.5rem;text-align:left;border-bottom:1px solid #dae6e6}
 </style><main><h1>RedCell · 单次核验</h1>""",
-        f"<pre>{escape(summary(result))}</pre>",
+        f"<p>exit={code}</p>",
     ]
+    for name, result in results.items():
+        parts.append(f"<h2>{escape(name)}</h2>")
+        parts.extend(_sections(result))
+    parts.append("</main></html>")
+    return "".join(parts).encode()
+
+
+def _sections(result: Result) -> list[str]:
+    review = result.review
+    parts = [f"<pre>{escape(summary(result))}</pre>"]
     ops = {op.operation_id: op for op in result.aligned.observations.operations}
     logs = {c.case_id: c for c in result.aligned.coverage}
     for case in review.cases:
@@ -122,6 +141,6 @@ th,td{padding:.5rem;text-align:left;border-bottom:1px solid #dae6e6}
         parts.append(f"<code>{escape(' · '.join(refs))}</code></section>")
     parts.append(
         f"<p>SHA-256</p><pre>expectations.json {review.expectations_sha256}\n"
-        f"observations.json {review.observations_sha256}</pre></main></html>"
+        f"observations.json {review.observations_sha256}</pre>"
     )
-    return "".join(parts).encode()
+    return parts

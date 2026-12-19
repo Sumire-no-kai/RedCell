@@ -5,6 +5,7 @@ again after an upgrade to see which templates differ.
 
 | Path | Purpose |
 | --- | --- |
+| `config.toml` | Commented template for your own project. Set the test and sources, then run `redcell doctor` and `redcell test` from the project root |
 | `cases/expectations.json` | Expected outcomes for your own application, in the v3 evidence contract. Replace the sample case |
 | `examples/shopagent/` | A simulated shop that runs locally and exports its own records |
 | `examples/access/` | A data-only access-control example, present when created with `--example access` or `all` |

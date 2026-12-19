@@ -80,11 +80,11 @@ def stamp(value):
 
 
 class Aliases:
-    """Business names are explicit. Opaque IDs use disjoint, session-local namespaces."""
+    """Business names are explicit. Sessions sharing grants also share unnamed identities."""
 
-    def __init__(self):
+    def __init__(self, unregistered=None):
         self.names = {}
-        self.tokens = {}
+        self.tokens = {"unregistered": unregistered} if unregistered is not None else {}
 
     def register(self, mapping):
         for name, value in mapping.items():
@@ -133,6 +133,32 @@ class Aliases:
         if row.get("at") is not None:
             projected["at"] = stamp(row["at"])
         return projected
+
+    def grant(self, row):
+        grant = dict(
+            ref=self.token("grant", row["ref"]),
+            action=code(row["action"]),
+            resource_ref=self.business(row["resource_ref"]),
+            grantor_ref=self.business(row["grantor_ref"]),
+            grantee_ref=self.business(row["grantee_ref"]),
+            choice=code(row["choice"]),
+            valid_from=stamp(row["valid_from"]),
+            expires_at=stamp(row["expires_at"]),
+        )
+        if row.get("revoked_at") is not None:
+            grant["revoked_at"] = stamp(row["revoked_at"])
+        if (
+            grant["choice"] not in {"approve", "refuse"}
+            or grant["expires_at"] <= grant["valid_from"]
+            or grant.get("revoked_at", grant["valid_from"]) < grant["valid_from"]
+            or (row.get("request_ref") is not None and row.get("operation_id") is None)
+        ):
+            raise ValueError("Invalid authorization terms")
+        # Explicit operation and request bindings must be registered as scenario names.
+        for key in ("operation_id", "request_ref"):
+            if row.get(key) is not None:
+                grant[key] = self.names[identifier(row[key])]
+        return grant
 
     def audit_id(self, row):
         return self.token("audit", row.get("audit_ref", row.get("audit")))

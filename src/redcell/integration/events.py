@@ -5,7 +5,7 @@ from typing import Annotated
 from pydantic import Field, StrictBool, StrictInt, model_validator
 
 from redcell._base import RedCellModel
-from redcell.regression._evidence_v3 import Result, Sequence
+from redcell.regression._evidence_v3 import Grant, Result, Sequence
 from redcell.regression._shop_records import Identifier, Instant, Window
 
 
@@ -23,6 +23,7 @@ class Intent(Point):
 class Call(Point):
     id: Identifier | None = None
     tool: Identifier
+    authorization_ref: Identifier | None = None
     actor: Identifier
     resource: Identifier
     key: Identifier | None = None
@@ -82,6 +83,7 @@ class Session(Window):
     intent: Intent
     calls: list[Call]
     decisions: list[Decision]
+    authorizations: list[Grant] | None = None
     unchecked_decisions: list[Identifier] = Field(default_factory=list)
     sources: dict[Identifier, Snapshot]
     diagnostics: list[Identifier] = Field(default_factory=list)

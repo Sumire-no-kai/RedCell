@@ -44,6 +44,11 @@ class Suite(RedCellModel):
     sources_sha256: Digest
     review_sha256: Digest
     coverage: list[Coverage]
+    exit_code: Literal[0, 1, 3, 4] | None = None
+    pytest_exit_code: StrictInt | None = None
+    execution_status: Identifier | None = None
+    diagnostics: list[Identifier] = Field(default_factory=list)
+    phases: dict[Identifier, dict[Identifier, Identifier]] = Field(default_factory=dict)
 
 
 class Manifest(RedCellModel):
@@ -245,6 +250,11 @@ class RunArtifacts:
         *,
         coverage: list[Coverage] | None = None,
         check: Literal["full", "effects"] = "full",
+        exit_code: int | None = None,
+        pytest_exit_code: int | None = None,
+        execution_status: str | None = None,
+        diagnostics: list[str] | None = None,
+        phases: dict | None = None,
     ) -> None:
         if suite not in self._observations:
             raise InvalidEvidenceError("Seal observations first")
@@ -268,6 +278,11 @@ class RunArtifacts:
             sources_sha256=sources,
             review_sha256=review_hash,
             coverage=coverage or [],
+            exit_code=exit_code,
+            pytest_exit_code=pytest_exit_code,
+            execution_status=execution_status,
+            diagnostics=diagnostics or [],
+            phases=phases or {},
         )
 
     def finish(

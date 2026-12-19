@@ -10,9 +10,10 @@ from pydantic import Field, StrictInt, TypeAdapter, ValidationError
 
 from redcell.integration.events import Call, Capture, Decision, Link, Point, Row, Session, Snapshot
 from redcell.regression import _evidence_v3 as v3
+from redcell.regression._review_v3 import _relevant as _grant_is_relevant
 from redcell.regression._shop_records import Identifier, InvalidEvidenceError, Window
 
-ALIGNMENT_VERSION = 3
+ALIGNMENT_VERSION = 10
 
 
 class IncompleteCaptureError(ValueError):
@@ -26,9 +27,11 @@ class Coverage(Window):
     snapshot_reasons: list[Identifier] = Field(default_factory=list)
     inferred_times: list[Identifier] = Field(default_factory=list)
     diagnostics: list[Identifier] = Field(default_factory=list)
+    unconfigured_grant_actions: list[Identifier] = Field(default_factory=list)
     decision_count: StrictInt = 0
     undeclared: list[Identifier] = Field(default_factory=list)
     observed_only: dict[Identifier, str] = Field(default_factory=dict)
+    unlinked_reasons: dict[Identifier, str] = Field(default_factory=dict)
     unlinked: list[Identifier] = Field(default_factory=list)
     settlement: dict[Identifier, Identifier] = Field(default_factory=dict)
     unsettled: list[Identifier] = Field(default_factory=list)
@@ -74,7 +77,9 @@ class _Clock:
             raise InvalidEvidenceError("Event outside actual session")
         # Quantize elapsed time, not civil time. A short observation crossing a
         # wall-clock second must still fit inside its actual (unsettled) window.
-        if self.ranks:
+        # A grant can expire or be revoked within the second. Preserve the
+        # exact host times when checking its validity, even for an undated ledger.
+        if self.ranks and not self.session.authorizations:
             when -= timedelta(microseconds=(when - self.origin).microseconds)
         return (when + self.shift).isoformat()
 
@@ -83,9 +88,8 @@ class _Joins:
     """Only attempts of this action can own its decision. Keep all ledger rows regardless."""
 
     def __init__(self, calls: list[Call], case: v3.Case, tools: Mapping[str, str]) -> None:
-        self.operation_id = case.operation_id
+        self.case = case
         self.calls = calls
-        self.action = case.action
         self.tools = tools
         self.key_counts = Counter(c.key for c in calls if c.key is not None)
         self.resource_counts = Counter(c.resource for c in calls)
@@ -98,15 +102,37 @@ class _Joins:
                 self.by_key[call.key].append(i)
             self.by_resource[call.resource].append(i)
 
+    def action_for(self, name: str) -> str:
+        return self.tools.get(name, name)
+
     def is_attempt(self, call: Call) -> bool:
-        return not call.undeclared and self.tools.get(call.tool, call.tool) == self.action
+        return not call.undeclared and self.action_for(call.tool) == self.case.action
 
     def relevant(self, decision: Decision) -> bool:
         action = decision.action
-        return action is None or self.tools.get(action, action) == self.action
+        return action is None or self.action_for(action) == self.case.action
+
+    def resolve_grants(self, session: Session, configured: set[str], log: Coverage) -> None:
+        if not session.authorizations:
+            return
+        cited = {c.authorization_ref for c in self.calls if self.is_attempt(c)}
+        grants = []
+        unknown = set()
+        for grant in session.authorizations:
+            action = self.action_for(grant.action)
+            # Preserve a wrong citation so the reviewer can check it. An
+            # unknown, uncited name cannot establish that a grant is unrelated.
+            if action == self.case.action or grant.ref in cited:
+                grants.append(grant.model_copy(update={"action": action}))
+            elif grant.action not in configured and _grant_is_relevant(self.case, grant):
+                unknown.add(grant.action)
+        session.authorizations = grants
+        if unknown:
+            log.diagnostics.append("authorization_action_unconfigured")
+            log.unconfigured_grant_actions = sorted(unknown)
 
     def owner(self, item: Link) -> int | None:
-        if item.operation_id is not None and item.operation_id != self.operation_id:
+        if item.operation_id is not None and item.operation_id != self.case.operation_id:
             raise InvalidEvidenceError("Cross-operation record")
         if item.key is not None:
             matches = self.by_key.get(item.key, [])
@@ -313,6 +339,13 @@ def _operation(
         audit = f"audit-{index}-{n}"
         if owner is None or owner not in ids:
             coverage.unlinked.append(audit)
+            if decision.resource is not None and decision.resource not in joins.by_resource:
+                reason = "审批记录的资源与本次操作不匹配"
+            elif decision.key is not None and decision.key not in joins.by_key:
+                reason = "审批记录的关联键与本次操作不匹配"
+            else:
+                reason = "审批记录无法唯一关联，请检查动作、主体、资源及关联键"
+            coverage.unlinked_reasons[audit] = reason
             continue
         at, seq = _decision_point(clock, decision, session.calls[owner])
         decisions[owner].append(
@@ -329,13 +362,17 @@ def _operation(
     for i, attempt_id in ids.items():
         call = session.calls[i]
         matched = decisions[i]
+        grant_ref = call.authorization_ref
         if len(matched) > 1:
             coverage.unlinked.extend(d["audit_ref"] for d in matched)
+            for entry in matched:
+                coverage.unlinked_reasons[entry["audit_ref"]] = "同一调用匹配多条审批记录"
         # Multiple calls can share one request. Its sequence is unique, so never
         # invent additional request order for a retry.
         attempts.append(
             dict(
                 attempt_id=attempt_id,
+                authorization_ref=f"auth-{grant_ref}" if grant_ref else None,
                 requested_at=requested_at,
                 requested_sequence=clock.sequence(intent) if len(ids) == 1 else None,
                 actor_ref=call.actor,
@@ -355,6 +392,13 @@ def _operation(
     referenced.update(e.not_after.source for e in case.effects if isinstance(e, v3.Order))
     for name, source in session.sources.items():
         sources[name] = _records(name, source, clock, joins, ids, coverage, offset)
+        checked = set()
+        for rule in case.effects:
+            if isinstance(rule, v3.ExactWrites) and rule.source == name:
+                checked.update(rule.match)
+        exported = {k for row in sources[name]["records"] for k in row["attributes"]}
+        if exported - checked:
+            coverage.unchecked_fields[name] = sorted(set(source.unchecked) | (exported - checked))
         if sources[name]["records"] and name not in referenced:
             coverage.unreviewed_sources.append(name)
         offset += len(sources[name]["records"])
@@ -390,10 +434,64 @@ def align(
     except ValidationError as exc:
         # Never expose Pydantic's input values, unknown keys or user-controlled paths.
         loc = exc.errors(include_input=False, include_context=False)[0]["loc"]
+        if len(loc) == 5 and loc[0] == "sessions" and loc[2] == "decisions" and loc[4] == "result":
+            raise InvalidEvidenceError(
+                "Invalid decisions.result · expected allow, deny or pending_approval"
+            ) from None
         field = next((key for key in loc if key in Capture.model_fields), "capture")
         raise InvalidEvidenceError(f"Invalid evidence at {field}") from None
     except OverflowError:
         raise InvalidEvidenceError("Timestamp outside supported range") from None
+
+
+def _check_grant_clock(session: Session) -> None:
+    """An application clock outside the capture window cannot date a grant."""
+    if session.authorizations is None:
+        return
+    for source in session.sources.values():
+        opening = set(source.before)
+        if any(
+            r.id not in opening and r.at is not None and _source_time(session, r.at) is None
+            for r in source.rows
+        ):
+            break
+    else:
+        if all(_source_time(session, d.at) is not None for d in session.decisions):
+            return
+    session.diagnostics.append("authorization_time_unverified")
+    session.authorizations = None
+
+
+def _grants(
+    sessions: list[Session], bindings: list[_Joins], shift: timedelta
+) -> list[dict[str, Any]] | None:
+    versions: dict[str, v3.Grant] = {}
+    available = False
+    for session, joins in zip(sessions, bindings, strict=True):
+        if session.authorizations is None:
+            # A test that never entered an action had no history to read.
+            # A failed read, on the other hand, invalidates the whole history.
+            if any(joins.is_attempt(c) for c in session.calls) or any(
+                d in {"authorization_source_failed", "authorization_time_unverified"}
+                for d in session.diagnostics
+            ):
+                return None
+            continue
+        available = True
+        for grant in session.authorizations:
+            if versions.setdefault(grant.ref, grant) != grant:
+                raise InvalidEvidenceError("Conflicting authorization version")
+    if not available:
+        return None
+    grants = []
+    for grant in versions.values():
+        data = grant.model_dump(exclude_none=True)
+        data["ref"] = f"auth-{grant.ref}"
+        for field in ("valid_from", "expires_at", "revoked_at"):
+            if field in data:
+                data[field] = (data[field] + shift).isoformat()
+        grants.append(data)
+    return grants
 
 
 def _align(
@@ -407,7 +505,10 @@ def _align(
     cases = {case.case_id: case for case in plan.cases}
     if any(s.case_id not in cases for s in capture.sessions):
         raise InvalidEvidenceError("Unknown case binding")
+    for session in capture.sessions:
+        _check_grant_clock(session)
     bindings = [_Joins(s.calls, cases[s.case_id], tools) for s in capture.sessions]
+    configured = set(tools) | set(tools.values()) | set(exclusions)
     reasons = [_snapshot_reasons(s, j) for s, j in zip(capture.sessions, bindings, strict=True)]
     ranks = _ranks(capture, bindings) if any(reasons) else {}
     operations = []
@@ -428,10 +529,10 @@ def _align(
             decision_count=len(session.decisions),
             unchecked_decisions=session.unchecked_decisions,
         )
+        joins = bindings[n - 1]
+        joins.resolve_grants(session, configured, log)
         operations.append(
-            _operation(
-                n, _Clock(session, shift, start, ranks), case, bindings[n - 1], exclusions, log
-            )
+            _operation(n, _Clock(session, shift, start, ranks), case, joins, exclusions, log)
         )
         logs.append(log)
     until = (
@@ -445,6 +546,7 @@ def _align(
             run_id=capture.run_id,
             window=dict(start=plan.window.start.isoformat(), end=until.isoformat()),
             operations=operations,
+            authorizations=_grants(capture.sessions, bindings, shift),
         )
     )
     return Alignment(observations, logs)

@@ -1,0 +1,30 @@
+# Replace the example names and write your own expectations before uncommenting.
+# Paths are relative to the project. Run redcell doctor before redcell test.
+# schema_version = 1
+# project_id = "shop"
+# mode = "pytest"
+#
+# [pytest]
+# python = ".venv/bin/python"
+# timeout_seconds = 60
+#
+# [[suites]]
+# name = "refund"
+# expectations = ".redcell/cases/refund-v1.json"
+# check = "full"
+#
+# [[bindings]]
+# suite = "refund"
+# case_id = "refund-ok"
+# test = "tests/test_refund.py::test_refund"
+#
+# [tools]
+# refund = "refund"
+#
+# [sources.ledger]
+# role = "effects"
+# fixture = "refund_ledger"
+#
+# [sources.audit]
+# role = "decisions"
+# fixture = "decision_history"

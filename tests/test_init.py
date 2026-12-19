@@ -15,6 +15,7 @@ from redcell.scaffold import EXAMPLES, STARTER, Example, plan
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = {
+    ".redcell/config.toml",
     ".redcell/README.md",
     ".redcell/cases/expectations.json",
     ".redcell/examples/shopagent/guarded.py",
@@ -63,7 +64,10 @@ def test_creates_the_starter_layout_from_the_examples(tmp_path):
         ("shopagent", DEFAULT),
         ("access", (DEFAULT - {p for p in DEFAULT if "shopagent" in p}) | ACCESS),
         ("all", DEFAULT | ACCESS),
-        ("none", {".redcell/README.md", ".redcell/cases/expectations.json"}),
+        (
+            "none",
+            {".redcell/config.toml", ".redcell/README.md", ".redcell/cases/expectations.json"},
+        ),
     ],
 )
 def test_example_choice(tmp_path, example, expected):
@@ -175,3 +179,15 @@ def test_every_template_is_packaged_from_the_examples_folder():
 def test_the_starter_expectations_are_valid_v3():
     data = json.loads((ROOT / "examples" / "starter" / "expectations.json").read_text())
     assert Expectations.model_validate(data).cases
+
+
+def test_starter_config_is_inert_and_edits_survive(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert init(tmp_path).exit_code == 0
+    config = Path(".redcell/config.toml")
+    assert not tomllib.loads(config.read_text())
+    assert CliRunner().invoke(app, ["doctor"]).exit_code == 3
+    assert CliRunner().invoke(app, ["test"]).exit_code == 4
+    assert not Path(".redcell/runs").exists()
+    config.write_text('project_id="local"')
+    assert init(tmp_path).exit_code == 0 and config.read_text() == 'project_id="local"'

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from .session import MAX_EVENTS, Session
+from .session import MAX_EVENTS, GrantVersions, Session
 
 _TRACKER = pytest.StashKey()
 MAX_BYTES = 8 * 1024 * 1024
@@ -45,10 +45,13 @@ def redcell_session(request):
     clock = get(tracker.job["clock"]) if tracker.job["clock"] else _now
     effects = {}
     decisions = []
+    histories = []
     for name, source in tracker.job["sources"].items():
         read = get(source["fixture"])
         if source["role"] == "effects":
             effects[name] = read
+        elif source["role"] == "authorizations":
+            histories.append(read)
         else:
             decisions.append(read)
     session = Session(
@@ -59,6 +62,8 @@ def redcell_session(request):
         observe_only=set(tracker.job["observe_only"]),
         effects=effects,
         decisions=tuple(decisions),
+        histories=tuple(histories),
+        grant_versions=tracker.grant_versions,
     )
     try:
         yield session
@@ -80,6 +85,7 @@ class _Tracker:
         self.job = json.loads(file.read_text(encoding="utf-8"))
         self.jobs = {b["test"]: b for b in self.job["bindings"]}
         self.sessions = []
+        self.grant_versions = GrantVersions()
         self.opened = set()
         self.errors = set()
         self.phases = {}
@@ -121,6 +127,7 @@ class _Tracker:
             1
             + len(s["calls"])
             + len(s["decisions"])
+            + len(s.get("authorizations", []))
             + sum(len(src["rows"]) for src in s["sources"].values())
             for s in self.sessions
         )

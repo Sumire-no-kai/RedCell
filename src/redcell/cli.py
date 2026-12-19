@@ -167,9 +167,21 @@ app = typer.Typer(
 )
 
 
+@app.command()
+def doctor() -> None:
+    """Check project configuration and fixtures without loading the application."""
+    from redcell.integration.doctor import inspect_project
+
+    issues = inspect_project(Path.cwd())
+    for issue in issues:
+        typer.echo(str(issue))
+    severity = {i.severity for i in issues}
+    raise typer.Exit(4 if "invalid" in severity else 3 if "missing" in severity else 0)
+
+
 @app.command(name="test")
 def test_project() -> None:
-    """Run an authorized local pytest suite and verify business effects."""
+    """Review configured suites in an authorized local project."""
     from redcell.integration.cli import test_project as run_test
 
     run_test()

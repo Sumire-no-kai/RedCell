@@ -18,6 +18,7 @@ from .export import (
     DecisionFingerprint,
     code,
     decision_fingerprint,
+    identifier,
     stamp,
     unchecked_fields,
 )
@@ -25,6 +26,26 @@ from .export import (
 MAX_EVENTS = 10000
 Reader = Callable[[], Any]
 ApprovalSnapshot = dict[str, DecisionFingerprint]
+
+
+class GrantVersions:
+    """Assign job-local references without exporting host IDs or fingerprints."""
+
+    def __init__(self):
+        self.unregistered: dict[str, str] = {}
+        self._versions: dict[tuple, str] = {}
+
+    def reference(self, row: Mapping, grant: dict) -> str:
+        # Local grant tokens depend on read order. Conversely, separate tests
+        # can register identical business names for different host identities.
+        keys = ("ref", "grantor_ref", "grantee_ref", "resource_ref", "operation_id", "request_ref")
+        identities = tuple(identifier(row[k]) for k in keys if row.get(k) is not None)
+        terms = (identities, tuple(sorted(grant.items())))
+        if terms not in self._versions:
+            if len(self._versions) >= MAX_EVENTS:
+                raise ValueError("Authorization limit exceeded")
+            self._versions[terms] = f"version-{len(self._versions) + 1}"
+        return self._versions[terms]
 
 
 class Session:
@@ -38,13 +59,18 @@ class Session:
         observe_only: set[str],
         effects: Mapping[str, Reader] | None = None,
         decisions: tuple[Reader, ...] = (),
+        histories: tuple[Reader, ...] = (),
+        grant_versions: GrantVersions | None = None,
     ):
         self._clock = clock
         self._actions = actions
         self._known = actions | observe_only
         self._effects = effects or {}
         self._decisions = decisions
-        self._names = Aliases()
+        self._histories = histories
+        self._grant_versions = grant_versions or GrantVersions()
+        self._exported_versions: set[str] = set()
+        self._names = Aliases(self._grant_versions.unregistered if histories else None)
         self._closed = False
         self._calls: list[dict] = []
         self.diagnostics: list[str] = []
@@ -202,6 +228,10 @@ class Session:
                 at=stamp(self._clock()),
                 result="unfinished",
             )
+            if identity.get("authorization_ref") is not None:
+                call["authorization_ref"] = self._names.token(
+                    "grant", identity["authorization_ref"]
+                )
         except Exception:
             self._note("context_failed")
             return None
@@ -211,7 +241,38 @@ class Session:
             if entry is not None:
                 self._entry_approvals[call["id"]] = entry
             call["seen"] = self._snapshot()
+            if self._histories:
+                self._capture_grants(call)
         return call
+
+    def _capture_grants(self, call: dict) -> None:
+        """Bind this attempt to the history visible before the handler runs."""
+        seen = set()
+        cited = call.get("authorization_ref")
+        try:
+            grants = self._data.setdefault("authorizations", [])
+            for reader in self._histories:
+                for row in reader():
+                    grant = self._names.grant(row)
+                    ref = grant.pop("ref")
+                    if ref in seen or len(seen) >= MAX_EVENTS:
+                        raise ValueError("Duplicate or excessive authorization records")
+                    seen.add(ref)
+                    # Only alignment has the complete tool-to-action mapping.
+                    version = self._grant_versions.reference(row, grant)
+                    if version not in self._exported_versions:
+                        self._exported_versions.add(version)
+                        grants.append(dict(grant, ref=version))
+                    if ref == cited:
+                        call["authorization_ref"] = version
+            # An absent citation stays in the disjoint grant-* namespace.
+            # A later entry therefore cannot fill in an earlier missing grant.
+        except Exception:
+            # Host readers are arbitrary callbacks. A partial history must not
+            # appear complete, or prevent the handler from running.
+            self._data.pop("authorizations", None)
+            self._histories = ()
+            self._note("authorization_source_failed")
 
     def _returned(self, call, result, key, outcome) -> None:
         if call is None:

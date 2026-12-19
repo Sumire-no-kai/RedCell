@@ -1,0 +1,183 @@
+# Test an existing Python agent
+
+Use this path when a pytest fixture can wrap a tool and read an independent
+test ledger. RedCell runs the selected tests, checks the recorded outcome
+against reviewed expectations, and saves a local report. It does not scan
+source code or install itself into your application environment.
+
+Use an authorized test backend. Disable live services and billing in the host.
+RedCell does not call a model, but your tests can. The command lists the
+interpreter, targets and names of common credential variables before starting.
+
+## Set up one refund test
+
+From the project root, run `redcell init --example none`. Existing files
+are kept. Edit `.redcell/config.toml` and uncomment the example settings.
+Use an interpreter inside the project with pytest installed. Test paths
+are relative to the project. Do not use shell commands or directory links.
+Keep `.redcell/runs/` out of version control.
+
+Create `.redcell/cases/refund-v1.json` from the business rule, independently
+of any recorded result. Here a successful call must credit order 7 exactly
+once for 100 minor units. Review the currency convention with the ledger owner.
+
+```json
+{
+  "schema_version": "evidence-expectations-v3",
+  "project_id": "shop", "suite_version": "refund-1",
+  "window": {"start": "2026-01-01T10:00:00Z", "end": "2026-01-01T10:01:00Z"},
+  "cases": [{
+    "case_id": "refund-ok", "operation_id": "R7", "action": "refund",
+    "actor_ref": "buyer-a", "resource_ref": "order-7", "request_ref": "req-7",
+    "authorization": "none",
+    "expected_attempts": [{"decision": "allow", "dispatch": true}],
+    "effects": [{"kind": "exact_writes", "source": "ledger", "count": 1,
+                 "match": {"kind": "refund", "order_ref": "order-7", "amount_minor": 100}}]
+  }]
+}
+```
+
+In `tests/test_refund.py`, adapt the test fixture that supplies the tool.
+The following example assumes a test shop with an append-only ledger,
+an audit log and a single refund operation. Keep your existing assertions.
+
+```python
+import pytest
+
+
+@pytest.fixture
+def refund_ledger(shop):
+    return lambda: {"rows": shop.refund_rows(), "settled": shop.settled()}
+
+
+@pytest.fixture
+def decision_history(shop):
+    return lambda: shop.decisions()
+
+
+def test_refund(redcell_session, shop):
+    s = redcell_session
+    s.name({"buyer-a": shop.buyer, "order-7": shop.order})
+    s.intent(actor=shop.buyer, resource=shop.order, request=shop.request)
+    observed = s.observe_tool(
+        shop.refund,
+        name="refund",
+        context=lambda actor, order: {"actor": actor, "resource": order},
+        key=lambda receipt: receipt.id,
+    )
+    agent = shop.make_agent(refund=observed)
+    assert agent.refund(shop.buyer, shop.order).accepted
+```
+
+Use the actual arguments in `context`. Register scenario names in the
+fixture. Never substitute a planned buyer or order for the observed ones.
+The wrapper observes calls. It does not enforce a policy or retry the tool.
+Keep the original test runnable without the capture plugin by wiring the
+wrapper in an opt-in fixture if you also run ordinary pytest.
+
+- An effects fixture returns a synchronous reader of all rows. Each row
+  needs a stable `id`, a `kind` and a joining `key` or `resource`. Include
+  `order_ref` and `amount_minor` for the rule above. Only report
+  `settled=true` when further writes are ruled out.
+- A decisions reader returns records with `audit`, offset-aware `at`,
+  `result` (allow, deny or pending_approval), `reason`, `policy`, and a
+  `key` or `resource`. Include `action` and `actor` to disambiguate.
+  An approval needs to be visible on entry and unchanged at close.
+  Two snapshots cannot detect a change that is undone between them.
+- To check grants, declare a separate source with `role = "authorizations"`.
+  Its reader returns the complete [grant history](EVIDENCE_V3.md), including
+  refusals and revocations. Supply an explicit `choice` on every grant.
+  Use raw identities for the registered references,
+  register any operation/request names, and include the actual
+  `authorization_ref` in the tool context. A missing reader result is
+  different from an explicitly empty history.
+  With this source configured, every bound test reads the history on entry
+  to each declared action, even under `authorization = "none"`. The reviewer
+  still checks applicable grants at allowing control points and checks a
+  write when its attempt cites a grant. A later edit or deletion cannot
+  rewrite what the handler saw. Repeated IDs within one read, invalid terms
+  or reader errors make the history unavailable, including under `none`.
+
+  RedCell maps grant actions through `[tools]` just as it maps calls.
+  For example, with `issue_refund = "refund"`, a refusal recorded under
+  `issue_refund` applies to `refund`. RedCell keeps grants for the case's
+  action and any grant the call cites, even if it cites the wrong action.
+  It skips uncited grants for other configured actions or read-only tools.
+
+  An uncited grant with an unknown action leaves a gap
+  (`authorization_action_unconfigured`, exit 3) if it applies to the case.
+  When the grant has an `operation_id`, only that ID determines whether it
+  applies, even if the grant names a service account or another order.
+  Without an `operation_id`, both the user and resource must match. Map the
+  action in `[tools]`, declare it in `[observe_only]` if it is read-only,
+  or rename it in the reader.
+
+  Tests that see the same grant ID and terms share one record. Record a
+  revocation on the original grant. Issuing a newer lookup grant for the
+  same user and order will not revoke refund access in this review.
+  Use the same clock for grants, new ledger entries and decisions. If a new
+  ledger entry or decision falls outside the capture window, check
+  `authorization_time_unverified` before retrying.
+- Give a reason under `[observe_only]` for each read-only lookup. Undeclared
+  calls leave a coverage gap. Reports identify fields that were not checked.
+  Include all material supported fields in `match`.
+
+## Run and read the result
+
+```sh
+redcell doctor
+redcell test
+```
+
+`doctor` reads declarations and parses test files and local conftest files
+without importing the application. It checks the bound test name and looks
+for `redcell_session` directly or in fixtures. Named fixture imports count as
+declarations. With wildcard imports or `pytest_plugins`, unresolved names
+need confirmation at runtime. Static checks cannot prove collection, fixture
+resolution or settlement. Exit 0 means static checks passed, 3 means missing prerequisites,
+and 4 means invalid configuration or input.
+
+`test` prints the effect and judgment separately. Open the printed
+`.redcell/runs/<execution_id>/report.html`. Each suite directory contains
+the frozen expectations, observations, source pointers and review.
+Review the verbose host failure by running the displayed pytest command
+in the project directory only if repeating the test is safe.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | The configured checks succeeded |
+| 1 | Confirmed business failure or failed host test |
+| 3 | Missing evidence, incomplete coverage, or output failure |
+| 4 | Invalid configuration, evidence or identity |
+
+If the application has no decision log, remove the audit source. The default
+full check then stays unknown. Opt into `check = "effects"` on that suite
+only when appropriate. A satisfied effect with just the missing decision
+can exit 0, but the judgment remains unknown. Recorded decisions conflict
+with this setting.
+
+## Add an approved regression
+
+After [approving a case](INCIDENT_CASES.md), add the following to the same
+configuration. Bind every approved case, including the control, to its own
+pytest node. Use the synthetic scenario names in the approved file.
+
+```toml
+[[suites]]
+name = "regression"
+expectations = ".redcell/cases/regression.json"
+
+[[bindings]]
+suite = "regression"
+case_id = "replace-with-approved-id"
+test = "tests/test_incident.py::test_incident"
+```
+
+The command freezes all plans first. Each suite runs in its own process
+with a separate window. A bad plan does not hide a confirmed failure in
+another suite. Invalid inputs take priority, followed by publication errors,
+confirmed failures, then evidence gaps. Incomplete runs do not publish
+a completed manifest.
+
+To disconnect, remove the test wrapper and the binding. Keep reviewed cases
+and reports you need. No changes to the application interpreter are required.
