@@ -47,8 +47,12 @@ def baseline_for(
     m = verify(path)
     if m.project_id != settings.project_id or set(m.suites) != {s.name for s in settings.suites}:
         raise InvalidEvidenceError("Baseline project or suites mismatch")
-    if m.mode != settings.mode or m.alignment_version != ALIGNMENT_VERSION:
-        raise InvalidEvidenceError("Incompatible baseline mode or alignment version")
+    if m.mode != settings.mode:
+        raise InvalidEvidenceError("Incompatible baseline mode")
+    if "alignment_version" not in m.model_fields_set or m.alignment_version != ALIGNMENT_VERSION:
+        raise InvalidEvidenceError(
+            "Incomparable baseline: missing or incompatible alignment version. Recapture it."
+        )
     for suite in settings.suites:
         info = m.suites[suite.name]
         if info.check != suite.check:
