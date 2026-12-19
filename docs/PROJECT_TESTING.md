@@ -206,6 +206,7 @@ def observe(fn, context=lambda actor, order: {"actor": actor, "resource": order}
 # 1. Module function. Patch the name looked up by the caller.
 monkeypatch.setattr(checkout, "refund", observe(checkout.refund))
 
+
 # 2. Instance method. Wrap the class attribute before constructing the shop.
 def from_method(self, actor, order):
     return {"actor": actor, "resource": order}
