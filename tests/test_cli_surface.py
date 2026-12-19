@@ -45,6 +45,9 @@ def test_root_help_lists_only_the_product_commands():
         "cases",
     }
     assert "authorized testing only" in result.output
+    help_text = " ".join(click.unstyle(result.output).split())
+    for term in ("pytest", "v3", ".redcell", "remove"):
+        assert term in help_text
 
 
 def test_research_commands_are_hidden_but_still_run():

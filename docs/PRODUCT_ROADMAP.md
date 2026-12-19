@@ -142,7 +142,7 @@ and points of failure with first-time users. This target awaits validation.
 | --- | --- | --- |
 | M1 · Independent evidence | Complete | [ShopAgent records](SHOPAGENT_EVIDENCE.md) distinguish compliant, violating and unresolved outcomes. |
 | M2 · Guard and Policy | Complete for local ShopAgent | [Refund and order status checks](SHOPAGENT_GUARD.md) cover authorization and independent effects in A2–A4. |
-| M3 · Analyst and release regression | In progress | M3.1–M3.5 are merged. M3.6 has completed the automated checks on a development wheel. M3.7 is next. |
+| M3 · Analyst and release regression | In progress | M3.1–M3.5 are merged. M3.6 has completed the automated checks on a development wheel. M3.7 has a [development wheel recheck](M3_7_ACCEPTANCE.md). |
 
 | M3 step | Progress |
 | --- | --- |
@@ -151,7 +151,7 @@ and points of failure with first-time users. This target awaits validation.
 | M3.4 · Installation | The package and starter files work outside a checkout. CI checks installation on Python 3.11 and 3.13. |
 | M3.5 · Reports and review | JSON and offline HTML, CI integration, export privacy checks and reviewed incident cases are in place. The access example demonstrates A6. |
 | M3.6 · Release acceptance | Automated checks passed for 0.0.1 at `6a700c8`. First-time user results, distribution and final 0.1.0 acceptance remain open. |
-| M3.7 · Easier onboarding | [Designed](https://github.com/Sumire-no-kai/RedCell/issues/150), not built. A Python agent project that already has pytest should be able to verify business effects without changing its business code. Step 0 checked this on one third-party test suite with no business code changes. Eight public projects were then read to check the preconditions. Interviews with developers are on hold. LangGraph and systems that only export log files are outside the first batch. |
+| M3.7 · Easier onboarding | [pytest observation and file import](PROJECT_TESTING.md) are implemented. [Offline acceptance](M3_7_ACCEPTANCE.md) covers a third-party retail fixture and ShopAgent. Independent first use is unmeasured. Dedicated graph integration and log-only inputs remain outside this batch. |
 
 The PyPI name `redcell` belongs to another project. Use the [pinned GitHub
 installation](../README.md#quick-start) until distribution is settled.

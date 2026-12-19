@@ -62,6 +62,12 @@ Analyst only reads. Each fact it shows is rendered from a record it cited. Witho
 
 ## Describe your own application
 
+For an existing pytest project, follow the [project guide](https://github.com/Sumire-no-kai/RedCell/blob/master/docs/PROJECT_TESTING.md).
+You can observe the test fixture without changing production policy. Remove the wrapper and
+its binding to disconnect. Existing v3 exports can also be reviewed without running tests.
+
+If you also need runtime enforcement, follow the Guard path below.
+
 1. Route each protected tool call through `redcell.guard.Guard`. `examples/shopagent/guarded.py`
    shows a host that does this.
 2. Export what actually happened (decisions, tool calls, checkpoints and the records each
