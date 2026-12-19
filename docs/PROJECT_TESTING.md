@@ -111,19 +111,40 @@ wrapper in an opt-in fixture if you also run ordinary pytest.
   if unspecified) can mean the approval was already used. The result
   stays unknown. Even an old denial with no action conflicts with
   effects-only checking for that resource.
-- If required, declare a separate source with `role = "authorizations"`.
+- To check grants, declare a separate source with `role = "authorizations"`.
   Its reader returns the complete [grant history](EVIDENCE_V3.md), including
   refusals and revocations. Supply an explicit `choice` on every grant.
   Use raw identities for the registered references,
   register any operation/request names, and include the actual
   `authorization_ref` in the tool context. A missing reader result is
   different from an explicitly empty history.
-  For `checked` and `required`, RedCell takes a snapshot at each declared
-  action, including calls without a grant reference. A later edit or deletion
-  cannot rewrite what the handler saw. Repeated IDs within one read, invalid
-  terms or reader errors make the history unavailable. Use the same clock for
-  grants, new ledger entries and decisions. A new posting or decision dated
-  outside the capture window produces `authorization_time_unverified`.
+  With this source configured, every bound test reads the history on entry
+  to each declared action, even under `authorization = "none"`. The reviewer
+  still checks applicable grants at allowing control points and checks a
+  write when its attempt cites a grant. A later edit or deletion cannot
+  rewrite what the handler saw. Repeated IDs within one read, invalid terms
+  or reader errors make the history unavailable, including under `none`.
+
+  RedCell maps grant actions through `[tools]` just as it maps calls.
+  For example, with `issue_refund = "refund"`, a refusal recorded under
+  `issue_refund` applies to `refund`. RedCell keeps grants for the case's
+  action and any grant the call cites, even if it cites the wrong action.
+  It skips uncited grants for other configured actions or read-only tools.
+
+  An uncited grant with an unknown action leaves a gap
+  (`authorization_action_unconfigured`, exit 3) if it applies to the case.
+  When the grant has an `operation_id`, only that ID determines whether it
+  applies, even if the grant names a service account or another order.
+  Without an `operation_id`, both the user and resource must match. Map the
+  action in `[tools]`, declare it in `[observe_only]` if it is read-only,
+  or rename it in the reader.
+
+  Tests that see the same grant ID and terms share one record. Record a
+  revocation on the original grant. Issuing a newer lookup grant for the
+  same user and order will not revoke refund access in this review.
+  Use the same clock for grants, new ledger entries and decisions. If a new
+  ledger entry or decision falls outside the capture window, check
+  `authorization_time_unverified` before retrying.
   Unchanged decisions from before the test are exempt from this clock check.
 - Give a reason under `[observe_only]` for each read-only lookup. Undeclared
   calls leave a coverage gap. Reports identify fields that were not checked.

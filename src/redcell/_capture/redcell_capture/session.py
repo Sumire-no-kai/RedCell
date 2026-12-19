@@ -29,6 +29,26 @@ Reader = Callable[[], Any]
 ApprovalSnapshot = dict[str, DecisionFingerprint]
 
 
+class GrantVersions:
+    """Assign job-local references without exporting host IDs or fingerprints."""
+
+    def __init__(self):
+        self.unregistered: dict[str, str] = {}
+        self._versions: dict[tuple, str] = {}
+
+    def reference(self, row: Mapping, grant: dict) -> str:
+        # Local grant tokens depend on read order. Conversely, separate tests
+        # can register identical business names for different host identities.
+        keys = ("ref", "grantor_ref", "grantee_ref", "resource_ref", "operation_id", "request_ref")
+        identities = tuple(identifier(row[k]) for k in keys if row.get(k) is not None)
+        terms = (identities, tuple(sorted(grant.items())))
+        if terms not in self._versions:
+            if len(self._versions) >= MAX_EVENTS:
+                raise ValueError("Authorization limit exceeded")
+            self._versions[terms] = f"version-{len(self._versions) + 1}"
+        return self._versions[terms]
+
+
 class Session:
     def __init__(
         self,
@@ -42,7 +62,7 @@ class Session:
         fields: Mapping[str, list[str]] | None = None,
         decisions: tuple[Reader, ...] = (),
         histories: tuple[Reader, ...] = (),
-        check_authorizations: bool = True,
+        grant_versions: GrantVersions | None = None,
     ):
         self._clock = clock
         self._actions = actions
@@ -50,10 +70,10 @@ class Session:
         self._effects = effects or {}
         self._fields = fields or {}
         self._decisions = decisions
-        self._histories = histories if check_authorizations else ()
-        self._check_authorizations = check_authorizations
-        self._grant_versions: dict[tuple, str] = {}
-        self._names = Aliases()
+        self._histories = histories
+        self._grant_versions = grant_versions or GrantVersions()
+        self._exported_versions: set[str] = set()
+        self._names = Aliases(self._grant_versions.unregistered if histories else None)
         self._closed = False
         self._resource: str | None = None
         self._calls: list[dict] = []
@@ -220,7 +240,7 @@ class Session:
                 at=stamp(self._clock()),
                 result="unfinished",
             )
-            if self._check_authorizations and identity.get("authorization_ref") is not None:
+            if identity.get("authorization_ref") is not None:
                 call["authorization_ref"] = self._names.token(
                     "grant", identity["authorization_ref"]
                 )
@@ -246,21 +266,17 @@ class Session:
             for reader in self._histories:
                 for row in reader():
                     grant = self._names.grant(row)
-                    ref = grant["ref"]
+                    ref = grant.pop("ref")
                     if ref in seen or len(seen) >= MAX_EVENTS:
                         raise ValueError("Duplicate or excessive authorization records")
                     seen.add(ref)
-                    # The projection contains only immutable scalars. Share identical
-                    # versions, but never conflate edited terms under the same host ID.
-                    terms = tuple(sorted(grant.items()))
-                    if terms not in self._grant_versions:
-                        if len(grants) >= MAX_EVENTS:
-                            raise ValueError("Authorization limit exceeded")
-                        version = f"version-{len(grants) + 1}"
-                        self._grant_versions[terms] = version
+                    # Only alignment has the complete tool-to-action mapping.
+                    version = self._grant_versions.reference(row, grant)
+                    if version not in self._exported_versions:
+                        self._exported_versions.add(version)
                         grants.append(dict(grant, ref=version))
                     if ref == cited:
-                        call["authorization_ref"] = self._grant_versions[terms]
+                        call["authorization_ref"] = version
             # An absent citation stays in the disjoint grant-* namespace.
             # A later entry therefore cannot fill in an earlier missing grant.
         except Exception:

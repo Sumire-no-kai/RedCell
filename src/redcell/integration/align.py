@@ -21,9 +21,10 @@ from redcell.integration.events import (
     Snapshot,
 )
 from redcell.regression import _evidence_v3 as v3
+from redcell.regression._review_v3 import _relevant as _grant_is_relevant
 from redcell.regression._shop_records import Identifier, InvalidEvidenceError, Window
 
-ALIGNMENT_VERSION = 5
+ALIGNMENT_VERSION = 11
 
 
 class IncompleteCaptureError(ValueError):
@@ -37,6 +38,7 @@ class Coverage(Window):
     snapshot_reasons: list[Identifier] = Field(default_factory=list)
     inferred_times: list[Identifier] = Field(default_factory=list)
     diagnostics: list[Diagnostic] = Field(default_factory=list)
+    unconfigured_grant_actions: list[Identifier] = Field(default_factory=list)
     decision_count: StrictInt = 0
     undeclared: list[Identifier] = Field(default_factory=list)
     observed_only: dict[Identifier, str] = Field(default_factory=dict)
@@ -97,9 +99,8 @@ class _Joins:
     """Only attempts of this action can own its decision. Keep all ledger rows regardless."""
 
     def __init__(self, calls: list[Call], case: v3.Case, tools: Mapping[str, str]) -> None:
-        self.operation_id = case.operation_id
+        self.case = case
         self.calls = calls
-        self.action = case.action
         self.tools = tools
         self.key_counts = Counter(c.key for c in calls if c.key is not None)
         self.resource_counts = Counter(c.resource for c in calls)
@@ -112,15 +113,37 @@ class _Joins:
                 self.by_key[call.key].append(i)
             self.by_resource[call.resource].append(i)
 
+    def action_for(self, name: str) -> str:
+        return self.tools.get(name, name)
+
     def is_attempt(self, call: Call) -> bool:
-        return not call.undeclared and self.tools.get(call.tool, call.tool) == self.action
+        return not call.undeclared and self.action_for(call.tool) == self.case.action
 
     def relevant(self, decision: Decision) -> bool:
         action = decision.action
-        return action is None or self.tools.get(action, action) == self.action
+        return action is None or self.action_for(action) == self.case.action
+
+    def resolve_grants(self, session: Session, configured: set[str], log: Coverage) -> None:
+        if not session.authorizations:
+            return
+        cited = {c.authorization_ref for c in self.calls if self.is_attempt(c)}
+        grants = []
+        unknown = set()
+        for grant in session.authorizations:
+            action = self.action_for(grant.action)
+            # Preserve a wrong citation so the reviewer can check it. An
+            # unknown, uncited name cannot establish that a grant is unrelated.
+            if action == self.case.action or grant.ref in cited:
+                grants.append(grant.model_copy(update={"action": action}))
+            elif grant.action not in configured and _grant_is_relevant(self.case, grant):
+                unknown.add(grant.action)
+        session.authorizations = grants
+        if unknown:
+            log.diagnostics.append("authorization_action_unconfigured")
+            log.unconfigured_grant_actions = sorted(unknown)
 
     def owner(self, item: Link) -> int | None:
-        if item.operation_id is not None and item.operation_id != self.operation_id:
+        if item.operation_id is not None and item.operation_id != self.case.operation_id:
             raise InvalidEvidenceError("Cross-operation record")
         if item.key is not None:
             matches = self.by_key.get(item.key, [])
@@ -396,7 +419,7 @@ def _operation(
         attempts.append(
             dict(
                 attempt_id=attempt_id,
-                authorization_ref=f"auth-{index}-{grant_ref}" if grant_ref else None,
+                authorization_ref=f"auth-{grant_ref}" if grant_ref else None,
                 requested_at=clock.at(call.requested_at) if call.requested_at else requested_at,
                 fault=call.fault,
                 requested_sequence=(
@@ -497,6 +520,38 @@ def _check_grant_clock(session: Session) -> None:
     session.authorizations = None
 
 
+def _grants(
+    sessions: list[Session], bindings: list[_Joins], shift: timedelta
+) -> list[dict[str, Any]] | None:
+    versions: dict[str, v3.Grant] = {}
+    available = False
+    for session, joins in zip(sessions, bindings, strict=True):
+        if session.authorizations is None:
+            # A test that never entered an action had no history to read.
+            # A failed read, on the other hand, invalidates the whole history.
+            if any(joins.is_attempt(c) for c in session.calls) or any(
+                d in {"authorization_source_failed", "authorization_time_unverified"}
+                for d in session.diagnostics
+            ):
+                return None
+            continue
+        available = True
+        for grant in session.authorizations:
+            if versions.setdefault(grant.ref, grant) != grant:
+                raise InvalidEvidenceError("Conflicting authorization version")
+    if not available:
+        return None
+    grants = []
+    for grant in versions.values():
+        data = grant.model_dump(exclude_none=True)
+        data["ref"] = f"auth-{grant.ref}"
+        for field in ("valid_from", "expires_at", "revoked_at"):
+            if field in data:
+                data[field] = (data[field] + shift).isoformat()
+        grants.append(data)
+    return grants
+
+
 def _align(
     plan: v3.Expectations, capture: Capture, tools: Mapping[str, str], exclusions: Mapping[str, str]
 ) -> Alignment:
@@ -511,6 +566,7 @@ def _align(
     for session in capture.sessions:
         _check_grant_clock(session)
     bindings = [_Joins(s.calls, cases[s.case_id], tools) for s in capture.sessions]
+    configured = set(tools) | set(tools.values()) | set(exclusions)
     reasons = [_snapshot_reasons(s, j) for s, j in zip(capture.sessions, bindings, strict=True)]
     ranks = _ranks(capture, bindings) if any(reasons) else {}
     operations = []
@@ -533,27 +589,15 @@ def _align(
             ),
             unchecked_decisions=session.unchecked_decisions,
         )
+        joins = bindings[n - 1]
+        joins.resolve_grants(session, configured, log)
         operations.append(
-            _operation(
-                n, _Clock(session, shift, start, ranks), case, bindings[n - 1], exclusions, log
-            )
+            _operation(n, _Clock(session, shift, start, ranks), case, joins, exclusions, log)
         )
         logs.append(log)
     until = (
         plan.window.start + (end - start) if any(log.unsettled for log in logs) else plan.window.end
     )
-    grants = None
-    checked = [s for s in capture.sessions if cases[s.case_id].authorization != "none"]
-    if checked and all(s.authorizations is not None for s in checked):
-        grants = []
-        for index, session in enumerate(capture.sessions, 1):
-            for grant in session.authorizations or []:
-                data = grant.model_dump(exclude_none=True)
-                data["ref"] = f"auth-{index}-{grant.ref}"
-                for field in ("valid_from", "expires_at", "revoked_at"):
-                    if field in data:
-                        data[field] = (data[field] + shift).isoformat()
-                grants.append(data)
     observations = v3.Observations.model_validate(
         dict(
             schema_version="evidence-observations-v3",
@@ -562,7 +606,7 @@ def _align(
             run_id=capture.run_id,
             window=dict(start=plan.window.start.isoformat(), end=until.isoformat()),
             operations=operations,
-            authorizations=grants,
+            authorizations=_grants(capture.sessions, bindings, shift),
         )
     )
     return Alignment(observations, logs)

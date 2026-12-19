@@ -84,11 +84,11 @@ def stamp(value):
 
 
 class Aliases:
-    """Business names are explicit. Opaque IDs use disjoint, session-local namespaces."""
+    """Business names are explicit. Sessions sharing grants also share unnamed identities."""
 
-    def __init__(self):
+    def __init__(self, unregistered=None):
         self.names = {}
-        self.tokens = {}
+        self.tokens = {"unregistered": unregistered} if unregistered is not None else {}
 
     def register(self, mapping):
         for name, value in mapping.items():
