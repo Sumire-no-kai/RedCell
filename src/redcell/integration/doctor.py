@@ -2,7 +2,7 @@
 
 import ast
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from redcell.integration.artifacts import bounded, decode
@@ -30,12 +30,17 @@ class Issue:
 class _Declarations:
     fixtures: set[str]
     tests: dict[str, bool]
+    runtime_tests: set[str] = field(default_factory=set)
+    inherited: set[str] = field(default_factory=set)
+    runtime_fixtures: set[str] = field(default_factory=set)
+    imported: set[str] = field(default_factory=set)
+    parameters: dict[str, set[str]] = field(default_factory=dict)
     fixture_session: bool = False
     dynamic: bool = False
 
-    def unresolved(self, code: str, location: str, message: str) -> Issue:
-        if self.dynamic:
-            return Issue(code, "info", location, message, "存在动态注册，运行后确认")
+    def unresolved(self, code: str, location: str, message: str, *, runtime: bool = False) -> Issue:
+        if self.dynamic or runtime:
+            return Issue(code, "info", location, "运行时确认", "请用 redcell test 核对收集和夹具")
         return Issue(code, "missing", location, message, "检查测试和夹具声明")
 
 
@@ -56,17 +61,22 @@ def _uses_session(fn: ast.AST) -> bool:
     return False
 
 
-def _test_nodes(module: ast.Module) -> dict[str, bool]:
-    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
-    nodes = {}
+def _test_nodes(
+    module: ast.Module | ast.ClassDef, declared: _Declarations, prefix: str = ""
+) -> None:
     for item in module.body:
-        if isinstance(item, functions) and item.name.startswith("test"):
-            nodes[item.name] = _uses_session(item)
-        elif isinstance(item, ast.ClassDef) and item.name.startswith("Test"):
-            for method in item.body:
-                if isinstance(method, functions) and method.name.startswith("test"):
-                    nodes[f"{item.name}::{method.name}"] = _uses_session(method)
-    return nodes
+        if isinstance(item, ast.ClassDef) and item.name.startswith("Test"):
+            path = prefix + item.name + "::"
+            if item.bases:
+                declared.inherited.add(path)
+            _test_nodes(item, declared, path)
+        elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            path = prefix + item.name
+            if prefix.count("::") > 1 or not item.name.startswith("test"):
+                declared.runtime_tests.add(path)
+            else:
+                declared.tests[path] = _uses_session(item)
+                declared.parameters[path] = {a.arg for a in item.args.args + item.args.kwonlyargs}
 
 
 def _declarations(project: Path, filename: str) -> _Declarations:
@@ -85,17 +95,18 @@ def _declarations(project: Path, filename: str) -> _Declarations:
         except (SyntaxError, UnicodeError, RecursionError, ValueError):
             raise InvalidEvidenceError("Cannot parse test module or conftest.py") from None
         if path == target:
-            declared.tests = _test_nodes(module)
-        for node in ast.walk(module):
-            if isinstance(node, ast.Name) and node.id == "pytest_plugins":
+            _test_nodes(module, declared)
+        top_level = set(module.body)
+        for fn in ast.walk(module):
+            if isinstance(fn, ast.Name) and fn.id == "pytest_plugins":
                 declared.dynamic = True
-        for fn in module.body:
-            if isinstance(fn, ast.ImportFrom):
+            if isinstance(fn, ast.ImportFrom) and fn in top_level:
                 for alias in fn.names:
                     if alias.name == "*":
                         declared.dynamic = True
                     else:
                         declared.fixtures.add(alias.asname or alias.name)
+                        declared.imported.add(alias.asname or alias.name)
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             for dec in fn.decorator_list:
@@ -110,6 +121,9 @@ def _declarations(project: Path, filename: str) -> _Declarations:
                             if kw.arg == "name" and isinstance(kw.value, ast.Constant):
                                 name = kw.value.value
                     if isinstance(name, str):
+                        if fn not in top_level:
+                            declared.runtime_fixtures.add(name)
+                            continue
                         declared.fixtures.add(name)
                         declared.fixture_session |= _uses_session(fn)
     return declared
@@ -212,7 +226,11 @@ def _check_declarations(project: Path, settings: Settings, plan: Expectations) -
             if not declared.tests or (node and node not in declared.tests):
                 issues.append(
                     declared.unresolved(
-                        "test_unresolved", "bindings.test", f"找不到测试 {location}"
+                        "test_unresolved",
+                        "bindings.test",
+                        f"找不到测试 {location}",
+                        runtime=node in declared.runtime_tests
+                        or node.startswith(tuple(declared.inherited)),
                     )
                 )
                 continue
@@ -223,13 +241,17 @@ def _check_declarations(project: Path, settings: Settings, plan: Expectations) -
                         "session_unresolved",
                         "bindings.test",
                         f"{location} 和夹具未使用 redcell_session",
+                        runtime=bool(declared.parameters.get(node, set()) & declared.imported),
                     )
                 )
         for key, name in fixtures.items():
             if name not in declared.fixtures:
                 issues.append(
                     declared.unresolved(
-                        "fixture_unresolved", key, f"{name} 未在测试文件或 conftest.py 中找到"
+                        "fixture_unresolved",
+                        key,
+                        f"{name} 未在测试文件或 conftest.py 中找到",
+                        runtime=name in declared.runtime_fixtures,
                     )
                 )
     return issues

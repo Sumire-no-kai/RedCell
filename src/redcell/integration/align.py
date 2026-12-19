@@ -24,7 +24,7 @@ from redcell.regression import _evidence_v3 as v3
 from redcell.regression._review_v3 import _relevant as _grant_is_relevant
 from redcell.regression._shop_records import Identifier, InvalidEvidenceError, Window
 
-ALIGNMENT_VERSION = 11
+ALIGNMENT_VERSION = 12
 
 
 class IncompleteCaptureError(ValueError):
@@ -48,6 +48,7 @@ class Coverage(Window):
     unsettled: list[Identifier] = Field(default_factory=list)
     unreviewed_sources: list[Identifier] = Field(default_factory=list)
     unchecked_fields: dict[Identifier, list[Identifier]] = Field(default_factory=dict)
+    unmatched_fields: dict[Identifier, list[Identifier]] = Field(default_factory=dict)
     unchecked_decisions: list[Identifier] = Field(default_factory=list)
 
 
@@ -387,7 +388,7 @@ def _operation(
         if owner is None or owner not in ids:
             coverage.unlinked.append(audit)
             if decision.resource is not None and decision.resource not in joins.by_resource:
-                reason = "审批记录的资源与本次操作不匹配"
+                reason = "审批记录属于其他资源（例如另一张订单），无法关联本次调用"
             elif decision.key is not None and decision.key not in joins.by_key:
                 reason = "审批记录的关联键与本次操作不匹配"
             else:
@@ -448,7 +449,7 @@ def _operation(
                 checked.update(rule.match)
         exported = {k for row in sources[name]["records"] for k in row["attributes"]}
         if exported - checked:
-            coverage.unchecked_fields[name] = sorted(set(source.unchecked) | (exported - checked))
+            coverage.unmatched_fields[name] = sorted(exported - checked)
         if sources[name]["records"] and name not in referenced:
             coverage.unreviewed_sources.append(name)
         offset += len(sources[name]["records"])
@@ -494,7 +495,7 @@ def align(
         loc = exc.errors(include_input=False, include_context=False)[0]["loc"]
         if len(loc) == 5 and loc[0] == "sessions" and loc[2] == "decisions" and loc[4] == "result":
             raise InvalidEvidenceError(
-                "Invalid decisions.result · expected allow, deny or pending_approval"
+                "无法识别审批结果 decisions.result，请使用 allow、deny 或 pending_approval"
             ) from None
         field = next((key for key in loc if key in Capture.model_fields), "capture")
         raise InvalidEvidenceError(f"Invalid evidence at {field}") from None
@@ -521,9 +522,10 @@ def _check_grant_clock(session: Session) -> None:
 
 
 def _grants(
-    sessions: list[Session], bindings: list[_Joins], shift: timedelta
+    sessions: list[Session], bindings: list[_Joins], operations: list[dict], shift: timedelta
 ) -> list[dict[str, Any]] | None:
     versions: dict[str, v3.Grant] = {}
+    readers: dict[str, set[str]] = defaultdict(set)
     available = False
     for session, joins in zip(sessions, bindings, strict=True):
         if session.authorizations is None:
@@ -537,18 +539,39 @@ def _grants(
             continue
         available = True
         for grant in session.authorizations:
+            readers[grant.ref].add(joins.case.operation_id)
             if versions.setdefault(grant.ref, grant) != grant:
                 raise InvalidEvidenceError("Conflicting authorization version")
     if not available:
         return None
+    # v3 has one history per suite. A standing grant can stay shared only if
+    # every operation that would see it actually read this version.
+    attempts = {op["operation_id"]: op["attempts"] for op in operations}
+    cited = {a["authorization_ref"] for group in attempts.values() for a in group}
     grants = []
     for grant in versions.values():
+        matching = [j.case.operation_id for j in bindings if _grant_is_relevant(j.case, grant)]
         data = grant.model_dump(exclude_none=True)
-        data["ref"] = f"auth-{grant.ref}"
+        ref = data["ref"] = f"auth-{grant.ref}"
         for field in ("valid_from", "expires_at", "revoked_at"):
             if field in data:
                 data[field] = (data[field] + shift).isoformat()
-        grants.append(data)
+        if readers[grant.ref].issuperset(matching):
+            grants.append(data)
+            continue
+        owners = [op for op in matching if op in readers[grant.ref]]
+        if not owners and ref in cited:
+            # A foreign citation cannot be rebound without changing its meaning.
+            raise IncompleteCaptureError(
+                "Cross-test grant citation. Separate the tests into suites."
+            )
+        for index, op in enumerate(owners):
+            scoped = ref if not index else f"scoped-{index}-{ref}"
+            grants.append(dict(data, operation_id=op, ref=scoped))
+            if scoped != ref:
+                for attempt in attempts[op]:
+                    if attempt["authorization_ref"] == ref:
+                        attempt["authorization_ref"] = scoped
     return grants
 
 
@@ -606,7 +629,7 @@ def _align(
             run_id=capture.run_id,
             window=dict(start=plan.window.start.isoformat(), end=until.isoformat()),
             operations=operations,
-            authorizations=_grants(capture.sessions, bindings, shift),
+            authorizations=_grants(capture.sessions, bindings, operations, shift),
         )
     )
     return Alignment(observations, logs)

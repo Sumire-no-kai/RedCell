@@ -276,3 +276,52 @@ def history():
     run("test", 1)
     (path,) = Path(".redcell/runs").glob("*/refund/observations.json")
     assert len(json.loads(path.read_bytes())["authorizations"]) == 1
+
+
+@pytest.mark.parametrize(
+    "layout",
+    ["nested", "class_fixture", "custom", "imported", "inherited", "conditional"],
+)
+def test_doctor_runtime_layouts(tmp_path, monkeypatch, layout):
+    from textwrap import indent
+
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path, "allow")
+    src, test = HOST.read_text().split("def test_order(", 1)
+    test = "def test_order(" + test
+    name = "test_order"
+    if layout in {"nested", "class_fixture", "inherited"}:
+        method = indent(test.replace("test_order(", "test_order(self, "), "    ")
+        name = "TestShop::test_order"
+        if layout == "nested":
+            test = "class TestShop:\n    class TestInner:\n" + indent(method, "    ")
+            name = "TestShop::TestInner::test_order"
+        elif layout == "inherited":
+            Path("base.py").write_text(src + "class Base:\n" + method)
+            test = "from base import Base\nclass TestShop(Base): pass\n"
+        else:
+            src, fixture = src.split("@pytest.fixture\ndef audit():", 1)
+            test = (
+                "class TestShop:\n    @pytest.fixture\n    def audit(self):"
+                + indent(fixture, "    ")
+                + method
+            )
+    if layout == "custom":
+        Path("pytest.ini").write_text("[pytest]\npython_functions = check_*\n")
+        name = "check_order"
+        test = test.replace("test_order(", "check_order(")
+    if layout == "imported":
+        Path("extra.py").write_text(
+            "import pytest\n@pytest.fixture\n"
+            "def observed(redcell_session): return redcell_session\n"
+        )
+        test = "from extra import observed\n" + test.replace("redcell_session", "observed")
+    if layout == "conditional":
+        src, fixture = src.split("@pytest.fixture\ndef audit():", 1)
+        src += "if MODE:\n    @pytest.fixture\n    def audit():" + indent(fixture, "    ")
+    CONFIG.write_text(CONFIG.read_text().replace("::test_order", "::" + name))
+    HOST.write_text("from pathlib import Path\nPath('ran').touch()\n" + src + test)
+    output = run("doctor", 0)
+    assert "运行时确认" in output and not Path("ran").exists()
+    run("test", 0)
+    assert Path("ran").is_file()
