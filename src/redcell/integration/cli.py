@@ -18,8 +18,11 @@ from redcell.regression._shop_records import InvalidEvidenceError
 def _host_command(settings: Settings) -> None:
     # Parameter IDs can contain business values. Re-run all variants of the selected test.
     targets = dict.fromkeys(binding.test.partition("[")[0] for binding in settings.bindings)
+    executable = settings.pytest.python
+    if not Path(executable).is_absolute():
+        executable = "./" + executable
     command = [
-        "./" + settings.pytest.python,
+        executable,
         "-m",
         "pytest",
         "--rootdir=.",
@@ -121,10 +124,12 @@ def _execute(root: Path, settings: Settings, baseline: Baseline | None) -> int:
     return code
 
 
-def test_project(baseline: Path | None = None, change: str | None = None) -> None:
+def test_project(
+    baseline: Path | None = None, change: str | None = None, python: Path | None = None
+) -> None:
     root = Path.cwd()
     try:
-        settings = load(root)
+        settings = load(root, python)
         code = _execute(root, settings, baseline_for(root, settings, baseline, change))
     except InvalidEvidenceError as exc:
         typer.echo(f"{exc} · Check .redcell/config.toml with redcell doctor.", err=True)

@@ -5,7 +5,7 @@
 # mode = "pytest"
 #
 # [pytest]
-# python = ".venv/bin/python"
+# python = ".venv/bin/python"  # Or omit and pass --python PATH to redcell test.
 # timeout_seconds = 60
 #
 # [[suites]]
@@ -24,6 +24,7 @@
 # [sources.ledger]
 # role = "effects"
 # fixture = "refund_ledger"
+# fields = ["currency"]  # Optional. Use non-sensitive codes only.
 #
 # [sources.audit]
 # role = "decisions"

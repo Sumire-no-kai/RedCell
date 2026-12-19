@@ -35,6 +35,10 @@ def unchecked_fields(row, known=ROW_FIELDS):
     }
 
 
+class InvalidLedgerFieldError(ValueError):
+    """Only the configured column name may cross the capture boundary."""
+
+
 class DecisionFingerprint(NamedTuple):
     scope: bytes
     terms: bytes
@@ -117,7 +121,22 @@ class Aliases:
             link["resource"] = self.business(resource)
         return link
 
-    def effect(self, row):
+    def extra(self, row, field):
+        value = row.get(field)
+        if (
+            isinstance(value, (str, int))
+            and not isinstance(value, bool)
+            and str(value) in self.names
+        ):
+            return self.names[str(value)]
+        if type(value) in (int, bool):
+            return value
+        try:
+            return code(value)
+        except ValueError:
+            raise InvalidLedgerFieldError(field) from None
+
+    def effect(self, row, fields=()):
         attrs = {"kind": code(row["kind"])}
         for name in REFERENCES:
             if name in row:
@@ -130,6 +149,8 @@ class Aliases:
                 raise ValueError("Expected integer amount_minor")
             attrs["amount_minor"] = row["amount_minor"]
         projected = dict(id=self.token("row", row["id"]), attributes=attrs, **self.link(row))
+        if fields:
+            projected["fields"] = {field: self.extra(row, field) for field in fields}
         if row.get("at") is not None:
             projected["at"] = stamp(row["at"])
         return projected

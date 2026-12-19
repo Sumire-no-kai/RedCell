@@ -13,7 +13,12 @@ interpreter, targets and names of common credential variables before starting.
 
 From the project root, run `redcell init --example none`. Existing files
 are kept. Edit `.redcell/config.toml` and uncomment the example settings.
-Use an interpreter inside the project with pytest installed. Test paths
+Use an interpreter with pytest installed. Keep `pytest.python` project-relative.
+For an external environment omit that key or override it for one run with
+`redcell test --python "$(poetry env info -e)"` or
+`redcell test --python "$CONDA_PREFIX/bin/python"`. Only use an executable
+you trust. Its path appears in the terminal and is omitted from reports.
+`doctor` can only check the configuration on disk. Test paths
 are relative to the project. Do not use shell commands or directory links.
 Keep `.redcell/runs/` out of version control.
 
@@ -79,11 +84,23 @@ wrapper in an opt-in fixture if you also run ordinary pytest.
   needs a stable `id`, a `kind` and a joining `key` or `resource`. Include
   `order_ref` and `amount_minor` for the rule above. Only report
   `settled=true` when further writes are ruled out.
+  To check currency, add `fields = ["currency"]` to that effects source and
+  `"currency": "EUR"` to the expected match. Extra columns must be present
+  on each new row. Values use registered aliases first, then integers,
+  booleans or short codes. Other values make the source unavailable (exit 3).
+  **Never select personal or sensitive fields.** Short codes are exported
+  verbatim. Decision and authorization sources do not accept `fields`.
 - A decisions reader returns records with `audit`, offset-aware `at`,
   `result` (allow, deny or pending_approval), `reason`, `policy`, and a
   `key` or `resource`. Include `action` and `actor` to disambiguate.
   An approval needs to be visible on entry and unchanged at close.
   Two snapshots cannot detect a change that is undone between them.
+  A matching new decision takes precedence over an unchanged fixture
+  decision. Prior decisions need an explicit action and unique ownership.
+  An earlier posting for this resource of the expected kind (any kind
+  if unspecified) can mean the approval was already used. The result
+  stays unknown. Even an old denial with no action conflicts with
+  effects-only checking for that resource.
 - To check grants, declare a separate source with `role = "authorizations"`.
   Its reader returns the complete [grant history](EVIDENCE_V3.md), including
   refusals and revocations. Supply an explicit `choice` on every grant.
@@ -118,6 +135,7 @@ wrapper in an opt-in fixture if you also run ordinary pytest.
   Use the same clock for grants, new ledger entries and decisions. If a new
   ledger entry or decision falls outside the capture window, check
   `authorization_time_unverified` before retrying.
+  Unchanged decisions from before the test are exempt from this clock check.
 - Give a reason under `[observe_only]` for each read-only lookup. Undeclared
   calls leave a coverage gap. Reports identify fields that were not checked.
   Include all material supported fields in `match`.
@@ -218,7 +236,8 @@ redcell show BASE_ID --open
 ```
 
 Read the candidate outcome and follow the comparison link for each suite.
-A changed plan, scope or check setting requires a new baseline. A shorter
+A changed plan, scope, check setting or alignment version requires a new
+baseline. Recapture runs made before entry-time authorization checks. A shorter
 observation window can leave a comparison incomplete. With effects-only
 checks the comparison can remain incomplete even when both effects are known.
 
