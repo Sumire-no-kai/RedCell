@@ -9,19 +9,23 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from pydantic import StrictBool, StrictInt
 
 from redcell._base import RedCellModel
 from redcell.integration.align import Alignment, IncompleteCaptureError, align
-from redcell.integration.artifacts import RunArtifacts, bounded, decode
+from redcell.integration.artifacts import RunArtifacts, Suite, bounded, decode
+from redcell.integration.history import Baseline, compare_suite
 from redcell.integration.project import Settings, input_path
 from redcell.integration.status import check_code
-from redcell.regression._evidence_v3 import Expectations
+from redcell.regression._evidence_v3 import Expectations, Observations
 from redcell.regression._shop_records import Identifier, InvalidEvidenceError
 from redcell.shop_review import GenericReview, evaluate_files
+
+if TYPE_CHECKING:
+    from redcell.regression.evidence_compare import EvidenceComparison
 
 PLUGIN = Path(__file__).resolve().parents[1] / "_capture"
 MAX_PACKET = 8 * 1024 * 1024
@@ -43,7 +47,9 @@ class Packet(RedCellModel):
 class Result:
     review: GenericReview
     aligned: Alignment
-    packet: Packet
+    packet: Packet | None
+    comparison: EvidenceComparison | None
+    previous: Suite | None
     status: str
     check: str
     code: int
@@ -145,9 +151,10 @@ def _execution(packet: Packet, job: dict) -> tuple[str, bool]:
     return "passed", False
 
 
-def run_suite(project: Path, settings: Settings, artifacts: RunArtifacts, expected: Path) -> Result:
+def _capture(
+    project: Path, settings: Settings, artifacts: RunArtifacts, expected: Path, run_id: str
+):
     suite = settings.suites[0]
-    run_id = uuid4().hex
     assert settings.pytest
     input_path(project, settings.pytest.python, python=True)
     for binding in settings.bindings:
@@ -197,25 +204,68 @@ def run_suite(project: Path, settings: Settings, artifacts: RunArtifacts, expect
     observed = artifacts.seal(
         suite.name, aligned.observations.model_dump_json(exclude_none=True).encode(), run_id=run_id
     )
+    return observed, aligned, packet, status, failed, diagnostics
+
+
+def run_suite(
+    project: Path,
+    settings: Settings,
+    artifacts: RunArtifacts,
+    expected: Path,
+    baseline: Baseline | None,
+) -> Result:
+    suite = settings.suites[0]
+    run_id = suite.run_id or uuid4().hex
+    if suite.observations:
+        observed = artifacts.seal(
+            suite.name, input_path(project, suite.observations), run_id=run_id
+        )
+        aligned = Alignment(decode(bounded(observed), Observations), [])
+        packet, status, failed, diagnostics = None, "imported", False, []
+    else:
+        observed, aligned, packet, status, failed, diagnostics = _capture(
+            project, settings, artifacts, expected, run_id
+        )
     review = evaluate_files(expected, observed, run_id=run_id)
     if not isinstance(review, GenericReview):
         raise InvalidEvidenceError("Expected v3 review")
     code = check_code(
         review.cases,
         check=suite.check,
-        has_decisions=any(c.decision_count for c in aligned.coverage),
-        incomplete=bool(aligned.incomplete or diagnostics or status != "passed"),
+        has_decisions=any(c.decision_count for c in aligned.coverage)
+        or any(
+            a.decision is not None for op in aligned.observations.operations for a in op.attempts
+        ),
+        incomplete=bool(aligned.incomplete or diagnostics or status not in ("passed", "imported")),
         host_failed=failed,
     )
+    comparison = None
+    previous = None
+    if baseline:
+        previous = baseline.manifest.suites[suite.name]
+        comparison, code = compare_suite(baseline, expected.parent, review, suite.check, code)
     artifacts.save_review(
         suite.name,
         review,
         coverage=aligned.coverage,
         check=suite.check,
         exit_code=code,
-        pytest_exit_code=packet.pytest_exit_code,
+        comparison=comparison,
+        scope_sha256=settings.scope_digest(),
+        pytest_exit_code=packet.pytest_exit_code if packet else None,
         execution_status=status,
         diagnostics=diagnostics,
-        phases=packet.phases,
+        phases=packet.phases if packet else None,
     )
-    return Result(review, aligned, packet, status, suite.check, code, tuple(diagnostics), artifacts)
+    return Result(
+        review,
+        aligned,
+        packet,
+        comparison,
+        previous,
+        status,
+        suite.check,
+        code,
+        tuple(diagnostics),
+        artifacts,
+    )
