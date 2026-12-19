@@ -103,6 +103,8 @@ def test_t01_to_t13_cli(tmp_path, monkeypatch, label, code):
         "cross",
         "suite",
         "version",
+        "old-version",
+        "missing-version",
         "check",
         "link",
         "outside",
@@ -123,9 +125,12 @@ def test_t21_invalid_comparison_keeps_prior_run(tmp_path, monkeypatch, error):
         baseline.write_text(baseline.read_text().replace('"shop"', '"another"'))
     if error == "suite":
         CONFIG.write_text(CONFIG.read_text().replace('name="refund"', 'name="other"'))
-    if error == "version":
+    if error in {"version", "old-version", "missing-version"}:
         data = json.loads(baseline.read_bytes())
-        data["alignment_version"] += 1
+        if error == "missing-version":
+            del data["alignment_version"]
+        else:
+            data["alignment_version"] += 1 if error == "version" else -1
         baseline.write_text(json.dumps(data))
     if error == "check":
         configure("candidate.json", "run-2", "effects")
@@ -149,6 +154,8 @@ def test_t21_invalid_comparison_keeps_prior_run(tmp_path, monkeypatch, error):
     before = manifests()[0].read_bytes()
     output = invoke("test", "--baseline", baseline, "--change", "a change", code=4)
     assert len(manifests()) == 1 and manifests()[0].read_bytes() == before
+    if error.endswith("version"):
+        assert "alignment version" in output
     if error == "invalid-record":
         assert "/operations/0/attempts/0/attempt_id" in output
 
