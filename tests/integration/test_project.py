@@ -150,8 +150,8 @@ def test_duplicate_or_overlapping_config_does_not_run(tmp_path, monkeypatch, cha
 @pytest.mark.parametrize(
     ("problem", "code", "detail"),
     [
-        ("other", 3, "审批"),
-        ("recipient", 0, "recipient_ref"),
+        ("other", 3, "另一张订单"),
+        ("recipient", 0, "match 未使用"),
         ("revoked", 4, "decisions.result"),
         ("approved", 4, "decisions.result"),
     ],
@@ -176,10 +176,12 @@ def test_issue_154(tmp_path, monkeypatch, problem, code, detail):
     assert result.exit_code == code and detail in result.output, result.output
     assert "PRIVATE" not in result.output
     if code == 4:
-        assert all(s in result.output for s in ("allow", "deny", "pending_approval"))
+        assert all(s in result.output for s in ("无法识别", "allow", "deny", "pending_approval"))
     else:
         (page,) = Path(".redcell/runs").glob("*/report.html")
         assert detail in page.read_text()
+        if problem == "recipient":
+            assert "recipient_ref" in result.output and "recipient_ref" in page.read_text()
         assert ("资源" if problem == "other" else "未核对字段") in result.output
 
 

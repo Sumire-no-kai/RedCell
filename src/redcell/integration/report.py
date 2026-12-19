@@ -70,6 +70,8 @@ def summary(result: Result) -> str:
             lines.append(f"unreviewed_source {name} · 发现新增流水，请核对该来源的业务预期。")
         for name, fields in log.unchecked_fields.items():
             lines.append(f"{name} · 未核对字段 {', '.join(fields)}")
+        for name, fields in log.unmatched_fields.items():
+            lines.append(f"{name} · 未核对字段 {', '.join(fields)} 已导出，但 match 未使用")
         if log.unchecked_decisions:
             lines.append(f"审批 · 未核对字段 {', '.join(log.unchecked_decisions)}")
         lines.extend(log.diagnostics)
