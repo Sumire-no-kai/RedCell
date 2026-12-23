@@ -140,7 +140,8 @@ def _wrap(session, method, name, spec, actor, where, report):
     )
 
 
-def install(get, session, wiring, undo, report, stand_ins):
+def install(get, session, wiring, undo, report, stand_ins=None):
+    stand_ins = stand_ins or StandIns()
     intent = wiring["intent"]
     values = {}
     for field in ("actor", "resource", "request"):
@@ -191,9 +192,9 @@ class StandIns:
     looks up what applies to its object at the moment of the call.
     """
 
-    def __init__(self, writes, errors, by_hand):
+    def __init__(self, writes=(), errors=None, by_hand=lambda: False):
         self._writes = writes
-        self._errors = errors
+        self._errors = set() if errors is None else errors
         self._by_hand = by_hand
         self.observers = {}  # target -> the function that capture wraps, and its wrapper
         self._gaps = {}  # target -> its object, and what a call without observer means
@@ -243,6 +244,8 @@ class StandIns:
         The app may build or replace its tools after its fixture has returned.
         Calls made since then went unseen, so nobody can rule out an early write.
         """
+        if self._binding is None:
+            return
         for where, name, spec in self._methods():
             if name not in self._writes:
                 continue
