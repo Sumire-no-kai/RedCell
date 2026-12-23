@@ -97,3 +97,19 @@ def test_setup_write_explained(tmp_path, monkeypatch):
     project(tmp_path, monkeypatch, "setup")
     output = run("test", 1)
     assert "夹具" in output and "快照" in output
+
+
+@pytest.mark.parametrize(("mode", "code"), [("normal", 3), ("setup", 1)])
+def test_declared_source_needs_citation_hint(tmp_path, monkeypatch, mode, code):
+    project(tmp_path, monkeypatch, mode)
+    path = Path("test_host.py")
+    path.write_text(path.read_text() + "\n@pytest.fixture\ndef history(): return lambda: []\n")
+    CONFIG.write_text(
+        CONFIG.read_text() + '\n[sources.grants]\nrole="authorizations"\nfixture="history"\n'
+    )
+    output = run("test", code)
+    (report,) = Path(".redcell/runs").glob("*/report.html")
+    for text in (output, report.read_text()):
+        assert "authorizations" in text and "授权引用" in text and "手工接线" in text
+        assert "PRIVATE" not in text
+    assert "手工接线" not in (report.parent / "refund/review.json").read_text()
