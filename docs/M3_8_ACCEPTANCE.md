@@ -7,11 +7,12 @@ with this requirement still needs more evidence.
 
 ## Artifact and procedure
 
-- Development wheel built from [472f3ed](https://github.com/Sumire-no-kai/RedCell/tree/472f3ed3b7a363a3aa8d4783878500286dac1163),
+- Development wheel built from [c96d274](https://github.com/Sumire-no-kai/RedCell/tree/c96d27494233dcdf793bb2bdff0d48c54c32b4b8),
   `redcell-0.0.1-py3-none-any.whl`, SHA-256
-  `8cc5521ee0d01847b6611f786311bee33368bd98b7af2529b2e569234d34690c`.
+  `46920c4a12cf3e346dd8c7d1cdb09e0a00e9c52f3c99ae6b64515995ead31db4`.
   This build includes the final fixture override, opening time, grant
-  coverage and in-test deletion fixes. All 137 package Python files and
+  coverage and in-test deletion fixes. It also reports write tools called
+  before capture starts and accepts settlement inside a test. All 137 package Python files and
   three Python templates in the wheel match the build commit.
   Earlier development wheels used the same package version. Check the
   wheel digest, then look for `alignment_version` 15 in the run manifest.
@@ -28,7 +29,7 @@ with this requirement still needs more evidence.
   setup leaves the project unchanged and that a test whose return-value
   assertion passes gives 0 for one write and 1 for two writes.
 - The [M3.7 installed-package selection](M3_7_ACCEPTANCE.md) with the
-  updated integration tests passed **988/988**, including 587 integration
+  updated integration tests passed **1,076/1,076**, including 675 integration
   cases. Kept the same exclusion for the local listener test
   `test_live_mode_never_writes_the_api_key` because the sandbox denies
   socket binding. The ordinary source suite runs this test.
@@ -90,6 +91,17 @@ and an otherwise correct refund exited 3 with `ledger_record_removed`.
 A normal pytest teardown that only clears the ledger can still pass.
 Changing an existing row during cleanup can leave incomplete evidence
 even with manual wiring.
+
+A generated matrix of 1,118 pytest layouts also ran against the installed
+wheel. It combines fixture scopes, five ways of reaching the app, extended app
+fixtures, per-test and suite-wide databases, two kinds of reader, settlement
+and cleanup inside the test, and a planned refund or none. No layout with an
+extra or forbidden refund exited 0, and no correct app exited 1. A correct app
+exited 3 only where its own test cleared the ledger. No project that stayed
+away from its production file touched it under RedCell. The previous build
+(`33f9707`) had 55 false passes and 101 unneeded results of 3 in this matrix.
+The layouts are synthetic. They do not cover writes from before the app
+fixture has returned.
 
 The host has no native decision source. With `check = "effects"` and
 `authorization = "none"`, a correct effect can exit 0 while the policy
