@@ -90,6 +90,7 @@ class Session:
         self._fingerprints: dict[str, dict[str, bytes]] = {name: {} for name in self._effects}
         self._entry_approvals: dict[str, ApprovalSnapshot] = {}
         self._unchecked_decisions: set[str] = set()
+        self._body_rows: dict[str, list[dict]] = {}
         self._before = self._snapshot()
         self._audit_before = self._audit_snapshot("opening")
 
@@ -390,6 +391,31 @@ class Session:
 
         return async_call if inspect.iscoroutinefunction(fn) else sync_call
 
+    def before_cleanup(self) -> None:
+        """Check integrity before cleanup can remove evidence from a live ledger."""
+        for name, read in self._effects.items():
+            if name not in self._before:
+                continue
+            try:
+                rows = read()["rows"]
+                self._ledger_ids(name, rows)
+                # The reader may expose the host's list and mutable row dictionaries.
+                self._body_rows[name] = [dict(row) for row in rows]
+            except Exception:
+                self._note("snapshot_failed")
+
+    def _closing_snapshot(self, name: str, read: Reader) -> dict:
+        final = read()
+        body = self._body_rows.get(name)
+        if not body or len(final["rows"]) > MAX_EVENTS:
+            return final
+        # Restore only missing rows. Keep duplicate IDs, edits and settlement
+        # from the closing read visible to the normal integrity checks.
+        current = final["rows"]
+        present = {identifier(row["id"]) for row in current}
+        missing = [row for row in body if identifier(row["id"]) not in present]
+        return dict(final, rows=[*missing, *current]) if missing else final
+
     def close(self) -> dict:
         if self._closed:
             raise ValueError("Capture already closed")
@@ -400,13 +426,13 @@ class Session:
             if name not in self._before:
                 continue
             try:
-                final = read()
+                final = self._closing_snapshot(name, read)
                 ids = self._ledger_ids(name, final["rows"])
                 # A short, bounded wait only re-reads a pending source. No handler is retried.
                 deadline = time.monotonic() + 0.1
                 while final["settled"] is False and time.monotonic() < deadline:
                     time.sleep(0.01)
-                    final = read()
+                    final = self._closing_snapshot(name, read)
                     ids = self._ledger_ids(name, final["rows"])
                 opening = self._before[name]
                 initial = set(opening)
