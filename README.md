@@ -51,7 +51,7 @@ example contains one refund that is accepted but never posted.
 For an existing project, [bind a pytest test](docs/PROJECT_TESTING.md) and run
 `redcell doctor` before `redcell test`.
 
-`redcell --help` lists `init`, `doctor`, `test`, `regression`, `analyst` and `cases`. The research
+`redcell --help` lists `init`, `doctor`, `test`, `show`, `regression`, `analyst` and `cases`. The research
 commands still work but are hidden. Supported Python imports are
 `redcell.guard`, `redcell.shop_review` and `redcell.analyst`. Other modules
 may change without notice.

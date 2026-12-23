@@ -18,10 +18,12 @@ environment with Python 3.11 or newer and install pytest 8 or newer for the host
   Compare two host runs using [regression compare](RELEASE_REGRESSION.md).
   Review the blocking case, both sets of evidence and incomplete checks
   before deciding whether to release. Offline Analyst can explain cited records.
-- [Pending work](https://github.com/Sumire-no-kai/RedCell/issues/150) includes
-  project file import, project baselines, the saved-run viewer, the pytest
-  ShopAgent exercise and follow-up fixes. Check the merged revision before
-  advertising these. M3.8 wiring and setup are planned.
+- After this wheel was built, [#156](https://github.com/Sumire-no-kai/RedCell/pull/156)
+  added project file import, explicit baselines and the saved-run viewer to
+  the main branch. Repeat the packaging checks for the release candidate.
+  The pytest ShopAgent exercise, historical approvals, isolation fixes and
+  [independent acceptance](https://github.com/Sumire-no-kai/RedCell/issues/150)
+  await review. M3.8 declared wiring and setup remain development features.
 - No production probing, automatic verification from transcripts, general
   framework interception or proof of all tool coverage. The host runs its
   own fixtures and tests. Disable external side effects. A missing decision

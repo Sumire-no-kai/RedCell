@@ -180,11 +180,33 @@ def doctor() -> None:
 
 
 @app.command(name="test")
-def test_project() -> None:
+def test_project(
+    baseline: Annotated[
+        Path | None, typer.Option(help="Complete baseline manifest inside this project.")
+    ] = None,
+    change: Annotated[
+        str | None, typer.Option(help="Intended change. Pair with --baseline.")
+    ] = None,
+) -> None:
     """Review configured suites in an authorized local project."""
     from redcell.integration.cli import test_project as run_test
 
-    run_test()
+    run_test(baseline, change)
+
+
+@app.command()
+def show(
+    execution_id: Annotated[
+        str | None, typer.Argument(help="Defaults to the latest complete execution.")
+    ] = None,
+    open_page: Annotated[
+        bool, typer.Option("--open", help="Open the verified local HTML report.")
+    ] = False,
+) -> None:
+    """Read a published run without executing tests."""
+    from redcell.integration.cli import show_report
+
+    show_report(execution_id, open_page)
 
 
 @app.command()

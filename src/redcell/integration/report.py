@@ -7,15 +7,35 @@ from redcell.integration.runner import Result
 
 def summary(result: Result) -> str:
     review = result.review
+    count = (
+        len(result.aligned.coverage)
+        if result.packet
+        else len(result.aligned.observations.operations)
+    )
     lines = [
         f"{review.project_id} / {review.suite_version} / {review.run_id}",
         f"execution={result.artifacts.directory.name} app={review.app_version} "
-        f"pytest={result.packet.pytest_exit_code} "
-        f"{result.status} covered={len(result.aligned.coverage)}/{len(review.cases)} "
+        f"pytest={result.packet.pytest_exit_code if result.packet else 'n/a'} "
+        f"{result.status} covered={count}/{len(review.cases)} "
         f"exit={result.code}",
     ]
     if result.check == "effects":
         lines.append("仅核对效果 · 审批未核对")
+    if result.comparison:
+        pair = result.comparison
+        lines.append(
+            f"{pair.intended_change} · {pair.verdict} · {pair.canonical_expectations_sha256}"
+        )
+        for label, side in (("baseline", pair.baseline), ("candidate", pair.candidate)):
+            lines.append(f"{label} {side.run_id} · {side.app_version} · {side.observations_sha256}")
+        for case in pair.cases:
+            lines.append(f"{case.case_id} · {case.change.value}")
+        if result.previous:
+            for log in result.previous.coverage:
+                lines.append(
+                    f"baseline {log.case_id} · {log.start.isoformat()} — "
+                    f"{log.end.isoformat()} · {log.shift_us} μs"
+                )
     operations = {op.operation_id: op for op in result.aligned.observations.operations}
     for case in review.cases:
         details = " ".join([*case.basis, *case.gaps])
@@ -61,19 +81,23 @@ def summary(result: Result) -> str:
 
 
 def render(results: dict[str, Result], code: int) -> bytes:
-    parts = [
-        """<!doctype html><html lang="zh"><meta charset="utf-8">
-<title>RedCell · 单次核验</title><style>
+    title = "版本比较" if any(r.comparison for r in results.values()) else "单次核验"
+    header = """<!doctype html><html lang="zh"><meta charset="utf-8">
+<title>RedCell · __TITLE__</title><style>
 body{max-width:68rem;margin:auto;padding:2rem;font:1rem/1.6 system-ui;color:#17324a}
 h1,h2{color:#143e48}section{padding:1rem 0;border-top:1px solid #c9d7dc}
 pre,code{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.93rem}
 pre{background:#eff5f6;padding:1rem}table{border-collapse:collapse;width:100%}
 th,td{padding:.5rem;text-align:left;border-bottom:1px solid #dae6e6}
-</style><main><h1>RedCell · 单次核验</h1>""",
+</style><main><h1>RedCell · __TITLE__</h1>"""
+    parts = [
+        header.replace("__TITLE__", title),
         f"<p>exit={code}</p>",
     ]
     for name, result in results.items():
         parts.append(f"<h2>{escape(name)}</h2>")
+        if result.comparison:
+            parts.append(f'<a href="{escape(name)}/comparison.html">比较报告</a>')
         parts.extend(_sections(result))
     parts.append("</main></html>")
     return "".join(parts).encode()
@@ -99,6 +123,7 @@ def _sections(result: Result) -> list[str]:
                 f"<p>观察 {log.start.isoformat()} — {log.end.isoformat()} "
                 f"（{(log.end - log.start).total_seconds():g} 秒）· 偏移 {log.shift_us} μs</p>"
             )
+        if case.operation_id in ops:
             op = ops[case.operation_id]
             parts.append(
                 f"<p>请求 {escape(op.request_ref)} · {escape(op.actor_ref)} → "
@@ -125,12 +150,11 @@ def _sections(result: Result) -> list[str]:
                 )
             parts.append("</ol>")
             for name, source in op.sources.items():
+                basis = log.settlement.get(name, "unknown") if case.case_id in logs else "v3"
                 state = "已结清" if source.complete else "未结清"
                 parts.append(
                     "<p>"
-                    + escape(
-                        f"{name} · {state} ({log.settlement[name]}) · {len(source.records)} 笔"
-                    )
+                    + escape(f"{name} · {state} ({basis}) · {len(source.records)} 笔")
                     + "</p>"
                 )
                 for row in source.records:
