@@ -47,8 +47,7 @@ def setup_snippet(project: Path, target: str | None) -> tuple[int, str]:
         return 3, "无法静态确定唯一测试，请核实完整节点或手工接线"
     fn = candidates[0]
     if not opening and any(
-        isinstance(dec, ast.Call) and getattr(dec.func, "attr", None) == "parametrize"
-        for dec in fn.decorator_list
+        name == path or name.startswith(path + "::") for path in declared.parametrized
     ):
         return 3, "请指定参数化实例的完整节点编号"
     parameters = declared.parameters[name] - {"self", "cls", "request", "redcell_session"}

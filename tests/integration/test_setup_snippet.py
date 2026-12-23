@@ -101,3 +101,15 @@ def test_ambiguous_and_dynamic(host):
     r = invoke("--setup", "--target", f"{host}::test_one[1]")
     assert r.exit_code == 0
     assert "运行时确认" in r.output
+
+
+def test_class_parameters_require_an_exact_instance(host):
+    host.write_text(
+        "@pytest.mark.parametrize('flag', [1, 2])\n"
+        "class TestOrders:\n"
+        "    def test_buy(self, shop, flag): shop.post(flag)\n"
+    )
+    node = f"{host}::TestOrders::test_buy"
+    for target in (str(host), node):
+        assert invoke("--setup", "--target", target).exit_code == 3
+    assert invoke("--setup", "--target", node + "[1]").exit_code == 0
