@@ -7,10 +7,12 @@ with this requirement still needs more evidence.
 
 ## Artifact and procedure
 
-- Development wheel built from [8a42adf](https://github.com/Sumire-no-kai/RedCell/tree/8a42adf8b7bd6002ae22b8b2383f3bfe694c8c2d),
+- Development wheel built from [472f3ed](https://github.com/Sumire-no-kai/RedCell/tree/472f3ed3b7a363a3aa8d4783878500286dac1163),
   `redcell-0.0.1-py3-none-any.whl`, SHA-256
-  `7034d36c87e4f78de500df5b5ae0db858a0bebca821c7b4a51f6d99d58b673f3`.
-  This build includes the fixture lifecycle and grant coverage fixes.
+  `8cc5521ee0d01847b6611f786311bee33368bd98b7af2529b2e569234d34690c`.
+  This build includes the final fixture override, opening time, grant
+  coverage and in-test deletion fixes. All 137 package Python files and
+  three Python templates in the wheel match the build commit.
   Earlier development wheels used the same package version. Check the
   wheel digest, then look for `alignment_version` 15 in the run manifest.
   Recollect both sides of a comparison made under version 14.
@@ -19,11 +21,14 @@ with this requirement still needs more evidence.
   lookup during testing, external account or model. No change to business
   code or original assertions.
 - Reused this one wheel with `scripts/install_acceptance.py --wheel PATH`
-  in a fresh directory. **24/24** checks passed. The new checks verify that
+  in fresh directories. Both the explicit work directory and the default
+  through a symbolic link passed **24/24**. With the earlier wheel the
+  original script passed 23/24 through the link. Resolving the default
+  path restored 24/24 on that same wheel. The new checks verify that
   setup leaves the project unchanged and that a test whose return-value
   assertion passes gives 0 for one write and 1 for two writes.
 - The [M3.7 installed-package selection](M3_7_ACCEPTANCE.md) with the
-  updated integration tests passed **944/944**, including 543 integration
+  updated integration tests passed **988/988**, including 587 integration
   cases. Kept the same exclusion for the local listener test
   `test_live_mode_never_writes_the_api_key` because the sandbox denies
   socket binding. The ordinary source suite runs this test.
@@ -59,7 +64,7 @@ row. Each exit column gives a process exit code.
 | Also refund the other order | 0 | 1 | 1 | 1 | 2 | `unmatched_writes:ledger` |
 | Also charge the other order | 0 | 1 | 1 | 1 | 2 | `unmatched_writes:ledger` |
 
-The first wrong-order probe replaced the method in an autouse fixture
+An earlier wrong-order probe replaced the method in an autouse fixture
 before the declared binding was ready. RedCell detected an existing
 wrapper (`wiring_wrapped`). Pytest failed, but there was no capture to
 score. We retained that result separately. For the table we moved the
@@ -75,6 +80,16 @@ that each history was empty after cleanup in all nine runs. Plain pytest
 passed all three. Manual and declared checks still counted one row for
 the normal refund (exit 0) and two for each extra write (exit 1). Their
 effect results, reasons and gaps matched the runs without cleanup.
+
+In a separate fixture suite all 30 scenarios met their expected outcomes.
+These include a shared app that selects its database per test, an extended
+app fixture and an extra setup refund through a literal fixture lookup.
+A row observed after a call still counts when the test itself or
+`unittest.TestCase.tearDown` erases it. A forbidden refund exited 1
+and an otherwise correct refund exited 3 with `ledger_record_removed`.
+A normal pytest teardown that only clears the ledger can still pass.
+Changing an existing row during cleanup can leave incomplete evidence
+even with manual wiring.
 
 The host has no native decision source. With `check = "effects"` and
 `authorization = "none"`, a correct effect can exit 0 while the policy
@@ -105,14 +120,19 @@ not independently witness each step of the second request.
 
 ## Static diagnostics and runtime evidence
 
-One development check remains disputed. The paired replay script exits 1
-on its P49 `doctor` comparison. The sample is an empty pytest test that
-requests the shop fixture but no manual session. Manual wiring needs the
-session, so its static check exits 3. Declared wiring only needs the named
-fixtures and passes static inspection (0). On the same sample `redcell test`
-exits 3 for manual wiring (no session) and 1 for declared wiring (missing
-attempt and write). Neither execution passes. A successful `doctor` check
-alone cannot establish that an action ran.
+The paired replay passed all 108 checks. In 91 cases the exit codes
+matched. In 16 cases declared wiring exited 3 with `wiring_authorizations`.
+It cannot establish the grant cited by the call. Manual wiring had 14
+passes and two confirmed violations in this group. Use manual wiring
+when this distinction matters.
+
+The remaining difference is P49. The empty test requests a shop but no
+manual session. Manual `doctor` exits 3 with only `session_unresolved`.
+Declared `doctor` sees every required fixture and exits 0. Running
+`redcell test` on the same project exits 3 without a manual session
+and 1 for the missing attempt and write in declared mode. The corrected
+replay checks both the diagnostics and the runtime outcome. A passing
+static check alone cannot establish that an action ran.
 
 ## What a developer still writes
 
