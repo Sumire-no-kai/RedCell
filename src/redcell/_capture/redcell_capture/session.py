@@ -132,7 +132,7 @@ class Session:
                     historical = self._audit_before.get(ref) == digest
                     if historical:
                         target = row.get("resource", row.get("order"))
-                        if target is None or identifier(target) != self._resource:
+                        if target is not None and identifier(target) != self._resource:
                             # Unrelated history cannot prove or dispute this request.
                             del seen[ref]
                             continue
@@ -417,11 +417,14 @@ class Session:
                 for token, row in zip(ids, final["rows"], strict=True):
                     if token in initial:
                         # These rows were fingerprinted at opening and checked on every read.
-                        for column in ("resource", "order", "order_ref", "resource_ref"):
-                            value = row.get(column)
-                            if value is not None and identifier(value) == self._resource:
-                                opening_kinds.add(code(row["kind"]))
-                                break
+                        # Without an order, prior use of this approval cannot be ruled out.
+                        resources = {
+                            identifier(row[column])
+                            for column in ("resource", "order", "order_ref", "resource_ref")
+                            if row.get(column) is not None
+                        }
+                        if not resources or self._resource in resources:
+                            opening_kinds.add(code(row["kind"]))
                     else:
                         rows.append(self._names.effect(row, fields))
                         unchecked.update(unchecked_fields(row).difference(fields))
