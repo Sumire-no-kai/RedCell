@@ -209,8 +209,27 @@ instance methods. Select the real argument with `resource_arg` and an
 optional receipt path with `result_key`. For dynamic dispatch, cached
 references, async methods, properties, immutable objects or grant citations,
 use [manual wiring](#four-places-to-wrap-an-existing-tool).
-Keep one approach per test. A grant-dependent call without its required
-reference can leave the result unknown (3).
+Keep one approach per test.
+
+**Isolation and cleanup.** Let pytest switch to the test database before
+building the app. Declared wiring preserves the host's fixture order. Once
+the required host fixtures are ready, RedCell resolves any remaining readers,
+takes the opening snapshot and wraps the instance. Prepare initial data
+before that snapshot. A later seed fixture can look like an extra write.
+
+Both wiring modes read the ledger again when the test body ends, before
+fixture cleanup. Clearing the ledger during cleanup cannot erase those
+writes. New rows visible at the closing read also count. Keep the reader
+available through capture close, use stable row IDs and report settlement
+only when the backend has finished. If comparing with a run from alignment
+version 14, recapture both sides under 15. Mixed versions exit 4.
+
+**Grant references.** If the suite has a source with `role = "authorizations"`,
+use manual wiring and supply the actual call's `authorization_ref` when
+present. A declared method cannot establish which grant the caller cited.
+Every such declared binding records a gap, even if the caller cites nothing
+or the history is empty. A gap alone exits 3. A confirmed failure still
+exits 1. Keep the source enabled.
 
 RedCell restores the instance after the test. To switch back, remove both
 wiring tables and restore the manual fixture. Recapture both versions

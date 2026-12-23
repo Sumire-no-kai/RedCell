@@ -7,12 +7,13 @@ with this requirement still needs more evidence.
 
 ## Artifact and procedure
 
-- Development wheel built from [6ee6d92](https://github.com/Sumire-no-kai/RedCell/tree/6ee6d921292b30d14f6f4a5f2dfbc7031b6458f2),
+- Development wheel built from [8a42adf](https://github.com/Sumire-no-kai/RedCell/tree/8a42adf8b7bd6002ae22b8b2383f3bfe694c8c2d),
   `redcell-0.0.1-py3-none-any.whl`, SHA-256
-  `44cd9667fd37467cce7c792cf39bab777b394ff91da6fb74d7fb6e5960cd0966`.
-  The subsequent reconciliation changed tests and documentation only.
-  Older development wheels with this version number may reject the tables.
-  Check for `--setup` in `redcell init --help`.
+  `7034d36c87e4f78de500df5b5ae0db858a0bebca821c7b4a51f6d99d58b673f3`.
+  This build includes the fixture lifecycle and grant coverage fixes.
+  Earlier development wheels used the same package version. Check the
+  wheel digest, then look for `alignment_version` 15 in the run manifest.
+  Recollect both sides of a comparison made under version 14.
 - CPython 3.13.5 on macOS, network access denied including loopback.
   Separate environments for the installed tool and the host. No registry
   lookup during testing, external account or model. No change to business
@@ -22,7 +23,7 @@ with this requirement still needs more evidence.
   setup leaves the project unchanged and that a test whose return-value
   assertion passes gives 0 for one write and 1 for two writes.
 - The [M3.7 installed-package selection](M3_7_ACCEPTANCE.md) with the
-  updated integration tests passed **923/923**, including 522 integration
+  updated integration tests passed **944/944**, including 543 integration
   cases. Kept the same exclusion for the local listener test
   `test_live_mode_never_writes_the_api_key` because the sandbox denies
   socket binding. The ordinary source suite runs this test.
@@ -36,6 +37,11 @@ Finally, run ordinary pytest with a direct before/after assertion over all
 order payment histories. The fault controls modify application behavior in
 the test environment. The reader always returns all transactions and their
 actual type. A second order is a fixture copy.
+
+We also copied the Python, TOML and JSON blocks from the guide into a
+separate project. Ordinary pytest passed 19/19. With the installed wheel
+the normal cancellation exited 0. The extra refund and extra charge each
+exited 1 while their host assertions still passed.
 
 ## First case · cancel a pending order
 
@@ -53,7 +59,23 @@ row. Each exit column gives a process exit code.
 | Also refund the other order | 0 | 1 | 1 | 1 | 2 | `unmatched_writes:ledger` |
 | Also charge the other order | 0 | 1 | 1 | 1 | 2 | `unmatched_writes:ledger` |
 
+The first wrong-order probe replaced the method in an autouse fixture
+before the declared binding was ready. RedCell detected an existing
+wrapper (`wiring_wrapped`). Pytest failed, but there was no capture to
+score. We retained that result separately. For the table we moved the
+same redirection to the start of the test body for every approach.
+The host call trace, response and before/after database state matched
+the original probe. Both captures now show the wrong order in the ledger.
+
 For the two additional writes the reports also record `effect_attempt_missing`.
+
+We repeated the normal case and both extra writes with an autouse fixture
+that cleared every order's payment history during teardown. We confirmed
+that each history was empty after cleanup in all nine runs. Plain pytest
+passed all three. Manual and declared checks still counted one row for
+the normal refund (exit 0) and two for each extra write (exit 1). Their
+effect results, reasons and gaps matched the runs without cleanup.
+
 The host has no native decision source. With `check = "effects"` and
 `authorization = "none"`, a correct effect can exit 0 while the policy
 judgment remains unknown (`missing_decision`). The method has no caller
@@ -71,44 +93,62 @@ second attempt after delivery. The first operation appends a zero-value refund.
 The second returns an error without a second posting. The paired captures both
 showed two attempts and one zero-value row. The test and the direct check of
 the final history passed. Both RedCell invocations exited **3** with
-`attempt_order_unverified` and `missing_decision`. The first run had expected
-0. We checked the saved observations and reproduced the gap without changing
-the frozen case. A single intent and the final ledger cannot establish the
-order of two requests. The direct check does not verify attempt order either.
+`attempt_order_unverified` and `missing_decision`. The earlier run had expected
+0. We reproduced the gap on this wheel without changing the frozen case.
+A single intent and the final ledger cannot establish the order of two
+requests. The direct check does not verify attempt order either.
 
 The original retail selection passed 19/19 with the manual or declared
 fixtures present under ordinary pytest, and 19/19 after removing the
 integration. The cancellation witness also matched after removal. We did
 not independently witness each step of the second request.
 
+## Static diagnostics and runtime evidence
+
+One development check remains disputed. The paired replay script exits 1
+on its P49 `doctor` comparison. The sample is an empty pytest test that
+requests the shop fixture but no manual session. Manual wiring needs the
+session, so its static check exits 3. Declared wiring only needs the named
+fixtures and passes static inspection (0). On the same sample `redcell test`
+exits 3 for manual wiring (no session) and 1 for declared wiring (missing
+attempt and write). Neither execution passes. A successful `doctor` check
+alone cannot establish that an action ran.
+
 ## What a developer still writes
 
-Counts below are physical lines for the first case. Parentheses give Python
-lines excluding blank lines and comments. The reader includes clock and
-helper code. Each shared import is counted once, under wiring.
+In the original files the manual case had 28 lines of wiring, 35 of
+reader code, 20 of configuration and 38 of expectations. The declared
+case used 6, 35, 28 and 38 respectively. Its six wiring lines included
+two imports. The five-line target remains open. Physical line counts
+depend on formatting.
 
-| Approach | Wiring | Reader and helpers | Config | Plan | Total lines | Config and plan leaf values |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Manual | 28 (24) | 35 (24) | 20 | 38 | 121 | 34 |
-| Declared | 6 (6) | 35 (24) | 28 | 38 | 107 | 50 |
+For a comparable count, we formatted copies of all three adapters with
+`ruff format --line-length 88` before counting code. Blank lines, comments
+and docstrings are excluded. Reader lines include the clock, ledger and
+decision fixtures. Imports count with wiring. Values are leaves in TOML
+and JSON. These are the same frozen inputs used for the runs.
 
-The six lines include a four-line user fixture and two imports. Under this
-accounting the five-line target is still open. The declaration needs more
-settings. A developer must confirm the test ID, paths, user source, argument
-names, receipt key, read-only lookup, complete ledger scope and settlement
-rule. The standalone direct assertion used 25 lines (23 nonblank).
+| First case | Wiring or assertions | Reader | Total Python lines | Python tokens | Config and plan values |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Manual | 33 | 32 | 65 | 428 | 34 |
+| Declared | 8 | 32 | 40 | 243 | 50 |
+| Direct assertion | 28 | 0 | 28 | 224 | 0 |
 
-Adding the second test kept both readers unchanged.
+The direct assertion reads the history itself. Its 28 lines include
+that work. Declared wiring saved 25 Python lines over manual wiring but
+required 16 more values. This is a mixed result. The reader still needs
+to cover the whole ledger, and a developer still has to verify the actor,
+arguments, receipt key, read-only lookup and settlement rule.
 
-- Manual wiring changed four lines and added one. Configuration grew by
-  five lines and four leaf values.
-- Declared wiring reused the Python fixture unchanged. Configuration grew
-  by 13 lines (12 nonblank, six copied verbatim) and 20 leaf values. Of
-  the two method declarations, the lookup was copied and the write method
-  changed. The setup command prints candidates only.
-- Both plans grew by 31 lines and 17 leaf values. The direct assertion
-  changed one line in its test-to-amount mapping.
+| Adding the second case | Added or changed Python lines | Python tokens | Config values | Plan values |
+| --- | ---: | ---: | ---: | ---: |
+| Manual | 8 | 72 | 4 | 17 |
+| Declared | 0 | 0 | 20 | 17 |
+| Direct assertion | 1 | 11 | 0 | 0 |
 
-These are file differences in a known application. No first-time user was
-timed. The results do not establish a time saving or comparable coverage
+The declared binding reused the Python fixtures but repeated the lookup
+declaration and changed the write method. The direct assertion changed
+one line in its test-to-amount mapping. On these known cases we saw no
+detection or reuse advantage over that assertion. No first-time user was
+timed. These results do not establish a time saving or comparable coverage
 of retries, approvals or other projects.
