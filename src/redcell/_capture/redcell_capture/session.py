@@ -90,7 +90,8 @@ class Session:
         self._fingerprints: dict[str, dict[str, bytes]] = {name: {} for name in self._effects}
         self._entry_approvals: dict[str, ApprovalSnapshot] = {}
         self._unchecked_decisions: set[str] = set()
-        self._body_rows: dict[str, list[dict]] = {}
+        self._cleanup_started = False
+        self._retained: dict[str, dict[str, dict]] = {}
         self._before = self._snapshot()
         self._audit_before = self._audit_snapshot("opening")
 
@@ -374,6 +375,8 @@ class Session:
                         "cancelled" if isinstance(exc, asyncio.CancelledError) else "raised"
                     )
                 raise
+            finally:
+                self._remember_rows()
             self._returned(call, value, key, outcome)
             return value
 
@@ -386,34 +389,54 @@ class Session:
                 if call is not None:
                     call["result"] = "raised"
                 raise
+            finally:
+                self._remember_rows()
             self._returned(call, value, key, outcome)
             return value
 
         return async_call if inspect.iscoroutinefunction(fn) else sync_call
 
     def before_cleanup(self) -> None:
-        """Check integrity before cleanup can remove evidence from a live ledger."""
+        """Detect removals inside the test, before normal fixture cleanup starts."""
+        self._remember_rows()
+        self._cleanup_started = True
+
+    def _remember_rows(self) -> None:
+        if self._closed:
+            return
         for name, read in self._effects.items():
             if name not in self._before:
                 continue
             try:
                 rows = read()["rows"]
                 self._ledger_ids(name, rows)
-                # The reader may expose the host's list and mutable row dictionaries.
-                self._body_rows[name] = [dict(row) for row in rows]
+                # Keep a single copy per ID across calls. The host may clear the
+                # same list in a finally block or in unittest's tearDown.
+                retained = self._retained.setdefault(name, {})
+                for row in rows:
+                    key = identifier(row["id"])
+                    if key not in retained:
+                        if len(retained) >= MAX_EVENTS:
+                            self._note("event_limit")
+                            break
+                        retained[key] = dict(row)
             except Exception:
                 self._note("snapshot_failed")
 
     def _closing_snapshot(self, name: str, read: Reader) -> dict:
         final = read()
-        body = self._body_rows.get(name)
-        if not body or len(final["rows"]) > MAX_EVENTS:
+        retained = self._retained.get(name)
+        if not retained or len(final["rows"]) > MAX_EVENTS:
             return final
         # Restore only missing rows. Keep duplicate IDs, edits and settlement
         # from the closing read visible to the normal integrity checks.
         current = final["rows"]
         present = {identifier(row["id"]) for row in current}
-        missing = [row for row in body if identifier(row["id"]) not in present]
+        missing = [row for key, row in retained.items() if key not in present]
+        # Direct users of Session may close without pytest's teardown hook.
+        # Only a known cleanup boundary can explain a missing row.
+        if missing and not self._cleanup_started:
+            self._note("ledger_record_removed")
         return dict(final, rows=[*missing, *current]) if missing else final
 
     def close(self) -> dict:
