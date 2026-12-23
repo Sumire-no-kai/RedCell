@@ -166,7 +166,13 @@ def _wiring_notes(
         if any(m.actor_from for m in wiring.methods.values()):
             notes.append(f"{prefix} · 主体未独立核对，调用主体沿用意图。")
         case = findings.get(binding.case_id)
-        if case and any("authorization" in gap for gap in case.gaps):
+        grant_gap = f"wiring_authorizations.node-{index}.source.0"
+        if grant_gap in diagnostics:
+            notes.append(
+                f"{prefix} · 已配置 authorizations，声明接线无法核实调用的授权引用。"
+                "即使调用未引用授权，也请改用 redcell_session 手工接线。"
+            )
+        elif case and any("authorization" in gap for gap in case.gaps):
             notes.append(f"{prefix} · 声明接线无法传递调用的授权引用。依赖授权时请改用手工接线。")
         if case and (case.effect != "satisfied" or "missing_attempt" in case.gaps):
             notes.append(
@@ -174,6 +180,8 @@ def _wiring_notes(
                 "请在来源初始化时准备旧数据，或改用手工接线。"
             )
         for code in diagnostics:
+            if code == grant_gap:
+                continue
             parts = code.split(".")
             if len(parts) != 4 or parts[1] != f"node-{index}" or not parts[0].startswith("wiring_"):
                 continue
