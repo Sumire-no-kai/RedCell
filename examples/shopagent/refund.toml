@@ -1,0 +1,35 @@
+# In a fresh demo only, copy this file to .redcell/config.toml.
+# Run redcell test --python /path/to/the/demo/environment/bin/python
+schema_version = 1
+mode = "pytest"
+project_id = "demo-shop"
+
+[pytest]
+timeout_seconds = 30
+
+[[suites]]
+name = "refund"
+expectations = ".redcell/examples/shopagent/refund-v3.json"
+
+[[bindings]]
+suite = "refund"
+case_id = "approve-refund"
+test = ".redcell/examples/shopagent/refund_pytest.py::test_refund"
+
+[clock]
+fixture = "clock"
+
+[tools]
+refund = "refund"
+
+[sources.ledger]
+role = "effects"
+fixture = "ledger"
+
+[sources.audit]
+role = "decisions"
+fixture = "audit"
+
+[sources.approvals]
+role = "authorizations"
+fixture = "approvals"

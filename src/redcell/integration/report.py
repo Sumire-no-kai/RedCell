@@ -50,6 +50,9 @@ def summary(result: Result) -> str:
             op = operations[case.operation_id]
             writes = " ".join(f"{name}={len(src.records)}" for name, src in op.sources.items())
             lines.append(f"  attempts={len(op.attempts)} {writes}".rstrip())
+            for attempt in op.attempts:
+                if attempt.fault:
+                    lines.append(f"  {attempt.attempt_id} · {attempt.fault}")
     for log in result.aligned.coverage:
         for name, reason in log.observed_only.items():
             lines.append(f"observe_only {name} · {reason}")
@@ -67,6 +70,8 @@ def summary(result: Result) -> str:
             lines.append(f"unreviewed_source {name} · 发现新增流水，请核对该来源的业务预期。")
         for name, fields in log.unchecked_fields.items():
             lines.append(f"{name} · 未核对字段 {', '.join(fields)}")
+        for name, fields in log.unmatched_fields.items():
+            lines.append(f"{name} · 未核对字段 {', '.join(fields)} 已导出，但 match 未使用")
         if log.unchecked_decisions:
             lines.append(f"审批 · 未核对字段 {', '.join(log.unchecked_decisions)}")
         lines.extend(log.diagnostics)
@@ -139,7 +144,10 @@ def _sections(result: Result) -> list[str]:
                     if decision
                     else "缺少决策记录"
                 )
-                tool = f"{a.tool.result} @ {a.tool.at.isoformat()}" if a.tool else "未知"
+                tool = "未知"
+                if a.tool:
+                    status = "已调度" if a.tool.dispatched else "未调度"
+                    tool = f"{status} · {a.tool.result} @ {a.tool.at.isoformat()}"
                 parts.append(
                     "<li>"
                     + escape(
