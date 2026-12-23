@@ -270,12 +270,13 @@ def test_p48_reject_previous_close_time_authorization_baseline(tmp_path, monkeyp
     assert "alignment version" in run(4, "--baseline", path, "--change", "Changed refund amount")
 
 
-def test_p53_old_alignment_cannot_be_compared(tmp_path, monkeypatch):
+@pytest.mark.parametrize("version", [11, 12, 13])
+def test_p53_old_alignment_cannot_be_compared(tmp_path, monkeypatch, version):
     monkeypatch.chdir(tmp_path)
     setup_project(tmp_path, "allow")
     run(0)
     (path,) = Path(".redcell/runs").glob("*/manifest.json")
     previous = json.loads(path.read_bytes())
-    previous["alignment_version"] = 11
+    previous["alignment_version"] = version
     path.write_text(json.dumps(previous))
     assert "alignment version" in run(4, "--baseline", path, "--change", "Recheck old approvals")

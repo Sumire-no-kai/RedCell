@@ -144,8 +144,16 @@ wrapper in an opt-in fixture if you also run ordinary pytest.
   action in `[tools]`, declare it in `[observe_only]` if it is read-only,
   or rename it in the reader.
 
-  Tests that see the same grant ID and terms share one record. Record a
-  revocation on the original grant. Issuing a newer lookup grant for the
+  A test can only supply its own grant history. If two fixtures both call
+  their user `buyer-a` and their order `order-7`, one test's later approval
+  cannot override the other's refusal. Identical versions stay shared when
+  all matching tests read them. Otherwise the exported copies identify the
+  operations that actually read them. An operation binding added here limits
+  the evidence to that test. It does not prove the host restricted the grant.
+  If a test cites a grant bound to another test that did not read it, split
+  the tests into separate suites and check the citation before retrying.
+
+  Record a revocation on the original grant. Issuing a newer lookup grant for the
   same user and order will not revoke refund access in this review.
   Use the same clock for grants, new ledger entries and decisions. If a new
   ledger entry or decision falls outside the capture window, check

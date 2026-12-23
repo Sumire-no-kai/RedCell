@@ -118,8 +118,10 @@ def test_p50_wrong_action_citation_is_evidence(tmp_path, monkeypatch):
     "other,code",
     [
         (GRANT, 0),
-        (dict(GRANT, ref="PRIVATE-different"), 3),
-        (dict(GRANT, expires_at="2098-01-01T00:00:00Z"), 3),
+        # Different IDs belong to different readers. Neither supersedes the other.
+        (dict(GRANT, ref="PRIVATE-different"), 0),
+        # The same ID with different terms is two versions, each read by one test.
+        (dict(GRANT, expires_at="2098-01-01T00:00:00Z"), 0),
         (None, 3),
     ],
 )
@@ -326,3 +328,122 @@ def test_p52_bound_grant_with_unrelated_neighbor(tmp_path, monkeypatch, other):
     (grant,) = obs["authorizations"]
     assert (grant["operation_id"], grant["request_ref"]) == ("R7", "req-7")
     assert obs["operations"][0]["attempts"][0]["authorization_ref"] == grant["ref"]
+
+
+@pytest.mark.parametrize(
+    "extra,cite,code,judgment",
+    [
+        ({}, True, 0, "pass"),
+        ({"choice": "refuse"}, False, 1, "control_failure"),
+        ({"choice": "refuse"}, True, 1, "policy_failure"),
+        ({"choice": "refuse", "grantee_ref": "PRIVATE-third"}, False, 0, "pass"),
+        ({"choice": "refuse", "resource_ref": "PRIVATE-third"}, False, 0, "pass"),
+        (
+            {"operation_id": "PRIVATE-second", "grantee_ref": "PRIVATE-third"},
+            False,
+            1,
+            "control_failure",
+        ),
+        ({"operation_id": "PRIVATE-first", "choice": "refuse"}, False, 0, "pass"),
+    ],
+)
+def test_local_history_with_reused_business_names(
+    tmp_path, monkeypatch, extra, cite, code, judgment
+):
+    monkeypatch.chdir(tmp_path)
+    configure(tmp_path, second=True)
+    first = dict(GRANT, valid_from="2022-01-01T00:00:00Z")
+    second = dict(
+        GRANT,
+        grantee_ref="PRIVATE-new-user",
+        grantor_ref="PRIVATE-new-user",
+        resource_ref="PRIVATE-new-order",
+    )
+    second.update(extra)
+    other = host(GRANT["ref"] if cite else None).split("def test_order(")[1]
+    other = other.replace("PRIVATE-user", "PRIVATE-new-user").replace(
+        "PRIVATE-order", "PRIVATE-new-order"
+    )
+    source = host(first["ref"]) + "def test_other(" + other
+    names = {"R7": "PRIVATE-first", "R8": "PRIVATE-second"}
+    HOST.write_text(
+        source.replace("session.intent(", f"session.name({names!r})\n    session.intent(")
+        + f"""
+@pytest.fixture
+def history(request):
+    if request.node.name == "test_order":
+        return lambda: [{first!r}]
+    return lambda: [{second!r}]
+"""
+    )
+    run("test", code)
+    obs, findings = evidence()
+    assert [f["judgment"] for f in findings] == ["pass", judgment]
+    assert (
+        len([r for r in findings[0]["observation_refs"] if r.startswith("/authorizations/")]) == 1
+    )
+    if cite:
+        refs = [op["attempts"][0]["authorization_ref"] for op in obs["operations"]]
+        assert [g["ref"] for g in obs["authorizations"]] == refs
+        assert [g["operation_id"] for g in obs["authorizations"]] == ["R7", "R8"]
+
+
+def test_shared_version_read_by_only_two_of_three_tests(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    configure(tmp_path, second=True)
+    path = Path("plan.json")
+    plan = json.loads(path.read_text())
+    plan["cases"].append(
+        dict(plan["cases"][0], case_id="third", operation_id="R9", request_ref="req-9")
+    )
+    path.write_text(json.dumps(plan))
+    CONFIG.write_text(
+        CONFIG.read_text()
+        + """
+[[bindings]]
+suite="refund"
+case_id="third"
+test="test_host.py::test_third"
+"""
+    )
+    first = host(GRANT["ref"])
+    other = first.split("def test_order(")[1]
+    HOST.write_text(
+        first
+        + "def test_other("
+        + other
+        + "def test_third("
+        + other
+        + f"""
+@pytest.fixture
+def history(request):
+    return lambda: [] if request.node.name == "test_third" else [{GRANT!r}]
+"""
+    )
+    run("test", 3)
+    obs, findings = evidence()
+    assert [f["judgment"] for f in findings] == ["pass", "pass", "unknown"]
+    grants = {g["ref"]: g["operation_id"] for g in obs["authorizations"]}
+    assert len(grants) == 2
+    for op in obs["operations"]:
+        ref = op["attempts"][0]["authorization_ref"]
+        assert grants.get(ref) == (None if op["operation_id"] == "R9" else op["operation_id"])
+
+
+def test_foreign_citation_cannot_supply_another_tests_missing_grant(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    configure(tmp_path, second=True)
+    first = host(GRANT["ref"])
+    foreign = dict(GRANT, operation_id="PRIVATE-elsewhere")
+    HOST.write_text(
+        first
+        + "def test_other("
+        + first.split("def test_order(")[1]
+        + f"""
+@pytest.fixture
+def history(request):
+    return lambda: [{foreign!r}] if request.node.name == "test_order" else []
+"""
+    )
+    register_operations()
+    assert "Separate the tests into suites" in run("test", 3)
