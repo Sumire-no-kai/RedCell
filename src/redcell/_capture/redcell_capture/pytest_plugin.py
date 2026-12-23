@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from .session import MAX_EVENTS, GrantVersions, Session
+from .wiring import WiringError, install
 
 _TRACKER = pytest.StashKey()
 MAX_BYTES = 8 * 1024 * 1024
@@ -40,6 +42,18 @@ def redcell_session(request):
     if binding is None:
         pytest.fail("No unique RedCell binding for this test instance", pytrace=False)
     tracker.opened.add(node)
+    if "wiring" in binding:
+        tracker.errors.add(WiringError("manual", "intent").diagnostic(binding["node"]))
+        if node in tracker.active:
+            tracker.active.pop(node).close()
+    session = _open(request, tracker, binding)
+    try:
+        yield session
+    finally:
+        _finish(tracker, session)
+
+
+def _open(request, tracker, binding):
     get = request.getfixturevalue
     # Resolve every dependency before yield. pytest then tears the capture down first.
     clock = get(tracker.job["clock"]) if tracker.job["clock"] else _now
@@ -54,7 +68,7 @@ def redcell_session(request):
             histories.append(read)
         else:
             decisions.append(read)
-    session = Session(
+    return Session(
         binding["case_id"],
         binding["node"],
         clock=clock,
@@ -66,18 +80,52 @@ def redcell_session(request):
         histories=tuple(histories),
         grant_versions=tracker.grant_versions,
     )
+
+
+def _finish(tracker, session):
     try:
-        yield session
-    finally:
-        try:
-            event = session.close()
-        except Exception:
-            tracker.errors.add("capture_failed")
+        event = session.close()
+    except Exception:
+        tracker.errors.add("capture_failed")
+    else:
+        if "intent" in event:
+            tracker.sessions.append(event)
         else:
-            if "intent" in event:
-                tracker.sessions.append(event)
-            else:
-                tracker.errors.add("missing_intent")
+            tracker.errors.add("missing_intent")
+
+
+@pytest.fixture
+def _redcell_declared(request):
+    tracker = request.config.stash[_TRACKER]
+    node = request.node.nodeid
+    binding = tracker.jobs[node]
+    tracker.opened.add(node)
+
+    def report(gap):
+        tracker.errors.add(gap.diagnostic(binding["node"]))
+
+    with ExitStack() as undo:
+        tracker.active[node] = undo
+        undo.callback(tracker.active.pop, node, None)
+        try:
+            session = _open(request, tracker, binding)
+            install(request.getfixturevalue, session, binding["wiring"], undo, report)
+        except WiringError as gap:
+            report(gap)
+        except pytest.FixtureLookupError:
+            report(WiringError("fixture", "source"))
+        except Exception:
+            # Additional host callbacks can raise arbitrary exceptions. Keep
+            # their values out of the packet and let pytest run the test.
+            report(WiringError("setup", "intent"))
+        else:
+            if node in tracker.active:
+                yield
+                if node in tracker.active:
+                    _finish(tracker, session)
+                return
+    # A failed install must roll back before the original function fixtures run.
+    yield
 
 
 class _Tracker:
@@ -88,6 +136,7 @@ class _Tracker:
         self.sessions = []
         self.grant_versions = GrantVersions()
         self.opened = set()
+        self.active = {}
         self.errors = set()
         self.phases = {}
 
@@ -109,6 +158,17 @@ class _Tracker:
                     self.jobs[matches[0]] = self.jobs.pop(filename)
         if set(nodes) != self.jobs.keys():
             self.errors.add("binding_mismatch")
+
+        for item in session.items:
+            binding = self.jobs.get(item.nodeid)
+            if not binding or "wiring" not in binding:
+                continue
+            if "redcell_session" in item.fixturenames:
+                self.errors.add(WiringError("manual", "intent").diagnostic(binding["node"]))
+                continue
+            # Resolve the opening readers before function-scoped autouse fixtures.
+            # Copy the list so other parameter instances keep their fixture order.
+            item.fixturenames = ["_redcell_declared", *item.fixturenames]
 
     def pytest_runtest_logreport(self, report):
         binding = self.jobs.get(report.nodeid)

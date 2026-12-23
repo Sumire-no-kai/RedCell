@@ -1,0 +1,148 @@
+"""Bind verified fixture paths for one pytest item. No imports from the project."""
+
+from __future__ import annotations
+
+import inspect
+from types import GetSetDescriptorType, MethodType
+
+import pytest
+
+
+class WiringError(Exception):
+    """Only configuration positions and fixed codes cross the host boundary."""
+
+    def __init__(self, reason, location, segment=0):
+        self.reason = reason
+        self.location = location
+        self.segment = segment
+
+    def diagnostic(self, node):
+        return f"wiring_{self.reason}.{node}.{self.location}.{self.segment}"
+
+
+def _fixture(get, spec, where):
+    try:
+        return get(spec["fixture"])
+    except pytest.FixtureLookupError:
+        raise WiringError("fixture", where) from None
+
+
+def _storage(obj):
+    # Avoid properties masquerading as __dict__ and custom lookup hooks.
+    if not isinstance(inspect.getattr_static(type(obj), "__dict__", None), GetSetDescriptorType):
+        raise TypeError("No ordinary attribute storage")
+    return object.__getattribute__(obj, "__dict__")
+
+
+def _walk(obj, parts, where):
+    for i, part in enumerate(parts):
+        try:
+            if type(obj) is dict:
+                obj = obj[part]
+            else:
+                value = inspect.getattr_static(obj, part)
+                if _storage(obj)[part] is not value:
+                    raise AttributeError(part)
+                obj = value
+        except (AttributeError, KeyError, TypeError):
+            raise WiringError("path", where, i) from None
+    return obj
+
+
+def _method(owner, attr, where):
+    try:
+        raw = inspect.getattr_static(owner, attr)
+        storage = _storage(owner)
+    except (AttributeError, TypeError):
+        raise WiringError("target", where) from None
+    if inspect.getattr_static(type(owner), "__getattribute__") is not object.__getattribute__:
+        raise WiringError("target", where)
+    func = raw.__func__ if type(raw) is MethodType else raw
+    if inspect.getattr_static(func, "__wrapped__", None) is not None:
+        raise WiringError("wrapped", where)
+    if attr in storage:
+        if not isinstance(raw, MethodType) or raw.__self__ is not owner:
+            raise WiringError("target", where)
+        method = raw
+    elif inspect.isfunction(raw):
+        method = MethodType(raw, owner)
+    else:
+        raise WiringError("target", where)
+    if (
+        inspect.iscoroutinefunction(method)
+        or inspect.isgeneratorfunction(method)
+        or inspect.isasyncgenfunction(method)
+    ):
+        raise WiringError("target", where)
+    return method, storage
+
+
+def _wrap(session, method, name, spec, actor, where, report):
+    try:
+        signature = inspect.signature(method, follow_wrapped=False)
+    except (ValueError, TypeError):
+        raise WiringError("arguments", where) from None
+    resource = spec["resource_arg"]
+    caller = spec.get("actor_arg")
+    for arg in (resource, caller):
+        if arg and (
+            arg not in signature.parameters
+            or signature.parameters[arg].kind
+            in (inspect.Parameter.VAR_KEYWORD, inspect.Parameter.VAR_POSITIONAL)
+        ):
+            raise WiringError("arguments", where)
+
+    def context(*args, **kwargs):
+        try:
+            bound = signature.bind(*args, **kwargs)
+            bound.apply_defaults()
+        except TypeError:
+            report(WiringError("arguments", where))
+            raise
+        values = bound.arguments
+        return {"actor": values[caller] if caller else actor, "resource": values[resource]}
+
+    def key(result):
+        try:
+            return _walk(result, spec["result_key"].split("."), where)
+        except WiringError as error:
+            report(WiringError("result", where, error.segment))
+            raise
+
+    return session.observe_tool(
+        method, name=name, context=context, key=key if "result_key" in spec else None
+    )
+
+
+def install(get, session, wiring, undo, report):
+    intent = wiring["intent"]
+    values = {}
+    for field in ("actor", "resource", "request"):
+        spec = intent[field]
+        obj = _fixture(get, spec, field)
+        values[field] = _walk(obj, spec["path"].split(".") if "path" in spec else [], field)
+    try:
+        session.name({intent[field]["name"]: values[field] for field in ("actor", "resource")})
+        session.intent(**values)
+    except (TypeError, ValueError):
+        raise WiringError("intent", "intent") from None
+    for index, (name, spec) in enumerate(wiring["methods"].items()):
+        where = f"m{index}"
+        obj = _fixture(get, spec, where)
+        *parts, attr = spec["patch"].split(".")
+        owner = _walk(obj, parts, where)
+        method, storage = _method(owner, attr, where)
+        wrapper = _wrap(session, method, name, spec, values["actor"], where, report)
+        # Only restore a pre-existing instance attribute when one actually existed.
+        # Restoring a bound method with setattr would shadow future class changes.
+        if attr in storage:
+            undo.callback(storage.__setitem__, attr, storage[attr])
+        else:
+            undo.callback(storage.pop, attr, None)
+        try:
+            setattr(owner, attr, wrapper)
+        except Exception:
+            # A host may raise its own validation exception, even after partial mutation.
+            raise WiringError("target", where) from None
+        if storage.get(attr) is not wrapper or inspect.getattr_static(owner, attr) is not wrapper:
+            raise WiringError("target", where)
