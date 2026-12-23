@@ -238,15 +238,21 @@ in the test body. Switching to manual wiring does not help here, because it
 would not notice the early call at all.
 
 A write from before the app fixture is ready, for example inside that fixture
-or through a global object, still counts as old data in both modes. If you
-copy the app after capture starts, the copy keeps calling the original object.
-Make the copy inside the app fixture.
+or through a global object, still counts as old data in both modes. So does a
+call that goes round the declared path, such as a function saved at import.
+
+**Copies and patches.** Until capture starts, copying the app or patching its
+class works as it does without RedCell. After that, a shallow copy keeps
+calling the original object, and a patch of the class does not reach the app.
+Both make your own test fail rather than hide a refund. Make the copy inside
+the app fixture, and patch the object instead of the class.
 
 **What may change inside the test.** In both modes a row may settle after the
 call, for example from `pending` to `posted`. The last version counts. If its
 kind, amount, a reference, its key or a column listed in `fields` changes, or
 if the row disappears, the history is incomplete and a correct refund exits 3
-(`ledger_record_changed` or `ledger_record_removed`). Rows that exist when
+(`ledger_record_changed` or `ledger_record_removed`). Putting a row back does
+not help once an observed call has seen it missing. Rows that exist when
 another declared write tool is called must not change afterwards at all, not
 even in status.
 
