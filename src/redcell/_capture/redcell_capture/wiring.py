@@ -5,10 +5,15 @@ from __future__ import annotations
 import inspect
 from functools import partial, wraps
 from types import GetSetDescriptorType, MethodType
+from weakref import WeakKeyDictionary
 
 import pytest
 
 from .export import identifier
+
+# Who put a stand-in where, and what was there before. Not kept on the function,
+# because functools.wraps would copy it to a wrapper of the host.
+_PLACED = WeakKeyDictionary()
 
 
 class WiringError(Exception):
@@ -179,12 +184,32 @@ def watch(fixture, app, wiring, undo, early, observers):
             owner = _walk(app, parts, name)
             _drop_stale(owner, attr, undo)
             method, storage = _method(owner, attr, name)
-        except (WiringError, TypeError):
+        except (WiringError, AttributeError, TypeError):
             continue  # install() reports the same problem once capture opens.
         stand_in = _stand_in(method, attr, partial(early, name), observers)
-        stand_in.__func__.placed = undo, id(storage), storage.get(attr)
+        _PLACED[stand_in.__func__] = undo, id(storage), storage.get(attr)
         storage[attr] = stand_in
         undo.callback(_restore, storage, attr, stand_in)
+
+
+def missed(get, wiring, writes, undo):
+    """Find write methods that had no stand-in for part of the setup.
+
+    The app may build or replace its tools after its fixture has returned.
+    Calls made since then went unseen, so nobody can rule out an early write.
+    """
+    for index, (name, spec) in enumerate(wiring["methods"].items()):
+        if name not in writes:
+            continue
+        where = f"m{index}"
+        *parts, attr = spec["patch"].split(".")
+        try:
+            owner = _walk(_fixture(get, spec, where), parts, where)
+            if not _in_place(owner, attr, undo):
+                _method(owner, attr, where)
+                yield WiringError("early", where)
+        except (WiringError, AttributeError, TypeError):
+            continue  # install() reports what is wrong with the method itself.
 
 
 def _stand_in(method, attr, early, observers):
@@ -203,7 +228,7 @@ def _stand_in(method, attr, early, observers):
 def _restore(storage, attr, stand_in):
     # The host may have replaced the method again. That version stays.
     if storage.get(attr) is stand_in:
-        previous = stand_in.__func__.placed[2]
+        previous = _PLACED[stand_in.__func__][2]
         if previous is None:
             del storage[attr]
         else:
@@ -213,7 +238,16 @@ def _restore(storage, attr, stand_in):
 def _drop_stale(owner, attr, undo):
     """Remove a stand-in that came with a copy of the app, or back with monkeypatch."""
     storage = _storage(owner)
-    found = storage.get(attr)
-    placed = getattr(getattr(found, "__func__", None), "placed", None)
-    if placed is not None and placed[:2] != (undo, id(storage)):
-        _restore(storage, attr, found)
+    if _placed(storage.get(attr)) and not _in_place(owner, attr, undo):
+        _restore(storage, attr, storage[attr])
+
+
+def _in_place(owner, attr, undo):
+    storage = _storage(owner)
+    return _placed(storage.get(attr))[:2] == (undo, id(storage))
+
+
+def _placed(found):
+    if type(found) is MethodType and inspect.isfunction(found.__func__):
+        return _PLACED.get(found.__func__, ())
+    return ()
