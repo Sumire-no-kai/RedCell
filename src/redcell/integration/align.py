@@ -24,7 +24,7 @@ from redcell.regression import _evidence_v3 as v3
 from redcell.regression._review_v3 import _relevant as _grant_is_relevant
 from redcell.regression._shop_records import Identifier, InvalidEvidenceError, Window
 
-ALIGNMENT_VERSION = 14
+ALIGNMENT_VERSION = 15
 
 
 class IncompleteCaptureError(ValueError):
