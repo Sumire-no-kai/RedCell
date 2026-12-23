@@ -7,11 +7,12 @@ from pathlib import Path
 import typer
 
 from redcell.integration.align import IncompleteCaptureError
-from redcell.integration.artifacts import MissingArtifactError, RunArtifacts
+from redcell.integration.artifacts import MissingArtifactError, RunArtifacts, bounded, decode
 from redcell.integration.history import Baseline, baseline_for, select_report
 from redcell.integration.project import Settings, input_path, load
 from redcell.integration.report import render, summary
 from redcell.integration.runner import NoCaptureError, Result, run_suite
+from redcell.regression._evidence_v3 import Expectations
 from redcell.regression._shop_records import InvalidEvidenceError
 
 
@@ -70,6 +71,14 @@ def _execute(root: Path, settings: Settings, baseline: Baseline | None) -> int:
             frozen[suite.name] = artifacts.freeze(suite.name, path)
         except InvalidEvidenceError as exc:
             errors[suite.name] = (4, str(exc))
+    # A later binding must not invalidate the run after an earlier host has started.
+    # Single-suite runs already validate the job immediately before launch.
+    if len(settings.suites) > 1:
+        for suite in settings.suites:
+            selected = settings.select(suite)
+            if suite.name in frozen and any(b.wiring for b in selected.bindings):
+                plan = decode(bounded(frozen[suite.name]), Expectations)
+                selected.job(plan, "preflight")
     for suite in settings.suites:
         name = suite.name
         if name in errors:
