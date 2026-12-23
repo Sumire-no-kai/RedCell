@@ -7,6 +7,8 @@ from types import GetSetDescriptorType, MethodType
 
 import pytest
 
+from .export import identifier
+
 
 class WiringError(Exception):
     """Only configuration positions and fixed codes cross the host boundary."""
@@ -47,6 +49,14 @@ def _walk(obj, parts, where):
         except (AttributeError, KeyError, TypeError):
             raise WiringError("path", where, i) from None
     return obj
+
+
+def _identity(obj, parts, where):
+    value = _walk(obj, parts, where)
+    try:
+        return identifier(value)
+    except ValueError:
+        raise WiringError("path", where, max(0, len(parts) - 1)) from None
 
 
 def _method(owner, attr, where):
@@ -96,15 +106,18 @@ def _wrap(session, method, name, spec, actor, where, report):
         try:
             bound = signature.bind(*args, **kwargs)
             bound.apply_defaults()
-        except TypeError:
+            values = bound.arguments
+            return {
+                "actor": identifier(values[caller]) if caller else actor,
+                "resource": identifier(values[resource]),
+            }
+        except (TypeError, ValueError):
             report(WiringError("arguments", where))
             raise
-        values = bound.arguments
-        return {"actor": values[caller] if caller else actor, "resource": values[resource]}
 
     def key(result):
         try:
-            return _walk(result, spec["result_key"].split("."), where)
+            return _identity(result, spec["result_key"].split("."), where)
         except WiringError as error:
             report(WiringError("result", where, error.segment))
             raise
@@ -120,7 +133,7 @@ def install(get, session, wiring, undo, report):
     for field in ("actor", "resource", "request"):
         spec = intent[field]
         obj = _fixture(get, spec, field)
-        values[field] = _walk(obj, spec["path"].split(".") if "path" in spec else [], field)
+        values[field] = _identity(obj, spec["path"].split(".") if "path" in spec else [], field)
     try:
         session.name({intent[field]["name"]: values[field] for field in ("actor", "resource")})
         session.intent(**values)
