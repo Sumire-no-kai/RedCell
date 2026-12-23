@@ -12,7 +12,7 @@ import pytest
 
 from .export import identifier
 
-# The host's function behind each stand-in. Not kept on the stand-in itself,
+# What the host had in the place of each function of ours. Not kept on ours,
 # because functools.wraps would copy it to a wrapper of the host.
 _ORIGINALS = WeakKeyDictionary()
 
@@ -70,17 +70,22 @@ def _function(raw):
     return raw.__func__ if type(raw) is MethodType else raw
 
 
+def _original(func):
+    return _ORIGINALS.get(func, func) if inspect.isfunction(func) else func
+
+
 def _method(owner, attr, where):
     try:
         raw = inspect.getattr_static(owner, attr)
         storage = _storage(owner)
     except (AttributeError, TypeError):
         raise WiringError("target", where) from None
-    if inspect.getattr_static(type(owner), "__getattribute__") is not object.__getattribute__:
+    lookup = inspect.getattr_static(type(owner), "__getattribute__")
+    if _original(lookup) is not object.__getattribute__:
         raise WiringError("target", where)
     found = _function(raw)
     # The host may have kept a stand-in and put it back, for example with monkeypatch.
-    func = _ORIGINALS.get(found, found) if inspect.isfunction(found) else found
+    func = _original(found)
     if inspect.getattr_static(func, "__wrapped__", None) is not None:
         raise WiringError("wrapped", where)
     if attr in storage:
@@ -234,6 +239,7 @@ class StandIns:
             gap = self._early(where) if name in self._writes else None
             self._current[target] = stand_in
             self._gaps[target] = _reference(owner), gap
+            self._watch_lookups(type(owner))
             if gap and _same(self._called.get(target), owner):
                 # The app is a copy that was already used while it was prepared.
                 self._errors.add(gap)
@@ -281,6 +287,31 @@ class StandIns:
         put(attr, stand_in)
         self._undo.callback(_put_back, vars(home).get, put, attr, stand_in, method.__func__)
         return stand_in
+
+    def _watch_lookups(self, cls):
+        """Notice a version of the host's own that setup uses and then removes again.
+
+        Such a version never reaches the stand-in, and nothing is left of it when
+        capture opens. The host still gets exactly what it looked up.
+        """
+        name = "__getattribute__"
+        if name in vars(cls):  # Ours. _method() accepts no other.
+            return
+
+        def lookup(obj, attr):
+            value = object.__getattribute__(obj, attr)
+            stand_in = self._current.get((id(obj), attr))
+            if stand_in is not None and _function(value) is not stand_in:
+                self._unobserved(obj, attr)
+            return value
+
+        try:
+            type.__setattr__(cls, name, lookup)
+        except TypeError:
+            return  # Python does not let anyone change a built-in class.
+        _ORIGINALS[lookup] = object.__getattribute__
+        remove = partial(type.__delattr__, cls)
+        self._undo.callback(_put_back, vars(cls).get, lambda n, _: remove(n), name, lookup, None)
 
     def stand_in(self, func, attr):
         @wraps(func)
