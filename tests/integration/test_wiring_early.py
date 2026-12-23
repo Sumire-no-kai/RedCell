@@ -19,6 +19,7 @@ suite="refund"
 case_id="next"
 test="test_host.py::test_next"
 """
+FIND = "    def find(self, order, user): return len(self.rows)\n"
 LOOKUP = '"jobs.list"={fixture="shop",patch="tools.find",resource_arg="order",actor_arg="user"}\n'
 # Every one of these reaches the app without naming it as a fixture parameter.
 CALLERS = {
@@ -179,13 +180,14 @@ def counted(shop):
     assert result.exit_code == 3 and "wiring_target" in result.output
 
 
-def two_tests(tmp_path, monkeypatch, host):
+def two_tests(tmp_path, monkeypatch, host, second=WIRING):
     prepare(tmp_path, monkeypatch, host)
     plan = json.loads(Path("plan.json").read_text())
     case = plan["cases"][0]
     plan["cases"].append(dict(case, operation_id="R8", request_ref="req-8", case_id="next"))
     Path("plan.json").write_text(json.dumps(plan))
-    CONFIG.write_text(CONFIG.read_text() + SECOND + WIRING)
+    text = CONFIG.read_text().replace("[tools]\n", '[tools]\n"jobs.other"="refund"\n', 1)
+    CONFIG.write_text(text + SECOND + second)
     return observed()
 
 
@@ -325,11 +327,11 @@ def test_rewriting_a_column_chosen_for_checking_is_a_gap(tmp_path, monkeypatch, 
     ("how", "seed"),
     [
         ("copy.copy", False),
+        ("copy.copy", True),
         ("copy.deepcopy", False),
         ("copy.deepcopy", True),
-        # What the final definition writes to a pickled copy before returning it
-        # stays old data, like any write from inside the app's own fixture.
         ("lambda s: pickle.loads(pickle.dumps(s))", False),
+        ("lambda s: pickle.loads(pickle.dumps(s))", True),
     ],
 )
 def test_extension_may_return_a_copy_of_the_app(tmp_path, monkeypatch, scope, how, seed):
@@ -413,7 +415,10 @@ USE = "app.tools.post(app.args['order'], app.user)"
         (False, f"{BUILD}; {USE}", 3),
         (True, BUILD, 3),
         (True, f"{BUILD}; {USE}", 3),
-        (True, "app.tools.post = types.MethodType(Tools.post, app.tools)", 3),
+        (True, "app.tools.post = types.MethodType(own, app.tools)", 3),
+        # What the class holds at this moment is watched too.
+        (True, "app.tools.post = types.MethodType(Tools.post, app.tools)", 0),
+        (True, f"app.tools.post = types.MethodType(Tools.post, app.tools); {USE}", 3),
         (True, "app.lookup = Tools(app)", 0),  # another object does not matter
     ],
 )
@@ -425,6 +430,7 @@ def test_method_that_appears_during_setup_is_a_gap(tmp_path, monkeypatch, built,
 class Tools:
     def __init__(self, app): self.app = app
     def post(self, order, user, grant=None): return self.app.post(order, user, grant)
+def own(self, order, user, grant=None): return self.app.post(order, user, grant)
 @pytest.fixture(scope="session", autouse=True)
 def started(shop):
     app = shop
@@ -479,3 +485,370 @@ def test_next(shop):
     result = two_tests(tmp_path, monkeypatch, host)
     assert "pytest=0" in result.output and result.exit_code == 3, result.output
     assert "wiring_wrapped" in result.output
+
+
+@pytest.mark.parametrize("own", [False, True])
+@pytest.mark.parametrize("how", ["copy.copy", "copy.deepcopy"])
+def test_copy_made_during_setup_writes_where_the_host_expects(tmp_path, monkeypatch, own, how):
+    # A shallow copy shares a method that is stored on the object itself, and
+    # that method stays bound to the parent. RedCell must not change either case.
+    base = HOST.split("def test_order(")[0]
+    if own:
+        base = base.replace(
+            "    return Shop()",
+            "    from types import MethodType\n"
+            "    app = Shop()\n    app.post = MethodType(Shop.post, app)\n    return app",
+        )
+    host = f"""
+import copy
+from pathlib import Path
+import pytest
+@pytest.fixture
+def shop(shop):
+    app = {how}(shop)
+    app.rows = []
+    {POST}
+    with Path("rows").open("a") as log: log.write(f"{{len(shop.rows)}}{{len(app.rows)}} ")
+    return app
+def test_order(shop): shop.post(shop.args["order"], shop.user)
+"""
+    prepare(tmp_path, monkeypatch, host)
+    Path("conftest.py").write_text(base)
+    CONFIG.write_text(CONFIG.read_text().replace('patch="tools.post"', 'patch="post"'))
+    raw = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q"])
+    result = observed()
+    plain, captured = Path("rows").read_text().split()
+    assert raw.returncode == 0 and "pytest=0" in result.output, result.output
+    assert plain == captured == ("10" if own and how == "copy.copy" else "01")
+    assert result.exit_code == 3 and "wiring_early" in result.output
+
+
+@pytest.mark.parametrize("extra", [False, True])
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("name", ["jobs.create", "jobs.other"])
+def test_second_test_may_declare_the_method_under_another_name(
+    tmp_path, monkeypatch, extra, cached, name
+):
+    host = (
+        SHARED.split("def test_order(")[0]
+        + f"""
+@pytest.fixture(scope="session")
+def tool(shop): return shop.post
+@pytest.fixture
+def late(request):
+    app = request.getfixturevalue("sh" + "op")
+    post = request.getfixturevalue("to" + "ol") if {cached} else app.post
+    if {extra}: post(app.args["order"], app.user)
+def test_order(shop, tool): shop.post(shop.args["order"], shop.user)
+def test_next(late, shop, tool): tool(shop.args["order"], shop.user)
+"""
+    )
+    result = two_tests(tmp_path, monkeypatch, host, WIRING.replace("jobs.create", name))
+    assert "pytest=0" in result.output, result.output
+    assert result.exit_code == (3 if extra else 0), result.output
+    assert ("wiring_early.node-2.m0" in result.output) is extra
+
+
+@pytest.mark.parametrize("when", ["setup", "body"])
+def test_kept_method_that_the_second_test_does_not_declare_is_a_gap(tmp_path, monkeypatch, when):
+    # Nothing observes this call, and its row is gone before the next snapshot.
+    use = 'shop.kept(shop.args["order"], shop.user); shop.rows.pop()'
+    host = (
+        SHARED.split("def test_order(")[0]
+        + f"""
+class Other:
+    def __init__(self, app): self.app = app
+    def send(self, order, user, grant=None): return Shop.post(self.app, order, user)
+@pytest.fixture(scope="session", autouse=True)
+def keep(shop): shop.kept = shop.post; shop.other = Other(shop)
+@pytest.fixture
+def before(request):
+    shop = request.getfixturevalue("sh" + "op")
+    if {when == "setup"}: {use}
+def test_order(shop): shop.post(shop.args["order"], shop.user)
+def test_next(before, shop):
+    if {when == "body"}: {use}
+    shop.other.send(shop.args["order"], shop.user)
+"""
+    )
+    second = WIRING.replace("jobs.create", "jobs.other").replace("tools.post", "other.send")
+    result = two_tests(tmp_path, monkeypatch, host, second)
+    assert "pytest=0" in result.output, result.output
+    assert result.exit_code == 3 and "late_call" in result.output, result.output
+
+
+def test_kept_method_can_be_wrapped_by_hand_in_the_second_test(tmp_path, monkeypatch):
+    host = (
+        SHARED.split("def test_order(")[0]
+        + """
+from types import SimpleNamespace
+@pytest.fixture(scope="session")
+def agent(shop): return SimpleNamespace(tool=shop.post)
+@pytest.fixture
+def by_hand(redcell_session, shop, agent):
+    s, tool = redcell_session, agent.tool
+    s.name({"buyer-a": shop.user, "order-7": shop.args["order"]})
+    s.intent(actor=shop.user, resource=shop.args["order"], request=shop.request_id)
+    agent.tool = s.observe_tool(tool, name="jobs.create", key=lambda r: r["ref"],
+        context=lambda order, user, grant=None: dict(actor=user, resource=order))
+    yield
+    agent.tool = tool
+def test_order(shop, agent): agent.tool(shop.args["order"], shop.user)
+def test_next(by_hand, shop, agent): agent.tool(shop.args["order"], shop.user)
+"""
+    )
+    result = two_tests(tmp_path, monkeypatch, host, "")
+    assert "pytest=0" in result.output and result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize(
+    ("place", "scope"),
+    [
+        ("extension", "session"),
+        ("extension", "function"),
+        ("fixture", "session"),
+        ("fixture", "function"),
+        ("class", "session"),
+    ],
+)
+@pytest.mark.parametrize("forbidden", [False, True])
+def test_forwarding_wrapper_of_the_host_runs_once(tmp_path, monkeypatch, place, scope, forbidden):
+    # Without functools.wraps, the wrapper is a plain method and can be declared.
+    base = (SHARED if scope == "session" else HOST).split("def test_order(")[0]
+    before, receiver, after = {
+        "class": ("Shop.post", "self, ", "Shop.post = post\n    yield\n    Shop.post = real"),
+        "fixture": ("shop.post", "", "shop.post = MethodType(post, shop)"),
+        "extension": ("shop.post", "", "shop.post = MethodType(post, shop)\n    return shop"),
+    }[place]
+    header = "def shop(shop):" if place == "extension" else "def metrics(shop):"
+    host = f"""
+from pathlib import Path
+from types import MethodType
+import pytest
+from conftest import Shop
+@pytest.fixture(scope="{scope}", autouse=True)
+{header}
+    real = {before}
+    def post(self, order, user, grant=None):
+        with Path("log").open("a") as log: log.write("x")
+        return real({receiver}order, user, grant)
+    {after}
+def test_order(shop):
+    assert shop.post(shop.args["order"], shop.user)["ref"] == "0"
+    assert len(shop.rows) == 1 and Path("log").read_text() == "x"
+"""
+    prepare(tmp_path, monkeypatch, host, forbidden=forbidden)
+    Path("conftest.py").write_text(base)
+    result = observed()
+    assert "pytest=0" in result.output, result.output
+    # A wider fixture swaps the method while nobody watches the new one.
+    blind = place != "extension" and scope == "session"
+    assert ("wiring_early" in result.output) is blind, result.output
+    assert result.exit_code == (1 if forbidden else 3 if blind else 0), result.output
+
+
+def test_patch_of_the_class_during_setup_takes_effect_at_once(tmp_path, monkeypatch):
+    host = (
+        SHARED.split("def test_order(")[0]
+        + """
+@pytest.fixture(scope="session", autouse=True)
+def offline(shop):
+    kept = shop.post
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Shop, "post", lambda self, order, user: "offline")
+        assert shop.post("order", "user") == Shop().post("order", "user") == "offline"
+        assert not shop.rows
+        yield
+    assert Shop().post("order", "user") == {"ref": "0"}
+    assert kept("order", "user") == {"ref": "0"}
+def test_order(shop): assert shop.post(shop.args["order"], shop.user) == "offline"
+"""
+    )
+    prepare(tmp_path, monkeypatch, host)
+    result = observed()
+    # The host's fake makes no refund, so the planned one is missing.
+    assert "pytest=0" in result.output and result.exit_code == 1, result.output
+    assert "wiring_early" in result.output
+
+
+def test_other_objects_of_the_same_class_are_left_alone(tmp_path, monkeypatch):
+    host = (
+        SHARED.split("def test_order(")[0]
+        + """
+ORIGINAL = Shop.post
+@pytest.fixture(scope="session", autouse=True)
+def seeded(shop):
+    other = Shop()
+    assert other.post("order", "user") == {"ref": "0"} and len(other.rows) == 1
+def test_order(shop):
+    assert Shop.post is ORIGINAL and "post" not in vars(Shop())
+    shop.post(shop.args["order"], shop.user)
+"""
+    )
+    prepare(tmp_path, monkeypatch, host)
+    result = observed()
+    assert result.exit_code == 0 and "attempts=1 ledger=1" in result.output, result.output
+
+
+@pytest.mark.parametrize("manual", [False, True])
+@pytest.mark.parametrize("old", [False, True])
+@pytest.mark.parametrize("seen", [False, True])
+def test_row_that_was_seen_missing_cannot_be_put_back(tmp_path, monkeypatch, manual, old, seen):
+    host = HOST.replace("    def post(", FIND + "    def post(")
+    if old:
+        host = host.replace(
+            "    return Shop()", '    app = Shop()\n    app.post("old", "old")\n    return app'
+        )
+        host = host.replace("    assert shop.post(", "    late = lambda: shop.post(")
+    if manual:
+        look = "manual.observe_tool(shop.find, name='jobs.list', context=lambda order, user: "
+        look += "dict(actor=user, resource=order))"
+        host = host.replace(
+            "            actor=user, resource=order, authorization_ref=grant))\n",
+            "            actor=user, resource=order, authorization_ref=grant))\n    return s\n",
+        )
+        host = host.replace("def test_order(shop):", "def test_order(shop, manual):")
+        host += f"    shop.find = {look}\n"
+    host += f"""
+    args = shop.args["order"], shop.user
+    kept = shop.rows.pop()
+    if {seen}: assert shop.find(*args) == 0
+    shop.rows.append(kept)
+"""
+    if old:
+        host += '    assert late()["ref"] == "1"\n'
+        host = host.replace('["ref"] == "0"\n', "\n", 1)
+    prepare(tmp_path, monkeypatch, host, manual=manual)
+    CONFIG.write_text(CONFIG.read_text() + ("" if manual else LOOKUP))
+    result = observed()
+    assert "pytest=0" in result.output and "ledger=1" in result.output, result.output
+    assert ("ledger_record_removed" in result.output) is seen
+    assert result.exit_code == (3 if seen else 0), result.output
+
+
+@pytest.mark.parametrize("missing", ["entry", "return"])
+def test_every_read_of_a_write_call_checks_for_missing_rows(tmp_path, monkeypatch, missing):
+    host = HOST.replace(
+        '        return {"ref": ref}',
+        """        if len(self.rows) == 1: self.kept = self.rows[0]
+        elif MISSING == "return": self.rows.pop(0)
+        return {"ref": ref}""",
+    ).replace(
+        "        ref = str(len(self.rows))",
+        """        first = not hasattr(self, "kept")
+        if not first and MISSING == "entry": self.rows.append(self.kept)
+        ref = str(len(self.rows))""",
+    )
+    host = (
+        f"MISSING = {missing!r}\n"
+        + host
+        + """
+    if MISSING == "entry": shop.rows.clear()
+    assert shop.post(shop.args["order"], shop.user)["ref"] == "1"
+    if MISSING == "return": shop.rows.insert(0, shop.kept)
+    assert [row["id"] for row in shop.rows] == ["0", "1"]
+"""
+    )
+    prepare(tmp_path, monkeypatch, host)
+    result = observed()
+    assert "pytest=0" in result.output, result.output
+    assert "ledger_record_removed" in result.output, result.output
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_lookup_after_normal_cleanup_is_no_gap(tmp_path, monkeypatch, manual):
+    host = HOST.replace("    def post(", FIND + "    def post(")
+    host += """
+@pytest.fixture(autouse=True)
+def clean(shop):
+    yield
+    shop.rows.clear()
+    assert shop.find(shop.args["order"], shop.user) == 0
+"""
+    prepare(tmp_path, monkeypatch, host, manual=manual)
+    CONFIG.write_text(CONFIG.read_text() + ("" if manual else LOOKUP))
+    result = observed()
+    assert result.exit_code == 0 and "ledger=1" in result.output, result.output
+
+
+@pytest.mark.parametrize("extra", [False, True])
+def test_kept_method_that_writes_after_the_last_test_is_a_gap(tmp_path, monkeypatch, extra):
+    host = (
+        SHARED.split("def test_order(")[0]
+        + f"""
+@pytest.fixture(scope="session")
+def tool(shop):
+    post = shop.post
+    yield post
+    if {extra}: post(shop.args["order"], shop.user)
+def test_order(shop, tool): tool(shop.args["order"], shop.user)
+"""
+    )
+    prepare(tmp_path, monkeypatch, host)
+    result = observed()
+    assert result.exit_code == (3 if extra else 0), result.output
+    assert ("late_call" in result.output) is extra and "attempts=1" in result.output
+
+
+def test_intent_fixture_that_writes_is_a_gap(tmp_path, monkeypatch):
+    # Only capture asks for this fixture, after the opening snapshot.
+    host = (
+        HOST
+        + """
+@pytest.fixture
+def case(shop):
+    shop.post(shop.args["order"], shop.user)
+    shop.rows.clear()
+    return shop
+"""
+    )
+    prepare(tmp_path, monkeypatch, host)
+    text = CONFIG.read_text()
+    CONFIG.write_text(text.replace('request = {fixture="shop"', 'request = {fixture="case"'))
+    result = observed()
+    assert result.exit_code == 3 and "wiring_early" in result.output, result.output
+
+
+@pytest.mark.parametrize("undone", [False, True])
+def test_replacement_made_during_capture_behaves_as_without_it(tmp_path, monkeypatch, undone):
+    # Pytest undoes monkeypatch only after capture has closed.
+    change = 'monkeypatch.setattr(shop, "post", post)' if undone else "shop.post = post"
+    host = (
+        SHARED.split("def test_order(")[0]
+        + f"""
+import types
+@pytest.fixture(autouse=True)
+def logged(monkeypatch, shop):
+    real = shop.post
+    def post(self, order, user, grant=None):
+        with Path("log").open("a") as log: log.write("x")
+        return real(order, user, grant)
+    post = types.MethodType(post, shop)
+    {change}
+def test_order(shop): shop.post(shop.args["order"], shop.user)
+def test_next(shop):
+    shop.post(shop.args["order"], shop.user)
+    # The replacement of the first test stays unless the host takes it back.
+    assert Path("log").read_text() == "x" * {2 if undone else 3} and len(shop.rows) == 2
+"""
+    )
+    result = two_tests(tmp_path, monkeypatch, host)
+    assert "pytest=0" in result.output and result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize("extra", [False, True])
+def test_method_kept_during_capture_is_observed_in_the_next_test(tmp_path, monkeypatch, extra):
+    host = (
+        SHARED.split("def test_order(")[0]
+        + f"""
+KEPT = []
+@pytest.fixture(autouse=True)
+def keep(shop): KEPT.append(shop.post)
+def test_order(shop): KEPT[0](shop.args["order"], shop.user)
+def test_next(shop):
+    KEPT[0](shop.args["order"], shop.user)
+    if {extra}: KEPT[0](shop.args["order"], shop.user)
+"""
+    )
+    result = two_tests(tmp_path, monkeypatch, host)
+    assert "pytest=0" in result.output and result.exit_code == int(extra), result.output

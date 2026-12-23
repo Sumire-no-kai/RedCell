@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import inspect
+from contextlib import ExitStack
 from functools import partial, wraps
 from types import GetSetDescriptorType, MethodType
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, ref
 
 import pytest
 
 from .export import identifier
 
-# Who put a stand-in where, and what was there before. Not kept on the function,
+# The host's function behind each stand-in. Not kept on the stand-in itself,
 # because functools.wraps would copy it to a wrapper of the host.
-_PLACED = WeakKeyDictionary()
+_ORIGINALS = WeakKeyDictionary()
 
 
 class WiringError(Exception):
@@ -65,6 +66,10 @@ def _identity(obj, parts, where):
         raise WiringError("path", where, max(0, len(parts) - 1)) from None
 
 
+def _function(raw):
+    return raw.__func__ if type(raw) is MethodType else raw
+
+
 def _method(owner, attr, where):
     try:
         raw = inspect.getattr_static(owner, attr)
@@ -73,15 +78,17 @@ def _method(owner, attr, where):
         raise WiringError("target", where) from None
     if inspect.getattr_static(type(owner), "__getattribute__") is not object.__getattribute__:
         raise WiringError("target", where)
-    func = raw.__func__ if type(raw) is MethodType else raw
+    found = _function(raw)
+    # The host may have kept a stand-in and put it back, for example with monkeypatch.
+    func = _ORIGINALS.get(found, found) if inspect.isfunction(found) else found
     if inspect.getattr_static(func, "__wrapped__", None) is not None:
         raise WiringError("wrapped", where)
     if attr in storage:
         if not isinstance(raw, MethodType) or raw.__self__ is not owner:
             raise WiringError("target", where)
-        method = raw
+        method = raw if func is found else MethodType(func, owner)
     elif inspect.isfunction(raw):
-        method = MethodType(raw, owner)
+        method = MethodType(func, owner)
     else:
         raise WiringError("target", where)
     if (
@@ -133,7 +140,7 @@ def _wrap(session, method, name, spec, actor, where, report):
     )
 
 
-def install(get, session, wiring, undo, report, observers=None):
+def install(get, session, wiring, undo, report, stand_ins):
     intent = wiring["intent"]
     values = {}
     for field in ("actor", "resource", "request"):
@@ -145,6 +152,9 @@ def install(get, session, wiring, undo, report, observers=None):
         session.intent(**values)
     except (TypeError, ValueError):
         raise WiringError("intent", "intent") from None
+    # Every host fixture that capture needs has now run.
+    stand_ins.missed(get)
+    stand_ins.stop()
     for index, (name, spec) in enumerate(wiring["methods"].items()):
         where = f"m{index}"
         obj = _fixture(get, spec, where)
@@ -152,102 +162,169 @@ def install(get, session, wiring, undo, report, observers=None):
         owner = _walk(obj, parts, where)
         method, storage = _method(owner, attr, where)
         wrapper = _wrap(session, method, name, spec, values["actor"], where, report)
+        # The host may keep what it finds here for longer than this test, so it gets
+        # a stand-in and not the wrapper of a single capture.
+        stand_in = MethodType(stand_ins.stand_in(method.__func__, attr), owner)
         # Only restore a pre-existing instance attribute when one actually existed.
         # Restoring a bound method with setattr would shadow future class changes.
-        if attr in storage:
-            undo.callback(storage.__setitem__, attr, storage[attr])
-        else:
-            undo.callback(storage.pop, attr, None)
+        own = method if attr in storage else None
         try:
-            setattr(owner, attr, wrapper)
+            setattr(owner, attr, stand_in)
+            placed = storage[attr] is stand_in is inspect.getattr_static(owner, attr)
         except Exception:
             # A host may raise its own validation exception, even after partial mutation.
-            raise WiringError("target", where) from None
-        if storage.get(attr) is not wrapper or inspect.getattr_static(owner, attr) is not wrapper:
+            placed = False
+        if not placed:
+            _reset(storage, attr, own)
             raise WiringError("target", where)
-        if observers is not None:
-            observers[id(storage), attr] = wrapper
-            undo.callback(observers.pop, (id(storage), attr), None)
+        undo.callback(_put_back, storage.get, partial(_reset, storage), attr, stand_in, own)
+        stand_ins.observers[id(owner), attr] = method.__func__, wrapper
+        undo.callback(stand_ins.observers.pop, (id(owner), attr), None)
 
 
-def watch(fixture, app, wiring, undo, early, observers):
-    """Stand in for the declared methods until capture opens, and report earlier calls.
+class StandIns:
+    """Cover the declared methods until capture opens, and report calls made before.
 
-    An agent or client may keep the stand-in for longer than one test. It always
-    forwards to the capture that is open at that moment.
+    A stand-in sits where the host keeps the method, on the class or on the
+    object. Copies, kept references and host patches then act as they would
+    without it. An agent or client may keep one for longer than one test, so it
+    looks up what applies to its object at the moment of the call.
     """
-    for name, spec in wiring["methods"].items():
-        if spec["fixture"] != fixture:
-            continue
-        *parts, attr = spec["patch"].split(".")
-        try:
-            owner = _walk(app, parts, name)
-            _drop_stale(owner, attr, undo)
-            method, storage = _method(owner, attr, name)
-        except (WiringError, AttributeError, TypeError):
-            continue  # install() reports the same problem once capture opens.
-        stand_in = _stand_in(method, attr, partial(early, name), observers)
-        _PLACED[stand_in.__func__] = undo, id(storage), storage.get(attr)
-        storage[attr] = stand_in
-        undo.callback(_restore, storage, attr, stand_in)
 
+    def __init__(self, writes, errors, by_hand):
+        self._writes = writes
+        self._errors = errors
+        self._by_hand = by_hand
+        self.observers = {}  # target -> the function that capture wraps, and its wrapper
+        self._gaps = {}  # target -> its object, and what a call without observer means
+        self._called = {}  # other objects whose method was called before capture opened
+        self._current = {}  # target -> the stand-in of this test
+        self._binding = None
+        self._undo = ExitStack()
 
-def missed(get, wiring, writes, undo):
-    """Find write methods that had no stand-in for part of the setup.
+    def start(self, binding):
+        self._binding = binding
 
-    The app may build or replace its tools after its fixture has returned.
-    Calls made since then went unseen, so nobody can rule out an early write.
-    """
-    for index, (name, spec) in enumerate(wiring["methods"].items()):
-        if name not in writes:
-            continue
-        where = f"m{index}"
-        *parts, attr = spec["patch"].split(".")
-        try:
-            owner = _walk(_fixture(get, spec, where), parts, where)
-            if not _in_place(owner, attr, undo):
+    def stop(self):
+        """Hand every method back. A call that still arrives here is unobserved."""
+        self._undo.close()
+        for target in self._current:
+            owner, gap = self._gaps[target]
+            self._gaps[target] = owner, gap and "late_call"
+        self._current.clear()
+        self._called.clear()
+        self._binding = None
+
+    def watch(self, fixture, app):
+        if self._binding is None:
+            return
+        for where, name, spec in self._methods():
+            if spec["fixture"] != fixture:
+                continue
+            *parts, attr = spec["patch"].split(".")
+            try:
+                owner = _walk(app, parts, where)
+                method, storage = _method(owner, attr, where)
+                stand_in = self._place(owner, attr, method, storage)
+            except (WiringError, AttributeError, TypeError):
+                continue  # install() reports the same problem once capture opens.
+            target = id(owner), attr
+            # A lookup writes nothing, so setup may use it freely.
+            gap = self._early(where) if name in self._writes else None
+            self._current[target] = stand_in
+            self._gaps[target] = _reference(owner), gap
+            if gap and _same(self._called.get(target), owner):
+                # The app is a copy that was already used while it was prepared.
+                self._errors.add(gap)
+
+    def missed(self, get):
+        """Report write methods that had no stand-in for part of the setup.
+
+        The app may build or replace its tools after its fixture has returned.
+        Calls made since then went unseen, so nobody can rule out an early write.
+        """
+        for where, name, spec in self._methods():
+            if name not in self._writes:
+                continue
+            *parts, attr = spec["patch"].split(".")
+            try:
+                owner = _walk(_fixture(get, spec, where), parts, where)
                 _method(owner, attr, where)
-                yield WiringError("early", where)
-        except (WiringError, AttributeError, TypeError):
-            continue  # install() reports what is wrong with the method itself.
+            except (WiringError, AttributeError, TypeError):
+                continue  # install() reports what is wrong with the method itself.
+            found = _function(inspect.getattr_static(owner, attr))
+            if self._current.get((id(owner), attr)) is not found:
+                self._errors.add(self._early(where))
+
+    def _methods(self):
+        for index, (name, spec) in enumerate(self._binding["wiring"]["methods"].items()):
+            yield f"m{index}", name, spec
+
+    def _early(self, where):
+        return WiringError("early", where).diagnostic(self._binding["node"])
+
+    def _place(self, owner, attr, method, storage):
+        if attr in storage:
+            stand_in = self.stand_in(method.__func__, attr)
+            storage[attr] = bound = MethodType(stand_in, owner)
+            self._undo.callback(_put_back, storage.get, storage.__setitem__, attr, bound, method)
+            return stand_in
+        home = next(cls for cls in type(owner).__mro__ if attr in vars(cls))
+        found = vars(home)[attr]
+        if any(found is stand_in for stand_in in self._current.values()):
+            return found  # Another declared object has the same class.
+        stand_in = self.stand_in(method.__func__, attr)
+        put = partial(type.__setattr__, home)
+        put(attr, stand_in)
+        self._undo.callback(_put_back, vars(home).get, put, attr, stand_in, method.__func__)
+        return stand_in
+
+    def stand_in(self, func, attr):
+        @wraps(func)
+        def call(*args, **kwargs):
+            owner = args[0] if args else None
+            wrapped, observer = self.observers.get((id(owner), attr), (None, None))
+            if wrapped is func:
+                return observer(*args[1:], **kwargs)
+            if observer is None:
+                self._unobserved(owner, attr)
+            # Otherwise the host replaced this function, and capture wraps the
+            # replacement. That one may well be calling here.
+            return func(*args, **kwargs)
+
+        _ORIGINALS[call] = func
+        return call
+
+    def _unobserved(self, owner, attr):
+        target = id(owner), attr
+        known, gap = self._gaps.get(target, (None, None))
+        if _same(known, owner):
+            if gap and not self._by_hand():
+                self._errors.add(gap)
+        elif self._binding is not None:
+            self._called[target] = _reference(owner)
 
 
-def _stand_in(method, attr, early, observers):
-    # A bound method, because deepcopy and pickle bind it to the copied app.
-    @wraps(method.__func__)
-    def call(self, *args, **kwargs):
-        observer = observers.get((id(_storage(self)), attr))
-        if observer is not None:
-            return observer(*args, **kwargs)
-        early()
-        return method.__func__(self, *args, **kwargs)
-
-    return MethodType(call, method.__self__)
+def _reset(storage, attr, own):
+    if own is None:
+        storage.pop(attr, None)
+    else:
+        storage[attr] = own
 
 
-def _restore(storage, attr, stand_in):
+def _put_back(get, put, attr, ours, original):
     # The host may have replaced the method again. That version stays.
-    if storage.get(attr) is stand_in:
-        previous = _PLACED[stand_in.__func__][2]
-        if previous is None:
-            del storage[attr]
-        else:
-            storage[attr] = previous
+    if get(attr) is ours:
+        put(attr, original)
 
 
-def _drop_stale(owner, attr, undo):
-    """Remove a stand-in that came with a copy of the app, or back with monkeypatch."""
-    storage = _storage(owner)
-    if _placed(storage.get(attr)) and not _in_place(owner, attr, undo):
-        _restore(storage, attr, storage[attr])
+def _reference(owner):
+    # An app must be freed when the host drops it.
+    try:
+        return ref(owner)
+    except TypeError:
+        return lambda: owner
 
 
-def _in_place(owner, attr, undo):
-    storage = _storage(owner)
-    return _placed(storage.get(attr))[:2] == (undo, id(storage))
-
-
-def _placed(found):
-    if type(found) is MethodType and inspect.isfunction(found.__func__):
-        return _PLACED.get(found.__func__, ())
-    return ()
+def _same(reference, owner):
+    return reference is not None and reference() is owner

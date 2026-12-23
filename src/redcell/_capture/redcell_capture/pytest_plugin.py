@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from .session import MAX_EVENTS, GrantVersions, Session
-from .wiring import WiringError, install, missed, watch
+from .wiring import StandIns, WiringError, install
 
 _TRACKER = pytest.StashKey()
 MAX_BYTES = 8 * 1024 * 1024
@@ -120,10 +120,7 @@ def _redcell_declared(request):
             get = request.getfixturevalue
             # Readers may use the app while they are set up. The opening snapshot
             # exists only now, so earlier calls had to stay visible until here.
-            for gap in missed(get, binding["wiring"], tracker.job["tools"], tracker.watched[node]):
-                report(gap)
-            tracker.unwatch(node)
-            install(get, session, binding["wiring"], undo, report, tracker.observers)
+            install(get, session, binding["wiring"], undo, report, tracker.stand_ins)
         except WiringError as gap:
             report(gap)
         except pytest.FixtureLookupError:
@@ -140,7 +137,7 @@ def _redcell_declared(request):
                     _finish(tracker, session)
                 return
     # Undo a failed install before control returns to the host.
-    tracker.unwatch(node)
+    tracker.stand_ins.stop()
     yield
 
 
@@ -223,9 +220,8 @@ class _Tracker:
         self.live = {}
         self.waiting = {}
         self.current = None
-        self.watched = {}
-        self.observers = {}
         self.errors = set()
+        self.stand_ins = StandIns(self.job["tools"], self.errors, self._called_by_hand)
         self.phases = {}
 
     def pytest_collection_finish(self, session):
@@ -261,40 +257,25 @@ class _Tracker:
     def _targets(self, node):
         return {spec["fixture"] for spec in self.jobs[node]["wiring"]["methods"].values()}
 
-    def _watch(self, node, fixture, app):
-        """Until capture opens, any setup code may call a declared tool.
-
-        No static check finds every such caller, and its row would look like old
-        data. The call itself is therefore recorded as a gap.
-        """
-        undo = self.watched[node]
-        watch(fixture, app, self.jobs[node]["wiring"], undo, self._early, self.observers)
-
-    def unwatch(self, node):
-        self.watched.pop(node, ExitStack()).close()
-
-    def _early(self, name):
-        # A lookup writes nothing, so setup may use it freely.
-        if self.current not in self.watched or name not in self.job["tools"]:
-            return
-        # An older stand-in may come from a test with other declarations.
-        binding = self.jobs[self.current]
-        methods = list(binding["wiring"]["methods"])
-        if name in methods:
-            gap = WiringError("early", f"m{methods.index(name)}")
-            self.errors.add(gap.diagnostic(binding["node"]))
+    def _called_by_hand(self):
+        """A manual wrapper may call a method kept from an earlier, declared test."""
+        session = self.live.get(self.current)
+        return session is not None and self.current not in self.waiting and session.busy
 
     @pytest.hookimpl(tryfirst=True)
     def pytest_runtest_setup(self, item):
         self.current = item.nodeid
         if item.nodeid not in self.waiting:
             return
-        self.watched[item.nodeid] = ExitStack()
+        # Until capture opens, any setup code may call a declared tool. No static
+        # check finds every such caller, and its row would look like old data.
+        # The call itself is therefore recorded as a gap.
+        self.stand_ins.start(self.jobs[item.nodeid])
         # An app that outlives one test is not created again for the next.
         for name in self._targets(item.nodeid):
             for definition in _definitions(item, name):
                 if definition.cached_result and definition.cached_result[2] is None:
-                    self._watch(item.nodeid, name, definition.cached_result[0])
+                    self.stand_ins.watch(name, definition.cached_result[0])
 
     @pytest.hookimpl(wrapper=True, tryfirst=True)
     def pytest_fixture_setup(self, fixturedef, request):
@@ -307,8 +288,7 @@ class _Tracker:
             # A client that outlives the test runs before the per-test database
             # is chosen. Opening here would read the wrong one.
             value = yield
-        if node in self.watched and request.fixturename in self._targets(node):
-            self._watch(node, request.fixturename, value)
+        self.stand_ins.watch(request.fixturename, value)
         return value
 
     def _open_for_user(self, fixturedef, request):
@@ -354,7 +334,7 @@ class _Tracker:
 
     @pytest.hookimpl(tryfirst=True)
     def pytest_runtest_teardown(self, item):
-        self.unwatch(item.nodeid)
+        self.stand_ins.stop()
         session = self.live.pop(item.nodeid, None)
         if session is not None:
             session.before_cleanup()
