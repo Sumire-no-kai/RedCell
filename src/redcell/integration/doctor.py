@@ -35,6 +35,7 @@ class _Declarations:
     runtime_fixtures: set[str] = field(default_factory=set)
     imported: set[str] = field(default_factory=set)
     parameters: dict[str, set[str]] = field(default_factory=dict)
+    parametrized: set[str] = field(default_factory=set)
     functions: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]] = field(default_factory=dict)
     locations: dict[str, list[str]] = field(default_factory=dict)
     fixture_session: bool = False
@@ -67,6 +68,11 @@ def _test_nodes(
     module: ast.Module | ast.ClassDef, declared: _Declarations, prefix: str = ""
 ) -> None:
     for item in module.body:
+        if isinstance(item, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+            isinstance(dec, ast.Call) and getattr(dec.func, "attr", None) == "parametrize"
+            for dec in item.decorator_list
+        ):
+            declared.parametrized.add(prefix + item.name)
         if isinstance(item, ast.ClassDef) and item.name.startswith("Test"):
             path = prefix + item.name + "::"
             if item.bases:
