@@ -294,28 +294,60 @@ class StandIns:
         Such a version never reaches the stand-in, and nothing is left of it when
         capture opens. The host still gets exactly what it looked up.
         """
-        name = "__getattribute__"
-        if name in vars(cls):  # Ours. _method() accepts no other.
+        # A host can explicitly bind the default lookup. Only skip a hook we
+        # already installed. _method() rejects a custom __getattribute__.
+        default = object.__getattribute__
+        if vars(cls).get("__getattribute__", default) is not default:
             return
+        self._watch_lookup(cls, "__getattribute__", default)
+        # Python tries __getattr__ only after the first lookup has raised.
+        # Observe its return separately so a failed hasattr stays a non-event.
+        # Only instance lookups matter. A fallback on the metaclass handles
+        # attributes of the class itself.
+        for base in cls.__mro__:
+            if "__getattr__" in vars(base):
+                self._watch_lookup(cls, "__getattr__", vars(base)["__getattr__"])
+                break
 
+    def _watch_lookup(self, cls, name, original):
         def lookup(obj, attr):
-            value = object.__getattribute__(obj, attr)
+            if original is object.__getattribute__ or inspect.isfunction(original):
+                value = original(obj, attr)
+            else:
+                # Preserve the receiver of static, class and descriptor fallbacks.
+                bind = getattr(type(original), "__get__", None)
+                method = original if bind is None else bind(original, obj, type(obj))
+                value = method(attr)
             stand_in = self._current.get((id(obj), attr))
-            if stand_in is not None and _function(value) is not stand_in:
+            # Two instances can share a function, even while a method from
+            # one is temporarily assigned to the other.
+            if stand_in is not None and not (
+                type(value) is MethodType and value.__self__ is obj and value.__func__ is stand_in
+            ):
                 self._unobserved(obj, attr)
             return value
 
+        own = name in vars(cls)
         try:
             type.__setattr__(cls, name, lookup)
         except TypeError:
             return  # Python does not let anyone change a built-in class.
-        _ORIGINALS[lookup] = object.__getattribute__
-        remove = partial(type.__delattr__, cls)
-        self._undo.callback(_put_back, vars(cls).get, lambda n, _: remove(n), name, lookup, None)
+        if name == "__getattribute__":
+            _ORIGINALS[lookup] = original
+        restore = partial(type.__setattr__, cls) if own else lambda n, _: type.__delattr__(cls, n)
+        self._undo.callback(_put_back, vars(cls).get, restore, name, lookup, original)
 
     def stand_in(self, func, attr):
         @wraps(func)
         def call(*args, **kwargs):
+            # An unbound Python method can receive its instance by keyword.
+            # Normalize that form before matching the target or forwarding.
+            if not args and inspect.isfunction(func):
+                code = func.__code__
+                if code.co_argcount and not code.co_posonlyargcount:
+                    receiver = code.co_varnames[0]
+                    if receiver in kwargs:
+                        args = (kwargs.pop(receiver),)
             owner = args[0] if args else None
             wrapped, observer = self.observers.get((id(owner), attr), (None, None))
             if wrapped is func:
