@@ -213,10 +213,14 @@ def _wiring_notes(
                 continue
             if reason in ("wiring_path", "wiring_result") and int(position) < len(segments):
                 path += f" · 无法读取 {segments[int(position)]}"
-            notes.append(
-                f"{prefix} · {reason} · {path} · 请核对夹具和普通同步实例方法，"
-                "或改用 redcell_session 手工接线。"
-            )
+            hint = "请核对夹具和普通同步实例方法，或改用 redcell_session 手工接线。"
+            if reason == "wiring_early":
+                # Manual wiring would not notice the call at all, so do not suggest it.
+                hint = (
+                    "测试准备阶段已调用这个写入工具，那次写入无法归到本次测试。"
+                    "旧数据请直接写进测试库或放进应用夹具，要检查的调用请放进测试体。"
+                )
+            notes.append(f"{prefix} · {reason} · {path} · {hint}")
     return tuple(notes)
 
 

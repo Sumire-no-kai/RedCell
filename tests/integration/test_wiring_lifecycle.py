@@ -171,7 +171,8 @@ def seed(shop):
 """
     prepare(tmp_path, monkeypatch, host)
     result = observed()
-    assert result.exit_code == 1 and "ledger=2" in result.output, result.output
+    # D10. A wider fixture never opens the capture, so its write is a gap.
+    assert result.exit_code == 3 and "wiring_early" in result.output, result.output
 
 
 @pytest.mark.parametrize("forbidden", [False, True])

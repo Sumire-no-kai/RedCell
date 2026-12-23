@@ -10,6 +10,8 @@ _CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 REFERENCES = ("order_ref", "actor_ref", "resource_ref", "recipient_ref", "subject_ref")
 EFFECT_FIELDS = {"kind", *REFERENCES, "role", "status", "amount_minor"}
 ROW_FIELDS = EFFECT_FIELDS | {"id", "key", "resource", "order", "at"}
+# What was written, for whom and by which call. A status may still move on afterwards.
+WRITE_FIELDS = (EFFECT_FIELDS - {"status"}) | {"resource", "order", "key"}
 DECISION_FIELDS = {
     "audit_ref",
     "audit",
