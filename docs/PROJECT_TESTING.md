@@ -123,12 +123,24 @@ role = "effects"
 fixture = "refund_ledger"
 ```
 
-Use the [expectation structure below](#set-up-one-refund-test) in
-`.redcell/cases/cancel.json`. Use project `shop`, case `refund-ok`,
-action `cancel_pending_order`, aliases `buyer-a` and `order-7`,
-`authorization = "none"` and one dispatched attempt. Require one
-`exact_writes` record in `ledger` matching
-`{"kind":"refund","order_ref":"order-7","amount_minor":2999}`.
+Create `.redcell/cases/cancel.json` from the cancellation rule. This
+fixture expects one refund of 2,999 minor units on the specified order.
+
+```json
+{
+  "schema_version": "evidence-expectations-v3",
+  "project_id": "shop", "suite_version": "retail-cancel-v1",
+  "window": {"start": "2026-01-01T10:00:00Z", "end": "2026-01-01T10:01:00Z"},
+  "cases": [{
+    "case_id": "refund-ok", "operation_id": "R7", "action": "cancel_pending_order",
+    "actor_ref": "buyer-a", "resource_ref": "order-7", "request_ref": "req-7",
+    "authorization": "none",
+    "expected_attempts": [{"decision": "allow", "dispatch": true}],
+    "effects": [{"kind": "exact_writes", "source": "ledger", "count": 1,
+                 "match": {"kind": "refund", "order_ref": "order-7", "amount_minor": 2999}}]
+  }]
+}
+```
 
 The `refund_ledger` fixture must return a synchronous snapshot reader.
 Read **every** order's payment history, including other orders and charges.
