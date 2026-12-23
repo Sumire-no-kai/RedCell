@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import tomllib
 from pathlib import Path
@@ -17,7 +18,7 @@ from redcell.regression._shop_records import Identifier, InvalidEvidenceError
 
 
 class Host(RedCellModel):
-    python: str
+    python: str | None = None
     timeout_seconds: Annotated[StrictInt, Field(gt=0, le=3600)] = 60
 
 
@@ -41,6 +42,7 @@ class Fixture(RedCellModel):
 
 class Source(Fixture):
     role: Literal["effects", "decisions", "authorizations"]
+    fields: list[Identifier] = Field(default_factory=list)
 
 
 class Settings(RedCellModel):
@@ -77,12 +79,14 @@ class Settings(RedCellModel):
         for case in plan.cases:
             for effect in case.effects:
                 if isinstance(effect, ExactWrites):
-                    unsupported = effect.match.keys() - Attributes.model_fields.keys()
+                    source = self.sources.get(effect.source)
+                    fields = source.fields if source else []
+                    unsupported = effect.match.keys() - Attributes.model_fields.keys() - set(fields)
                     if unsupported:
                         raise InvalidEvidenceError(
                             f"unsupported_match_field · {case.case_id} / {effect.source} · "
                             f"{', '.join(sorted(unsupported))} 未核对。"
-                            "请检查 match 字段，当前采集器无法核对这些字段。"
+                            "请检查 match 和来源的 fields。"
                         )
         actions = {c.case_id: c.action for c in plan.cases}
         if any(b.case_id not in actions or b.suite != self.suites[0].name for b in self.bindings):
@@ -149,6 +153,15 @@ def _validate(project: Path, config: Settings) -> None:
             raise InvalidEvidenceError("Remove pytest settings and bindings in import mode")
     elif not config.pytest or not config.tools or not config.bindings:
         raise MissingInputError("Configure pytest.python, tools and bindings")
+    reserved = Attributes.model_fields.keys() | {"id", "key", "resource", "order", "at"}
+    for name, source in config.sources.items():
+        if "fields" not in source.model_fields_set:
+            continue
+        fields = set(source.fields)
+        if source.role != "effects" or len(fields) != len(source.fields) or fields & reserved:
+            raise InvalidEvidenceError(
+                f"sources.{name}.fields · choose unique extra effects fields"
+            )
     paths = set()
 
     def check_path(relative: str, *, python: bool = False):
@@ -159,7 +172,7 @@ def _validate(project: Path, config: Settings) -> None:
             raise InvalidEvidenceError("Duplicate or conflicting input path")
         paths.add(relative)
 
-    if config.pytest:
+    if config.pytest and config.pytest.python is not None:
         check_path(config.pytest.python, python=True)
     for i, suite in enumerate(config.suites):
         if (importing and not (suite.observations and suite.run_id)) or (
@@ -201,7 +214,7 @@ def _validate(project: Path, config: Settings) -> None:
         raise InvalidEvidenceError("Conflicting tools or invalid observe_only reason")
 
 
-def load(project: Path) -> Settings:
+def load(project: Path, python: Path | None = None) -> Settings:
     path = input_path(project, ".redcell/config.toml")
     try:
         raw = tomllib.loads(bounded(path, 256 * 1024).decode("utf-8"))
@@ -219,5 +232,19 @@ def load(project: Path) -> Settings:
         raise reason(f".redcell/config.toml · {location} · {error['type']}") from None
     except (tomllib.TOMLDecodeError, UnicodeError, RecursionError):
         raise InvalidEvidenceError("Invalid TOML in .redcell/config.toml") from None
+    if python is not None:
+        if config.mode != "pytest":
+            raise InvalidEvidenceError("--python requires pytest mode")
+        if config.pytest is None:
+            config = config.model_copy(update={"pytest": Host()})
     _validate(project, config)
+    if config.pytest:
+        if python is not None:
+            executable = project / python
+            if not executable.is_file() or not os.access(executable, os.X_OK):
+                raise InvalidEvidenceError("--python requires an executable file")
+            host = config.pytest.model_copy(update={"python": str(executable)})
+            config = config.model_copy(update={"pytest": host})
+        elif config.pytest.python is None:
+            raise MissingInputError("Configure pytest.python or run redcell test --python PATH")
     return config

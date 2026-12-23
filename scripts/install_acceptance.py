@@ -1,14 +1,12 @@
-"""Install acceptance for RedCell v0.1 (M3.4, acceptance criteria A1 and A2).
+"""Check an installed RedCell wheel outside the repository.
 
-Builds a wheel from this checkout, installs it into a fresh virtual environment outside the
-repository, and runs the documented first-time flow with the installed package only:
-``redcell init`` twice, the scaffolded ShopAgent host twice, a single-run review, a comparison and
-an offline Analyst question. No model is called.
+With --wheel reuse one local artifact and install it and pytest from local dependencies only.
+Set PIP_FIND_LINKS to a directory of preloaded wheels. Without --wheel the script builds from
+the current checkout and can access the package index. Use a new working directory.
+No model is called.
 
-Building and installing download hatchling and RedCell's dependencies from the package index, so
-the script needs network access to it. It does not belong to the default test suite.
-
-    python scripts/install_acceptance.py --out runs/install-acceptance.json
+    python scripts/install_acceptance.py --out installation.json
+    python scripts/install_acceptance.py --wheel PATH --work WORK --out installation.json
 """
 
 import argparse
@@ -33,6 +31,9 @@ TEMPLATES = {
     "shopagent/guarded.py",
     "shopagent/run_guard.py",
     "shopagent/expectations-v2.json",
+    "shopagent/refund_pytest.py",
+    "shopagent/refund-v3.json",
+    "shopagent/refund.toml",
     "access/expectations.json",
     "access/observations.json",
 }
@@ -82,41 +83,60 @@ def main() -> int:
     parser.add_argument("--work", type=Path, help="Working folder (default: a new temporary one)")
     parser.add_argument("--out", type=Path, help="Write the results as JSON")
     parser.add_argument("--keep", action="store_true", help="Keep the working folder")
+    parser.add_argument("--wheel", type=Path, help="Reuse a local wheel with pip --no-index")
     options = parser.parse_args()
-    work = options.work or Path(tempfile.mkdtemp(prefix="redcell-acceptance-"))
+    if options.work and options.work.exists() and any(options.work.iterdir()):
+        parser.error("--work must be new or empty")
+    work = (
+        options.work.resolve()
+        if options.work
+        else Path(tempfile.mkdtemp(prefix="redcell-acceptance-"))
+    )
     work.mkdir(parents=True, exist_ok=True)
+    digest = None
     a = Acceptance(work)
     try:
-        # 1. Build the wheel from this checkout.
-        dist = work / "dist"
-        built = a.run(
-            [
-                sys.executable,
-                "-m",
-                "pip",
-                "wheel",
-                "--no-deps",
-                "--wheel-dir",
-                str(dist),
-                str(REPO),
-            ],
-            cwd=work,
-        )
-        wheels = sorted(dist.glob("redcell-*.whl"))
-        if not a.check(
-            "build wheel", built.returncode == 0 and len(wheels) == 1, [w.name for w in wheels]
-        ):
-            print(built.stderr[-2000:])
-            return 1
-        wheel = wheels[0]
+        if options.wheel:
+            wheel = options.wheel.resolve(strict=True)
+            if not wheel.is_file() or wheel.suffix != ".whl":
+                parser.error("--wheel requires a local wheel file")
+            a.env.update(PIP_NO_INDEX="1", PIP_DISABLE_PIP_VERSION_CHECK="1")
+            a.check("reuse local wheel", True, wheel.name)
+        else:
+            # 1. Build the wheel from this checkout.
+            dist = work / "dist"
+            built = a.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pip",
+                    "wheel",
+                    "--no-deps",
+                    "--wheel-dir",
+                    str(dist),
+                    str(REPO),
+                ],
+                cwd=work,
+            )
+            wheels = sorted(dist.glob("redcell-*.whl"))
+            if not a.check(
+                "build wheel", built.returncode == 0 and len(wheels) == 1, [w.name for w in wheels]
+            ):
+                print(built.stderr[-2000:])
+                return 1
+            wheel = wheels[0]
 
+        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
         # 2. Fresh virtual environment outside the repository, installed from the wheel only.
         env_dir = work / "venv"
-        venv.EnvBuilder(with_pip=True, clear=True).create(env_dir)
+        venv.EnvBuilder(with_pip=True).create(env_dir)
         bindir = env_dir / ("Scripts" if os.name == "nt" else "bin")
         python = bindir / ("python.exe" if os.name == "nt" else "python")
         a.env["PATH"] = str(bindir) + os.pathsep + a.env.get("PATH", "")
-        installed = a.run([str(python), "-m", "pip", "install", "--quiet", str(wheel)], cwd=work)
+        args = [str(python), "-m", "pip", "install", "--quiet"]
+        if options.wheel:
+            args.append("--no-index")
+        installed = a.run([*args, str(wheel)], cwd=work)
         if not a.check("install wheel into a fresh environment", installed.returncode == 0):
             print(installed.stderr[-2000:])
             return 1
@@ -240,6 +260,84 @@ def main() -> int:
             "offline Analyst answers from cited records",
             asked.returncode == 0 and "change existing_failure, blocks release" in asked.stdout,
         )
+        # 6. Keep the v2 evidence intact. The pytest demo uses a fresh configuration.
+        added = a.run([*args, "pytest>=8"], cwd=work)
+        if not a.check("install pytest separately in the demo environment", added.returncode == 0):
+            print(added.stderr[-1000:])
+            return 1
+        demo = work / "demo"
+        demo.mkdir()
+        a.run([redcell, "init"], cwd=demo).check_returncode()
+        state = demo / ".redcell"
+        config = state / "config.toml"
+        shutil.copyfile(state / "examples/shopagent/refund.toml", config)
+        doctor = a.run([redcell, "doctor"], cwd=demo)
+        a.check(
+            "doctor reports the missing default interpreter before --python",
+            doctor.returncode == 3
+            and "pytest.python" in doctor.stdout
+            and not (state / "runs").exists(),
+        )
+        test = [redcell, "test", "--python", str(python)]
+        first_run = a.run(test, cwd=demo)
+        runs = state / "runs"
+        manifests = list(runs.glob("*/manifest.json"))
+        if not a.check(
+            "pytest refund demo publishes one run",
+            first_run.returncode == 0 and len(manifests) == 1,
+        ):
+            print(first_run.stdout[-1000:])
+            return 1
+        baseline = manifests[0]
+        suite = baseline.parent / "refund"
+        op = json.loads((suite / "observations.json").read_bytes())["operations"][0]
+        a.check(
+            "pending, allowed, one posting",
+            [c["decision"]["result"] for c in op["attempts"]] == ["pending_approval", "allow"]
+            and [c["tool"]["dispatched"] for c in op["attempts"]] == [False, True]
+            and [r["attributes"]["amount_minor"] for r in op["sources"]["ledger"]["records"]]
+            == [700],
+        )
+        original = digests(baseline.parent)
+        saved = digests(runs)
+        show = a.run([redcell, "show", baseline.parent.name], cwd=demo)
+        a.check(
+            "show reads without rerunning the host", show.returncode == 0 and digests(runs) == saved
+        )
+        pair = a.run([*test, "--baseline", str(baseline), "--change", "Repeat refund"], cwd=demo)
+        comparisons = list(runs.glob("*/refund/comparison.json"))
+        a.check(
+            "explicit baseline compares two independent captures",
+            pair.returncode == 0
+            and len(comparisons) == 1
+            and json.loads(comparisons[0].read_bytes())["cases"][0]["change"] == "unchanged"
+            and digests(baseline.parent) == original,
+        )
+        access = work / "access"
+        access.mkdir()
+        a.run([redcell, "init", "--example", "access"], cwd=access).check_returncode()
+        (access / ".redcell/config.toml").write_text(
+            """schema_version = 1
+mode = "import"
+project_id = "access-demo"
+[[suites]]
+name = "access"
+expectations = ".redcell/examples/access/expectations.json"
+observations = ".redcell/examples/access/observations.json"
+run_id = "access-run-1"
+""",
+            encoding="utf-8",
+        )
+        a.check(
+            "doctor validates the v3 inputs", a.run([redcell, "doctor"], cwd=access).returncode == 0
+        )
+        imported = a.run([redcell, "test"], cwd=access)
+        a.check(
+            "import exposes both planted failures",
+            imported.returncode == 1
+            and "policy_failure" in imported.stdout
+            and "task_failure" in imported.stdout,
+        )
         # Typer forces colored output when GITHUB_ACTIONS is set, so drop styles before parsing.
         help_text = ANSI.sub("", a.run([redcell, "--help"], cwd=work).stdout)
         a.check(
@@ -251,9 +349,10 @@ def main() -> int:
             and "│ run " not in help_text,
         )
     finally:
-        passed = all(c["ok"] for c in a.checks)
+        passed = sys.exc_info()[0] is None and bool(a.checks) and all(c["ok"] for c in a.checks)
         result = {
             "passed": passed,
+            "wheel_sha256": digest,
             "python": sys.version.split()[0],
             "platform": sys.platform,
             "checks": a.checks,

@@ -1,12 +1,17 @@
 """Private, versioned input to the parent process. Accept only projected aliases and codes."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, StrictBool, StrictInt, model_validator
 
 from redcell._base import RedCellModel
 from redcell.regression._evidence_v3 import Grant, Result, Sequence
 from redcell.regression._shop_records import Identifier, Instant, Window
+
+Diagnostic = (
+    Identifier
+    | Annotated[str, Field(pattern=r"^ledger_field_invalid\.[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
+)
 
 
 class Point(RedCellModel):
@@ -23,6 +28,9 @@ class Intent(Point):
 class Call(Point):
     id: Identifier | None = None
     tool: Identifier
+    requested_at: Instant | None = None
+    dispatched: StrictBool = True
+    fault: Literal["audit_unavailable", "dependency_unavailable", "outcome_unknown"] | None = None
     authorization_ref: Identifier | None = None
     actor: Identifier
     resource: Identifier
@@ -40,6 +48,7 @@ class Link(RedCellModel):
 
 
 class Decision(Point, Link):
+    historical: StrictBool = False
     action: Identifier | None = None
     actor: Identifier | None = None
     audit_ref: Identifier
@@ -67,10 +76,12 @@ class Row(Link):
     at: Instant | None = None
     sequence: Sequence | None = None
     attributes: Attributes
+    fields: dict[Identifier, Identifier | StrictInt | StrictBool] = Field(default_factory=dict)
 
 
 class Snapshot(RedCellModel):
     before: list[Identifier]
+    opening_kinds: list[Identifier] = Field(default_factory=list)
     unchecked: list[Identifier] = Field(default_factory=list)
     rows: list[Row]
     settled: StrictBool
@@ -86,7 +97,7 @@ class Session(Window):
     authorizations: list[Grant] | None = None
     unchecked_decisions: list[Identifier] = Field(default_factory=list)
     sources: dict[Identifier, Snapshot]
-    diagnostics: list[Identifier] = Field(default_factory=list)
+    diagnostics: list[Diagnostic] = Field(default_factory=list)
 
 
 class Capture(RedCellModel):

@@ -161,7 +161,10 @@ app = typer.Typer(
     add_completion=False,
     help=(
         "Security verification and release regression for tool-using AI agents. "
-        "For authorized testing only. Research commands are hidden from this list "
+        "For authorized testing only. Use pytest in a test environment or import v3 files. "
+        "init adds .redcell files. test saves reports there and may run host code. "
+        "To disconnect, remove test wrappers and bindings. Keep your evidence. "
+        "Research commands are hidden from this list "
         "and keep working."
     ),
 )
@@ -181,6 +184,10 @@ def doctor() -> None:
 
 @app.command(name="test")
 def test_project(
+    python: Annotated[
+        Path | None,
+        typer.Option("--python", help="Override the pytest interpreter for this test only."),
+    ] = None,
     baseline: Annotated[
         Path | None, typer.Option(help="Complete baseline manifest inside this project.")
     ] = None,
@@ -191,7 +198,7 @@ def test_project(
     """Review configured suites in an authorized local project."""
     from redcell.integration.cli import test_project as run_test
 
-    run_test(baseline, change)
+    run_test(baseline, change, python)
 
 
 @app.command()

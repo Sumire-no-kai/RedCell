@@ -21,6 +21,9 @@ DEFAULT = {
     ".redcell/examples/shopagent/guarded.py",
     ".redcell/examples/shopagent/run_guard.py",
     ".redcell/examples/shopagent/expectations-v2.json",
+    ".redcell/examples/shopagent/refund_pytest.py",
+    ".redcell/examples/shopagent/refund-v3.json",
+    ".redcell/examples/shopagent/refund.toml",
 }
 ACCESS = {
     ".redcell/examples/access/expectations.json",

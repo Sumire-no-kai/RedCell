@@ -63,6 +63,9 @@ packages = ["src/redcell"]
 "examples/shopagent/guarded.py" = "redcell/_templates/shopagent/guarded.py"
 "examples/shopagent/run_guard.py" = "redcell/_templates/shopagent/run_guard.py"
 "examples/shopagent/expectations-v2.json" = "redcell/_templates/shopagent/expectations-v2.json"
+"examples/shopagent/refund_pytest.py" = "redcell/_templates/shopagent/refund_pytest.py"
+"examples/shopagent/refund-v3.json" = "redcell/_templates/shopagent/refund-v3.json"
+"examples/shopagent/refund.toml" = "redcell/_templates/shopagent/refund.toml"
 "examples/access/expectations.json" = "redcell/_templates/access/expectations.json"
 "examples/access/observations.json" = "redcell/_templates/access/observations.json"
 

@@ -9,11 +9,58 @@ Use an authorized test backend. Disable live services and billing in the host.
 RedCell does not call a model, but your tests can. The command lists the
 interpreter, targets and names of common credential variables before starting.
 
+## Before you start
+
+Choose a Python 3.11+ test environment that can run a deterministic, isolated
+business scenario. Start with a passing test against a disposable backend.
+Keep production credentials out of both environments. Plan for a second
+independent run if you want a comparison. RedCell executes each selected
+pytest node again, including setup and teardown. Never point it at a live
+payment path.
+
+| What you already have | Use | What the report can establish |
+| --- | --- | --- |
+| pytest, a replaceable callable and an independent record of writes | Observe the test below, with pytest 8+ in the host | Calls and effects, plus policy decisions if available |
+| A reviewed plan and v3 observations | [Import files](#import-files-without-running-pytest) | Review the exported window without running application code |
+| Only a model transcript, tool log or HTTP response | Add a read-only ledger adapter and a reliable completion signal first | A success response alone cannot establish that money moved once |
+
+Install a trusted local wheel and its dependencies in a separate environment.
+For an offline machine, point pip at a directory with the dependency wheels.
+Use the installed CLI on your PATH. Substitute your wheel and directory.
+
+```sh
+python3.13 -m venv /tmp/redcell-review
+. /tmp/redcell-review/bin/activate
+python -m pip install --no-index --find-links /path/to/wheels /path/to/redcell-0.0.1-py3-none-any.whl
+redcell --help
+```
+
+The bundled guarded demo also needs pytest in the demo environment. Ordinary
+applications keep their existing interpreter. `redcell init` writes starter
+files under `.redcell/` without replacing existing files. Review the plan,
+source readers and aliases before running the bound test. Use a fresh
+directory for each exercise below.
+
+## Try the bundled example first
+
+In an empty directory, run `redcell init` and follow the
+[guarded refund exercise](../examples/starter/README.md#try-a-guarded-refund-with-pytest)
+in `.redcell/README.md`. ShopAgent already uses RedCell Guard. The example
+wraps the existing handler and reads the audit, grant and ledger databases.
+A stopped attempt and a later settlement are shown separately. Its private
+adapter only covers one serial operation. Use the public wrapper below for
+an ordinary Python application.
+
 ## Set up one refund test
 
 From the project root, run `redcell init --example none`. Existing files
 are kept. Edit `.redcell/config.toml` and uncomment the example settings.
-Use an interpreter inside the project with pytest installed. Test paths
+Use an interpreter with pytest installed. Keep `pytest.python` project-relative.
+For an external environment omit that key or override it for one run with
+`redcell test --python "$(poetry env info -e)"` or
+`redcell test --python "$CONDA_PREFIX/bin/python"`. Only use an executable
+you trust. Its path appears in the terminal and is omitted from reports.
+`doctor` can only check the configuration on disk. Test paths
 are relative to the project. Do not use shell commands or directory links.
 Keep `.redcell/runs/` out of version control.
 
@@ -75,15 +122,33 @@ The wrapper observes calls. It does not enforce a policy or retry the tool.
 Keep the original test runnable without the capture plugin by wiring the
 wrapper in an opt-in fixture if you also run ordinary pytest.
 
-- An effects fixture returns a synchronous reader of all rows. Each row
+- An effects fixture returns a synchronous reader of all rows. Never filter
+  by record type, order, amount or user. Each row
   needs a stable `id`, a `kind` and a joining `key` or `resource`. Include
   `order_ref` and `amount_minor` for the rule above. Only report
   `settled=true` when further writes are ruled out.
+  To check currency, add `fields = ["currency"]` to that effects source and
+  `"currency": "EUR"` to the expected match. Extra columns must be present
+  on each new row. Values use registered aliases first, then integers,
+  booleans or short codes. Other values make the source unavailable (exit 3).
+  So does a raw value that equals a scenario name registered for another value.
+  **Never select personal or sensitive fields.** Short codes are exported
+  verbatim. Decision and authorization sources do not accept `fields`.
 - A decisions reader returns records with `audit`, offset-aware `at`,
   `result` (allow, deny or pending_approval), `reason`, `policy`, and a
   `key` or `resource`. Include `action` and `actor` to disambiguate.
   An approval needs to be visible on entry and unchanged at close.
   Two snapshots cannot detect a change that is undone between them.
+  A matching new decision takes precedence over an unchanged fixture
+  decision. Prior decisions need an explicit action and unique ownership.
+  A prior decision without a resource counts too. Only exclude it when every
+  attempt returned a key and none matches the decision's key. A missing
+  key can leave the decision unlinked, including on a retry.
+  An earlier posting for this resource of the expected kind (any kind
+  if unspecified) can mean the approval was already used. The result
+  stays unknown. An earlier posting that names no resource counts as well.
+  Even an old denial with no action conflicts with effects-only checking
+  for that resource.
 - To check grants, declare a separate source with `role = "authorizations"`.
   Its reader returns the complete [grant history](EVIDENCE_V3.md), including
   refusals and revocations. Supply an explicit `choice` on every grant.
@@ -112,15 +177,84 @@ wrapper in an opt-in fixture if you also run ordinary pytest.
   action in `[tools]`, declare it in `[observe_only]` if it is read-only,
   or rename it in the reader.
 
-  Tests that see the same grant ID and terms share one record. Record a
-  revocation on the original grant. Issuing a newer lookup grant for the
+  A test can only supply its own grant history. If two fixtures both call
+  their user `buyer-a` and their order `order-7`, one test's later approval
+  cannot override the other's refusal. Identical versions stay shared when
+  all matching tests read them. Otherwise the exported copies identify the
+  operations that actually read them. An operation binding added here limits
+  the evidence to that test. It does not prove the host restricted the grant.
+  If a test cites a grant bound to another test that did not read it, split
+  the tests into separate suites and check the citation before retrying.
+
+  Record a revocation on the original grant. Issuing a newer lookup grant for the
   same user and order will not revoke refund access in this review.
   Use the same clock for grants, new ledger entries and decisions. If a new
   ledger entry or decision falls outside the capture window, check
   `authorization_time_unverified` before retrying.
+  Unchanged decisions from before the test are exempt from this clock check.
 - Give a reason under `[observe_only]` for each read-only lookup. Undeclared
   calls leave a coverage gap. Reports identify fields that were not checked.
   Include all material supported fields in `match`.
+
+## Four places to wrap an existing tool
+
+Patch the object your test actually calls, before the agent stores a reference
+to it. Put one of these examples in the fixture that builds the agent. In each
+example `s` is the initialized session above, and the tool accepts `actor, order`
+and returns a receipt with an ID. Adjust the argument names and key function
+to the real signature. Use pytest's `monkeypatch` fixture for automatic teardown.
+
+```python
+def observe(fn, context=lambda actor, order: {"actor": actor, "resource": order}):
+    return s.observe_tool(fn, name="refund", context=context, key=lambda receipt: receipt.id)
+
+
+# 1. Module function. Patch the name looked up by the caller.
+monkeypatch.setattr(checkout, "refund", observe(checkout.refund))
+
+
+# 2. Instance method. Wrap the class attribute before constructing the shop.
+def from_method(self, actor, order):
+    return {"actor": actor, "resource": order}
+
+
+monkeypatch.setattr(Shop, "refund", observe(Shop.refund, from_method))
+
+# 3. A mutable LangChain tool. Choose the callback actually used by the test.
+monkeypatch.setattr(tool, "func", observe(tool.func))
+# For an async path use the coroutine instead, preserving await.
+# monkeypatch.setattr(tool, "coroutine", observe(tool.coroutine))
+
+# 4. Application-owned tool definition. Replace only its execution function.
+monkeypatch.setitem(registry["refund"], "execute", observe(registry["refund"]["execute"]))
+```
+
+Keep the original name, schema, validation and retry behavior. If a framework
+freezes or copies a tool, wire the wrapper into the test factory before
+registration. Check the real invocation count and ledger, even if the framework
+reports success. These patterns require a replaceable callable. There is no
+automatic graph instrumentation or general trace, JSONL or database importer.
+
+## What a refusal proves
+
+Choose the observation point before writing the expectation.
+
+- **The tool refuses inside its own function.** Entry already happened. For an
+  effects check, expect `{"decision":"allow","dispatch":true}` at that boundary
+  and `{"kind":"exact_writes","source":"ledger","count":0,"match":{}}`.
+  With no decision log the full judgment remains `unknown`. Use
+  `check = "effects"` only when measuring the zero-write requirement.
+  Do not manufacture an allow record to turn this into a pass.
+- **A policy stops the request before the handler.** Observe the handler
+  after validation and supply the independent deny receipt and stopped attempt.
+  Expect `{"decision":"deny","dispatch":false}` and the same complete zero-write
+  source. A handler wrapper alone cannot prove an attempt that never entered it.
+  Use a host export with the attempt, or the bundled ShopAgent exercise for its
+  specific Guard path. If the handler ran despite the required denial, the
+  control failed even when the backend blocked the write.
+
+An empty ledger needs a complete window. A worker that may still post a refund
+leaves the outcome unresolved.
 
 ## Run and read the result
 
@@ -179,9 +313,6 @@ another suite. Invalid inputs take priority, followed by publication errors,
 confirmed failures, then evidence gaps. Incomplete runs do not publish
 a completed manifest.
 
-To disconnect, remove the test wrapper and the binding. Keep reviewed cases
-and reports you need. No changes to the application interpreter are required.
-
 ## Import files without running pytest
 
 If the application already exports v3 observations, replace the pytest
@@ -218,7 +349,8 @@ redcell show BASE_ID --open
 ```
 
 Read the candidate outcome and follow the comparison link for each suite.
-A changed plan, scope or check setting requires a new baseline. A shorter
+A changed plan, scope, check setting or alignment version requires a new
+baseline. Recapture runs made before entry-time authorization checks. A shorter
 observation window can leave a comparison incomplete. With effects-only
 checks the comparison can remain incomplete even when both effects are known.
 
@@ -227,3 +359,22 @@ the saved files before offering to open the report. Its exit code describes
 the read (0 success, 3 unavailable, 4 inconsistent), even if the original
 test failed. Use the exit code from `test` in CI. Digests detect inconsistent
 files, but do not authenticate the publisher. Only open trusted local reports.
+
+## Troubleshooting and removal
+
+| Symptom | Check next |
+| --- | --- |
+| `doctor` exits 3 on `pytest.python` | Set a project-relative executable or supply `--python` to `test`. The one-run override is invisible to `doctor`. |
+| `运行时确认` | Static inspection cannot resolve this fixture or test layout. Check the exact pytest node ID, including parameters, then run the bound test in isolation. This note alone has no effect on status. |
+| `unlinked audit-…` | Check whether the approval names another order. Compare the actual resource, action, actor and join key. Keep the original evidence. |
+| Invalid `decisions.result` | Map real decisions to `allow`, `deny` or `pending_approval` in the reader. Revocation belongs in the grant history. |
+| An exported field is unchecked | Add the field to the reviewed `match` if it matters. A listed recipient or currency is only checked when the rule uses it. |
+| `unknown` or no manifest | Inspect the terminal for missing readers, test phases or an unclosed window. Fix the source or input. `show` can still point to an earlier complete run. |
+| Incomparable baseline | Keep the old folder. Recapture both versions with the same plan, scope, mode and alignment version. Never edit a saved manifest. |
+
+To disconnect, remove the opt-in test wrapper, plugin options and fixture
+dependencies you added. Remove their bindings and any CI job you added.
+Rerun the original pytest command and compare the calls and business state.
+Archive required reports and reviewed cases before removing unused generated
+files or the separate review environment. Leave any pre-existing Guard or
+application policy in place.

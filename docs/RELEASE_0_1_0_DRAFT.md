@@ -20,9 +20,11 @@ environment with Python 3.11 or newer and install pytest 8 or newer for the host
   before deciding whether to release. Offline Analyst can explain cited records.
 - This build includes [#156](https://github.com/Sumire-no-kai/RedCell/pull/156)
   with project file import, explicit baselines and the saved-run viewer.
-  The pytest ShopAgent exercise, historical approvals, isolation fixes and
-  [independent acceptance](https://github.com/Sumire-no-kai/RedCell/issues/150)
-  await review. M3.8 declared wiring and setup remain development features.
+  Since this snapshot, master has gained historical approvals, the pytest
+  ShopAgent exercise, per-test grant isolation and [offline acceptance](M3_7_ACCEPTANCE.md).
+  Verify the [cleanup fix](https://github.com/Sumire-no-kai/RedCell/pull/166)
+  before release. A fixture can clear a forbidden write before observation
+  ends. M3.8 declared wiring and setup remain development features.
 - No production probing, automatic verification from transcripts, general
   framework interception or proof of all tool coverage. The host runs its
   own fixtures and tests. Disable external side effects. A missing decision

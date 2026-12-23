@@ -12,7 +12,7 @@ meets the same business requirements.
 the [automated offline checks](M3_6_ACCEPTANCE.md) for A1–A7 and both Analyst
 entry points. The [v0.1 tracker](https://github.com/Sumire-no-kai/RedCell/issues/128)
 remains open for first-use observations and release decisions. [M3.7](https://github.com/Sumire-no-kai/RedCell/issues/150)
-has landed through #155 on this snapshot. See the [release draft](RELEASE_0_1_0_DRAFT.md) for scope and rollback.
+is on master through #160. See the [release draft](RELEASE_0_1_0_DRAFT.md) for scope and rollback.
 
 1. [Install from GitHub](../README.md#quick-start) and run `redcell init`. The
    [ShopAgent example](SHOPAGENT_GUARD.md) records approvals, delegation,
@@ -142,7 +142,7 @@ and points of failure with first-time users. This target awaits validation.
 | --- | --- | --- |
 | M1 · Independent evidence | Complete | [ShopAgent records](SHOPAGENT_EVIDENCE.md) distinguish compliant, violating and unresolved outcomes. |
 | M2 · Guard and Policy | Complete for local ShopAgent | [Refund and order status checks](SHOPAGENT_GUARD.md) cover authorization and independent effects in A2–A4. |
-| M3 · Analyst and release regression | In progress | M3.1–M3.5 are merged. M3.6 has completed the automated checks on a development wheel. M3.7 is under review. |
+| M3 · Analyst and release regression | In progress | M3.1–M3.5 are merged. M3.6 has completed the automated checks on a development wheel. M3.7 has a [development wheel recheck](M3_7_ACCEPTANCE.md). |
 
 | M3 step | Progress |
 | --- | --- |
@@ -151,7 +151,7 @@ and points of failure with first-time users. This target awaits validation.
 | M3.4 · Installation | The package and starter files work outside a checkout. CI checks installation on Python 3.11 and 3.13. |
 | M3.5 · Reports and review | JSON and offline HTML, CI integration, export privacy checks and reviewed incident cases are in place. The access example demonstrates A6. |
 | M3.6 · Release acceptance | Automated checks passed for 0.0.1 at `6a700c8`. First-time user results, distribution and final 0.1.0 acceptance remain open. |
-| M3.7 · Easier onboarding | [Project testing](PROJECT_TESTING.md) with pytest capture, alignment, multiple suites, doctor and setup templates is on master together with [file import, baselines and saved reports](https://github.com/Sumire-no-kai/RedCell/pull/156). #157–#160 cover options, ShopAgent, evidence fixes and independent acceptance. Their review and merge status is tracked in [#150](https://github.com/Sumire-no-kai/RedCell/issues/150). Retail and ShopAgent are engineering checks. First-time users remain untested. |
+| M3.7 · Easier onboarding | [pytest observation and file import](PROJECT_TESTING.md) are on master with the ShopAgent exercise, historical approvals and per-test grants. [Offline acceptance](M3_7_ACCEPTANCE.md) covers a third-party retail fixture and ShopAgent. Independent first use is unmeasured. Dedicated graph integration and log-only inputs remain outside this batch. |
 | M3.8 · Planned | [#162](https://github.com/Sumire-no-kai/RedCell/issues/162) covers optional instance-method wiring and a read-only setup guide. Compare against the host's own tests and direct assertions. Count reader work and copied wiring separately. Additional readers and scope summaries await evidence. No general cost or detection advantage has been established. |
 
 The PyPI name `redcell` belongs to another project. Use the [pinned GitHub

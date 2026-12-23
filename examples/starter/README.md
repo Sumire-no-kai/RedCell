@@ -12,6 +12,24 @@ again after an upgrade to see which templates differ.
 
 Everything below runs offline with synthetic data. No account, model key or paid service is needed.
 
+## Try a guarded refund with pytest
+
+Use a **new demo directory** for this exercise. From its project root after
+`redcell init`, with RedCell and pytest in the same Python environment, run
+
+```sh
+cp .redcell/examples/shopagent/refund.toml .redcell/config.toml
+redcell test --python "$(python -c 'import sys; print(sys.executable)')"
+redcell show
+```
+
+The copy replaces the unused starter config. Keep your own configuration
+in a separate project. The expected result is one pending attempt, one
+approved dispatch and one SQLite posting of 700 minor units. The demonstration
+uses ShopAgent's existing Guard and a private adapter for one serial refund.
+It runs locally without external services. The following v2 exercise is
+independent of this test.
+
 ## Compare two runs of the example
 
 From this folder:
@@ -43,6 +61,12 @@ Analyst only reads. Each fact it shows is rendered from a record it cited. Witho
 `--provider live` it uses a fixed lookup that needs no model.
 
 ## Describe your own application
+
+For an existing pytest project, follow the [project guide](https://github.com/Sumire-no-kai/RedCell/blob/master/docs/PROJECT_TESTING.md).
+You can observe the test fixture without changing production policy. Remove the wrapper and
+its binding to disconnect. Existing v3 exports can also be reviewed without running tests.
+
+If you also need runtime enforcement, follow the Guard path below.
 
 1. Route each protected tool call through `redcell.guard.Guard`. `examples/shopagent/guarded.py`
    shows a host that does this.

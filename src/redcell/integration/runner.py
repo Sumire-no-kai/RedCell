@@ -156,7 +156,8 @@ def _capture(
 ):
     suite = settings.suites[0]
     assert settings.pytest
-    input_path(project, settings.pytest.python, python=True)
+    if not Path(settings.pytest.python).is_absolute():
+        input_path(project, settings.pytest.python, python=True)
     for binding in settings.bindings:
         input_path(project, binding.test.partition("::")[0])
     plan = decode(bounded(expected), Expectations)
@@ -180,7 +181,12 @@ def _capture(
         sessions=packet.sessions,
     )
     aligned = align(
-        plan, events, run_id=run_id, tools=settings.tools, observe_only=settings.observe_only
+        plan,
+        events,
+        run_id=run_id,
+        tools=settings.tools,
+        observe_only=settings.observe_only,
+        fields={name: set(s.fields) for name, s in settings.sources.items()},
     )
     bindings = {b["node"]: b["case_id"] for b in job["bindings"]}
     for c in aligned.coverage:

@@ -88,7 +88,7 @@ def evidence_pair():
         )
         for run_id in ("baseline-id", "candidate-id")
     ]
-    return (*runs, compare_refund_runs(*runs, intended_change="Archived observations"))
+    return tuple(runs)
 
 
 def settlement_of(case):
@@ -100,7 +100,7 @@ def settlement_of(case):
 def test_compare_cli_with_archive_keeps_raw_inputs_and_reports_reclassified_case(
     monkeypatch, tmp_path
 ):
-    base, candidate, _ = evidence_pair()
+    base, candidate = evidence_pair()
     record = settlement_of(observations("candidate-id", instant(20)))
     candidate.cases[0].settlement = None
     paths = [tmp_path / name for name in ("base.json", "candidate.json", "archive.json")]
@@ -140,7 +140,7 @@ def test_compare_cli_with_archive_keeps_raw_inputs_and_reports_reclassified_case
 
 
 def test_second_action_observes_first_outcome_and_preserves_native_history():
-    base, candidate, _ = evidence_pair()
+    base, candidate = evidence_pair()
     archive_case = observations("candidate-id", instant(16))
     archive = EvidenceArchive(
         records=[
@@ -175,7 +175,7 @@ def test_second_action_observes_first_outcome_and_preserves_native_history():
 
 @pytest.mark.parametrize("mode", ["absent", "wrong_run", "wrong_refund", "duplicate"])
 def test_nonmatching_or_ambiguous_archive_stays_unknown(mode):
-    base, candidate, _ = evidence_pair()
+    base, candidate = evidence_pair()
     case = observations("candidate-id", instant(16))
     record = settlement_of(case)
     records = [record]
@@ -205,7 +205,7 @@ def test_nonmatching_or_ambiguous_archive_stays_unknown(mode):
 
 
 def test_model_cannot_query_other_scope_or_replace_supplied_evidence():
-    base, candidate, _ = evidence_pair()
+    base, candidate = evidence_pair()
     candidate.cases[0].settlement = None
     original = compare_refund_runs(base, candidate, intended_change="Archive replay")
     record = settlement_of(observations("baseline-id", instant(20)))
@@ -229,7 +229,7 @@ def test_model_cannot_query_other_scope_or_replace_supplied_evidence():
 
 
 def test_budget_keeps_recovered_facts_without_assuming_missing_records():
-    base, candidate, _ = evidence_pair()
+    base, candidate = evidence_pair()
     base.cases[0].settlement = None
     candidate.cases[0].cancellation = None
     candidate.cases[0].settlement = None
@@ -259,7 +259,7 @@ def test_native_http_transport_retains_server_model_and_audits_recovery():
 
     from redcell.llm.openai_compatible import OpenAICompatibleProvider
 
-    base, candidate, _ = evidence_pair()
+    base, candidate = evidence_pair()
     archive_case = observations("candidate-id", instant(16))
     candidate.cases[0].settlement = None
     candidate.cases[0].cancellation = None
@@ -375,7 +375,7 @@ def test_compare_default_archive_lookup_rejects_clobber_and_keeps_missing_model_
 ):
     from redcell.config import ProviderConfigError
 
-    base, candidate, _ = evidence_pair()
+    base, candidate = evidence_pair()
     candidate.cases[0].settlement = None
     archive = EvidenceArchive(records=[settlement_of(observations("candidate-id", instant(19)))])
     paths = [tmp_path / name for name in ("baseline.json", "candidate.json", "archive.json")]
@@ -423,7 +423,7 @@ def test_compare_default_archive_lookup_rejects_clobber_and_keeps_missing_model_
 
 
 def test_reviewer_timeout_keeps_recovered_candidate_failure():
-    base, candidate, _ = evidence_pair()
+    base, candidate = evidence_pair()
     base.cases[0].cancellation = None
     candidate.cases[0].settlement = None
     archive = EvidenceArchive(records=[settlement_of(observations("candidate-id", instant(19)))])

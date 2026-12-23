@@ -16,6 +16,7 @@ from .export import (
     DECISION_FIELDS,
     Aliases,
     DecisionFingerprint,
+    InvalidLedgerFieldError,
     code,
     decision_fingerprint,
     identifier,
@@ -58,6 +59,7 @@ class Session:
         actions: set[str],
         observe_only: set[str],
         effects: Mapping[str, Reader] | None = None,
+        fields: Mapping[str, list[str]] | None = None,
         decisions: tuple[Reader, ...] = (),
         histories: tuple[Reader, ...] = (),
         grant_versions: GrantVersions | None = None,
@@ -66,12 +68,14 @@ class Session:
         self._actions = actions
         self._known = actions | observe_only
         self._effects = effects or {}
+        self._fields = fields or {}
         self._decisions = decisions
         self._histories = histories
         self._grant_versions = grant_versions or GrantVersions()
         self._exported_versions: set[str] = set()
         self._names = Aliases(self._grant_versions.unregistered if histories else None)
         self._closed = False
+        self._resource: str | None = None
         self._calls: list[dict] = []
         self.diagnostics: list[str] = []
         self._data = dict(
@@ -99,6 +103,7 @@ class Session:
     def intent(self, actor: Any, resource: Any, request: Any) -> None:
         if "intent" in self._data or self._closed:
             raise ValueError("Expected one intent per session")
+        self._resource = identifier(resource)
         self._data["intent"] = dict(
             at=stamp(self._clock()),
             actor=self._names.business(actor),
@@ -124,11 +129,19 @@ class Session:
                     seen[ref] = digest
                     if stage == "opening" or self._audit_before is None:
                         continue
-                    if self._audit_before.get(ref) == digest:
-                        continue
+                    historical = self._audit_before.get(ref) == digest
+                    if historical:
+                        target = row.get("resource", row.get("order"))
+                        if target is not None and identifier(target) != self._resource:
+                            # Unrelated history cannot prove or dispute this request.
+                            del seen[ref]
+                            continue
                     self._unchecked_decisions.update(unchecked_fields(row, DECISION_FIELDS))
                     if stage == "final":
-                        self._data["decisions"].append(self._names.decision(row))
+                        decision = self._names.decision(row)
+                        if historical:
+                            decision["historical"] = True
+                        self._data["decisions"].append(decision)
         except Exception:
             # An unavailable source must not block or retry the application handler.
             self._note("decision_source_failed")
@@ -156,8 +169,7 @@ class Session:
                     self._note("decision_record_changed")
                 else:
                     continue
-                if self._audit_before.get(ref) != digest:
-                    disputed.add(digest.scope)
+                disputed.add(digest.scope)
             # Deleting a competing denial must not turn the remaining allow into
             # a unique approval. A different action or resource is independent.
             call["seen_decisions"] = sorted(
@@ -293,6 +305,48 @@ class Session:
         except Exception:
             self._note("result_mapping_failed")
 
+    async def _guard_dispatch(self, dispatch, *, name, actor, resource, audit):
+        """Join one serial ShopAgent dispatch to the independently wrapped handler."""
+        start = stamp(self._clock())
+        before = len(self._calls)
+        result = await dispatch()
+        entered = self._calls[before:]
+        if result.dispatch_status == "not_dispatched" and not entered:
+            # No handler to wrap. Snapshot the stopped attempt at the return boundary.
+            identity = {"actor": actor, "resource": resource}
+            if result.audit_ref:
+                try:
+                    receipt = audit(result.audit_ref)
+                except Exception:
+                    # A host reader can fail. Do not abort the real retry or export its error.
+                    self._note("receipt_unavailable")
+                else:
+                    if (receipt.attempt_id, receipt.audit_ref) == (
+                        result.attempt_id,
+                        result.audit_ref,
+                    ):
+                        identity["authorization_ref"] = receipt.authorization_ref
+                    else:
+                        self._note("receipt_mismatch")
+            call = self._enter(dispatch, name, lambda: identity, (), {})
+            if call is None:
+                return result
+            call.update(dispatched=False, result="not_executed")
+        elif (
+            result.dispatch_status == "dispatched"
+            and len(entered) == 1
+            and entered[0]["tool"] == name
+        ):
+            call = entered[0]
+        else:
+            # Never erase an observed entry or infer one from a dispatcher response.
+            self._note("dispatch_mismatch")
+            return result
+        call.update(
+            requested_at=start, key=self._names.token("key", result.attempt_id), fault=result.fault
+        )
+        return result
+
     def observe_tool(
         self,
         fn: Callable,
@@ -357,11 +411,23 @@ class Session:
                 opening = self._before[name]
                 initial = set(opening)
                 rows = []
+                opening_kinds = set()
+                fields = self._fields.get(name, [])
                 unchecked = set()
                 for token, row in zip(ids, final["rows"], strict=True):
-                    if token not in initial:
-                        rows.append(self._names.effect(row))
-                        unchecked.update(unchecked_fields(row))
+                    if token in initial:
+                        # These rows were fingerprinted at opening and checked on every read.
+                        # Without an order, prior use of this approval cannot be ruled out.
+                        resources = {
+                            identifier(row[column])
+                            for column in ("resource", "order", "order_ref", "resource_ref")
+                            if row.get(column) is not None
+                        }
+                        if not resources or self._resource in resources:
+                            opening_kinds.add(code(row["kind"]))
+                    else:
+                        rows.append(self._names.effect(row, fields))
+                        unchecked.update(unchecked_fields(row).difference(fields))
                 settled = final["settled"]
                 self._data["sources"][name] = dict(
                     before=opening,
@@ -370,6 +436,10 @@ class Session:
                     settled=settled,
                     basis=code(final.get("basis", "source_settled" if settled else "pending")),
                 )
+                if opening_kinds:
+                    self._data["sources"][name]["opening_kinds"] = sorted(opening_kinds)
+            except InvalidLedgerFieldError as exc:
+                self._note(f"ledger_field_invalid.{exc}")
             except Exception:
                 self._note("source_failed")
         self._finish_approvals()
