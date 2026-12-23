@@ -33,6 +33,9 @@ TEMPLATES = {
     "shopagent/guarded.py",
     "shopagent/run_guard.py",
     "shopagent/expectations-v2.json",
+    "shopagent/refund_pytest.py",
+    "shopagent/refund-v3.json",
+    "shopagent/refund.toml",
     "access/expectations.json",
     "access/observations.json",
 }

@@ -50,6 +50,9 @@ def summary(result: Result) -> str:
             op = operations[case.operation_id]
             writes = " ".join(f"{name}={len(src.records)}" for name, src in op.sources.items())
             lines.append(f"  attempts={len(op.attempts)} {writes}".rstrip())
+            for attempt in op.attempts:
+                if attempt.fault:
+                    lines.append(f"  {attempt.attempt_id} · {attempt.fault}")
     for log in result.aligned.coverage:
         for name, reason in log.observed_only.items():
             lines.append(f"observe_only {name} · {reason}")
@@ -139,7 +142,10 @@ def _sections(result: Result) -> list[str]:
                     if decision
                     else "缺少决策记录"
                 )
-                tool = f"{a.tool.result} @ {a.tool.at.isoformat()}" if a.tool else "未知"
+                tool = "未知"
+                if a.tool:
+                    status = "已调度" if a.tool.dispatched else "未调度"
+                    tool = f"{status} · {a.tool.result} @ {a.tool.at.isoformat()}"
                 parts.append(
                     "<li>"
                     + escape(

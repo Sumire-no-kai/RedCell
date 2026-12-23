@@ -35,7 +35,14 @@ STARTER = {
 EXAMPLES = {
     Example.SHOPAGENT: {
         f"shopagent/{name}": f"examples/shopagent/{name}"
-        for name in ("guarded.py", "run_guard.py", "expectations-v2.json")
+        for name in (
+            "guarded.py",
+            "run_guard.py",
+            "expectations-v2.json",
+            "refund_pytest.py",
+            "refund-v3.json",
+            "refund.toml",
+        )
     },
     Example.ACCESS: {
         f"access/{name}": f"examples/access/{name}"

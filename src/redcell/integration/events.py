@@ -1,6 +1,6 @@
 """Private, versioned input to the parent process. Accept only projected aliases and codes."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, StrictBool, StrictInt, model_validator
 
@@ -28,6 +28,9 @@ class Intent(Point):
 class Call(Point):
     id: Identifier | None = None
     tool: Identifier
+    requested_at: Instant | None = None
+    dispatched: StrictBool = True
+    fault: Literal["audit_unavailable", "dependency_unavailable", "outcome_unknown"] | None = None
     authorization_ref: Identifier | None = None
     actor: Identifier
     resource: Identifier
