@@ -434,9 +434,8 @@ def test_order(shop): assert shop.tools.post(shop.args["order"], shop.user)["ref
     prepare(tmp_path, monkeypatch, host)
     result = observed()
     assert "pytest=0" in result.output, result.output
-    assert result.exit_code == code and ("wiring_early" in result.output) is bool(code), (
-        result.output
-    )
+    assert result.exit_code == code, result.output
+    assert ("wiring_early" in result.output) is bool(code), result.output
 
 
 def test_lookup_that_appears_during_setup_is_free(tmp_path, monkeypatch):
