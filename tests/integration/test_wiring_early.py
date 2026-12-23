@@ -918,3 +918,153 @@ def prepared(request):
     prepare(tmp_path, monkeypatch, host)
     result = observed()
     assert result.exit_code == 0 and "attempts=1 ledger=1" in result.output, result.output
+
+
+@pytest.mark.parametrize("used", [False, True])
+def test_explicit_default_lookup_survives_setup(tmp_path, monkeypatch, used):
+    host = second_row(HOST) if used else HOST
+    host = host.replace(
+        "class Shop:", "class Shop:\n    __getattribute__ = object.__getattribute__"
+    )
+    host = host.replace(
+        "def test_order(shop):",
+        "def test_order(shop):\n"
+        '    assert vars(Shop)["__getattribute__"] is object.__getattribute__',
+    )
+    swap = SWAPS["delete"].replace("CALL", POST if used else "app.user")
+    prepare(tmp_path, monkeypatch, host + SWAP + f"    {swap}\n")
+    result = observed()
+    assert "pytest=0" in result.output, result.output
+    assert result.exit_code == (3 if used else 0), result.output
+    assert ("wiring_early.node-1.m0" in result.output) is used
+
+
+@pytest.mark.parametrize("inherited", [False, True])
+@pytest.mark.parametrize("use", ["write", "missing", "unused"])
+def test_temporary_tool_from_fallback_lookup(tmp_path, monkeypatch, inherited, use):
+    host = second_row(HOST) if use == "write" else HOST
+    host = host.replace(
+        "class Shop:",
+        f"""
+calls = []
+def fallback(self, name):
+    if name == "post":
+        calls.append(name)
+        if {use == "write"}: return lambda *args: of_class(self, *args)
+    raise AttributeError(name)
+
+class Base:
+    {"__getattr__ = fallback" if inherited else "pass"}
+
+class Shop(Base):
+    {"pass" if inherited else "__getattr__ = fallback"}""",
+    )
+    host = host.replace(
+        "def test_order(shop):",
+        f"""def test_order(shop):
+    assert calls == {[] if use == "unused" else ["post"]}
+    assert Shop.__getattr__ is fallback
+    assert ("__getattr__" in vars(Shop)) == {not inherited}
+    assert "__getattribute__" not in vars(Shop)""",
+    )
+    action = {"write": POST, "missing": 'assert not hasattr(app, "post")', "unused": "pass"}[use]
+    prepare(
+        tmp_path,
+        monkeypatch,
+        host
+        + SWAP
+        + f"""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delattr(Shop, "post")
+        {action}
+""",
+    )
+    result = observed()
+    assert "pytest=0" in result.output, result.output
+    assert result.exit_code == (3 if use == "write" else 0), result.output
+    assert ("wiring_early.node-1.m0" in result.output) is (use == "write")
+
+
+@pytest.mark.parametrize("use", ["other", "unused", "same"])
+def test_temporary_method_borrowed_from_another_instance(tmp_path, monkeypatch, use):
+    host = second_row(HOST) if use == "other" else HOST
+    action = {"other": POST, "same": "assert app.post.__self__ is app", "unused": "pass"}[use]
+    host += (
+        SWAP
+        + f"""
+    peer = Shop()
+    peer.rows = app.rows
+    app.post = {"real" if use == "same" else "peer.post"}
+    {action}
+    del app.post
+"""
+    )
+    prepare(tmp_path, monkeypatch, host)
+    result = observed()
+    assert "pytest=0" in result.output, result.output
+    assert result.exit_code == (3 if use == "other" else 0), result.output
+    assert ("wiring_early.node-1.m0" in result.output) is (use == "other")
+
+
+def test_metaclass_lookup_is_never_an_instance_fallback(tmp_path, monkeypatch):
+    host = HOST.replace(
+        "class Shop:",
+        """
+class Meta(type):
+    def __getattr__(cls, name):
+        if name == "other": return 42
+        raise AttributeError(name)
+class Shop(metaclass=Meta):""",
+    )
+    host += (
+        SWAP
+        + """
+    assert Shop.other == 42
+    assert not hasattr(app, "other")
+"""
+    )
+    prepare(tmp_path, monkeypatch, host)
+    result = observed()
+    assert result.exit_code == 0 and "pytest=0" in result.output, result.output
+
+
+@pytest.mark.parametrize("decorator", ["staticmethod", "classmethod"])
+def test_setup_preserves_fallback_descriptor_binding(tmp_path, monkeypatch, decorator):
+    host = HOST.replace(
+        "class Shop:",
+        f"""
+class Shop:
+    @{decorator}
+    def __getattr__({"cls, " if decorator == "classmethod" else ""}name):
+        if name == "other": return 42
+        raise AttributeError(name)
+""",
+    )
+    host += (
+        SWAP
+        + """
+    assert app.other == 42
+    assert not hasattr(app, "missing")
+"""
+    )
+    prepare(tmp_path, monkeypatch, host)
+    result = observed()
+    assert result.exit_code == 0 and "pytest=0" in result.output, result.output
+
+
+@pytest.mark.parametrize("used", [False, True])
+def test_setup_can_call_the_class_method_with_a_named_receiver(tmp_path, monkeypatch, used):
+    host = second_row(HOST) if used else HOST
+    host += (
+        SWAP
+        + f"""
+    target = {"app" if used else "Shop()"}
+    Shop.post(self=target, order=app.args["order"], user=app.user)
+    assert len(target.rows) == 1
+"""
+    )
+    prepare(tmp_path, monkeypatch, host)
+    result = observed()
+    assert "pytest=0" in result.output, result.output
+    assert result.exit_code == (3 if used else 0), result.output
+    assert ("wiring_early.node-1.m0" in result.output) is used
