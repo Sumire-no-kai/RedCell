@@ -215,7 +215,15 @@ class _Tracker:
         item = request._pyfuncitem
         node = item.nodeid
         required = self.waiting.get(node)
-        if required and node not in self.opened and required.issubset(request._fixture_defs):
+        if not required or node in self.opened:
+            return
+        # While an override such as shop(shop) runs, the cache still holds
+        # its parent. Only the closest definition supplies the test's object.
+        definitions = item._fixtureinfo.name2fixturedefs
+        if all(
+            definitions.get(name) and request._fixture_defs.get(name) is definitions[name][-1]
+            for name in required
+        ):
             item._request.getfixturevalue("_redcell_declared")
 
     @pytest.hookimpl(tryfirst=True)

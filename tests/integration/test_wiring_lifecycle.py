@@ -172,3 +172,31 @@ def seed(shop):
     prepare(tmp_path, monkeypatch, host)
     result = observed()
     assert result.exit_code == 1 and "ledger=2" in result.output, result.output
+
+
+@pytest.mark.parametrize("forbidden", [False, True])
+@pytest.mark.parametrize("seed", [False, True])
+def test_extended_fixture_observes_only_the_final_instance(tmp_path, monkeypatch, forbidden, seed):
+    base, test = HOST.split("def test_order(", 1)
+    host = """
+import pytest
+
+@pytest.fixture
+def shop(shop):
+    # The conftest fixture is already cached here, but the test gets a new instance.
+    return type(shop)()
+"""
+    if seed:
+        host += """
+@pytest.fixture(autouse=True)
+def seed(shop):
+    shop.post(shop.args["order"], shop.user)
+"""
+        test = test.replace('== "0"', '== "1"')
+    prepare(tmp_path, monkeypatch, host + "def test_order(" + test, forbidden=forbidden)
+    Path("conftest.py").write_text(base)
+    result = observed()
+    assert result.exit_code == int(forbidden or seed), result.output
+    assert "pytest=0" in result.output
+    count = 2 if seed else 1
+    assert f"attempts={count} ledger={count}" in result.output, result.output
