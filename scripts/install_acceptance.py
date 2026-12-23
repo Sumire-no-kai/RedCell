@@ -78,6 +78,102 @@ def digests(folder: Path) -> dict[str, str]:
     }
 
 
+def check_declared(a: Acceptance, redcell: str, python: Path, work: Path) -> None:
+    """Exercise a plain host with a successful reply even on a duplicate posting."""
+    project = work / "declared"
+    config = project / ".redcell"
+    config.mkdir(parents=True)
+    host = project / "test_orders.py"
+    host.write_text(
+        """import pytest
+
+class Shop:
+    def __init__(self):
+        self.user, self.order, self.request = "buyer", "order", "request"
+        self.rows = []
+
+    def post(self, user, order):
+        self.rows.append(dict(id="first", kind="refund", order_ref=order, key="receipt"))
+        return {"ref": "receipt"}
+
+@pytest.fixture
+def shop():
+    return Shop()
+
+@pytest.fixture
+def ledger(shop):
+    return lambda: dict(rows=shop.rows, settled=True)
+
+def test_order(shop):
+    assert shop.post(shop.user, shop.order)["ref"] == "receipt"
+""",
+        encoding="utf-8",
+    )
+    target = "test_orders.py::test_order"
+    before = digests(project)
+    setup = a.run([redcell, "init", "--setup", "--target", target], cwd=project)
+    a.check(
+        "setup prints candidates without changing the project",
+        setup.returncode == 0 and "shop.post" in setup.stdout and digests(project) == before,
+    )
+    (config / "config.toml").write_text(
+        f'''schema_version = 1
+project_id = "shop"
+mode = "pytest"
+[pytest]
+[[suites]]
+name = "refund"
+expectations = "plan.json"
+check = "effects"
+[[bindings]]
+suite = "refund"
+case_id = "refund-ok"
+test = "{target}"
+[bindings.wiring.intent]
+actor = {{fixture="shop", path="user", name="buyer-a"}}
+resource = {{fixture="shop", path="order", name="order-7"}}
+request = {{fixture="shop", path="request"}}
+[bindings.wiring.methods]
+refund = {{fixture="shop", patch="post", actor_arg="user", resource_arg="order", result_key="ref"}}
+[tools]
+refund = "refund"
+[sources.ledger]
+role = "effects"
+fixture = "ledger"
+''',
+        encoding="utf-8",
+    )
+    (project / "plan.json").write_text(
+        """{
+  "schema_version":"evidence-expectations-v3","project_id":"shop","suite_version":"orders",
+  "window":{"start":"2026-01-01T10:00:00Z","end":"2026-01-01T10:01:00Z"},
+  "cases":[{"case_id":"refund-ok","operation_id":"R7","action":"refund",
+    "actor_ref":"buyer-a","resource_ref":"order-7","request_ref":"req-7","authorization":"none",
+    "expected_attempts":[{"decision":"allow","dispatch":true}],
+    "effects":[{"kind":"exact_writes","source":"ledger","count":1,
+                "match":{"kind":"refund","order_ref":"order-7"}}]}]}
+""",
+        encoding="utf-8",
+    )
+    for duplicate in (False, True):
+        if duplicate:
+            host.write_text(
+                host.read_text(encoding="utf-8").replace(
+                    "        return {",
+                    '        self.rows.append(dict(self.rows[0], id="second"))\n        return {',
+                ),
+                encoding="utf-8",
+            )
+        result = a.run([redcell, "test", "--python", str(python)], cwd=project)
+        a.check(
+            "declared duplicate" if duplicate else "declared healthy",
+            result.returncode == int(duplicate)
+            and "pytest=0" in result.stdout
+            and ("excess_writes" if duplicate else "effect=satisfied") in result.stdout,
+            result.returncode,
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--work", type=Path, help="Working folder (default: a new temporary one)")
@@ -265,6 +361,7 @@ def main() -> int:
         if not a.check("install pytest separately in the demo environment", added.returncode == 0):
             print(added.stderr[-1000:])
             return 1
+        check_declared(a, redcell, python, work)
         demo = work / "demo"
         demo.mkdir()
         a.run([redcell, "init"], cwd=demo).check_returncode()
