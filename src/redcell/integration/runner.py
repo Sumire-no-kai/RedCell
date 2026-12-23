@@ -217,7 +217,8 @@ def _wiring_notes(
             if reason == "wiring_early":
                 # Manual wiring would not notice the call at all, so do not suggest it.
                 hint = (
-                    "测试准备阶段已调用这个写入工具，那次写入无法归到本次测试。"
+                    "测试准备阶段调用过这个写入工具，或在应用夹具返回后才建立、替换了它，"
+                    "期间的写入无法归到本次测试。请让应用夹具返回时工具已经就位。"
                     "旧数据请直接写进测试库或放进应用夹具，要检查的调用请放进测试体。"
                 )
             notes.append(f"{prefix} · {reason} · {path} · {hint}")

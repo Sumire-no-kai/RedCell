@@ -400,3 +400,83 @@ def test_failed_reader_leaves_the_app_alone_during_the_test(tmp_path, monkeypatc
     result = observed()
     assert result.exit_code == 3 and "pytest=0" in result.output, result.output
     assert "wiring_early" not in result.output
+
+
+BUILD = "app.tools = Tools(app)"
+USE = "app.tools.post(app.args['order'], app.user)"
+
+
+@pytest.mark.parametrize(
+    ("built", "change", "code"),
+    [
+        (False, BUILD, 3),  # the declared method did not exist when shop() returned
+        (False, f"{BUILD}; {USE}", 3),
+        (True, BUILD, 3),
+        (True, f"{BUILD}; {USE}", 3),
+        (True, "app.tools.post = types.MethodType(Tools.post, app.tools)", 3),
+        (True, "app.lookup = Tools(app)", 0),  # another object does not matter
+    ],
+)
+def test_method_that_appears_during_setup_is_a_gap(tmp_path, monkeypatch, built, change, code):
+    host = SHARED.split("def test_order(")[0].replace("import os\n", "import os\nimport types\n", 1)
+    host = host.replace("self.tools = self", f"self.tools = Tools(self) if {built} else None")
+    seeded = change.count("post(")
+    host += f"""
+class Tools:
+    def __init__(self, app): self.app = app
+    def post(self, order, user, grant=None): return self.app.post(order, user, grant)
+@pytest.fixture(scope="session", autouse=True)
+def started(shop):
+    app = shop
+    {change}
+def test_order(shop): assert shop.tools.post(shop.args["order"], shop.user)["ref"] == "{seeded}"
+"""
+    prepare(tmp_path, monkeypatch, host)
+    result = observed()
+    assert "pytest=0" in result.output, result.output
+    assert result.exit_code == code and ("wiring_early" in result.output) is bool(code), (
+        result.output
+    )
+
+
+def test_lookup_that_appears_during_setup_is_free(tmp_path, monkeypatch):
+    host = SHARED.split("def test_order(")[0].replace(
+        "self.tools = self", "self.tools = self; self.reads = None"
+    )
+    host += """
+class Reads:
+    def find(self, order, user): return 0
+@pytest.fixture(scope="session", autouse=True)
+def started(shop): shop.reads = Reads()
+def test_order(shop): shop.post(shop.args["order"], shop.user)
+"""
+    prepare(tmp_path, monkeypatch, host)
+    CONFIG.write_text(CONFIG.read_text() + LOOKUP.replace("tools.find", "reads.find"))
+    result = observed()
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize("scope", ["session", "function"])
+def test_wrapper_of_the_host_survives_both_tests(tmp_path, monkeypatch, scope):
+    # functools.wraps copies the attributes of what it wraps.
+    host = (
+        SHARED.split("def test_order(")[0]
+        + f"""
+import functools, types
+@pytest.fixture(scope="{scope}", autouse=True)
+def logged(request):
+    app = request.getfixturevalue("sh" + "op")
+    if "logged" in vars(app): return
+    app.logged = real = app.post
+    @functools.wraps(real)
+    def post(self, *args): Path("log").open("a").write("x"); return real(*args)
+    app.post = types.MethodType(post, app)
+def test_order(shop): shop.post(shop.args["order"], shop.user)
+def test_next(shop):
+    shop.post(shop.args["order"], shop.user)
+    assert Path("log").read_text() == "xx"
+"""
+    )
+    result = two_tests(tmp_path, monkeypatch, host)
+    assert "pytest=0" in result.output and result.exit_code == 3, result.output
+    assert "wiring_wrapped" in result.output
