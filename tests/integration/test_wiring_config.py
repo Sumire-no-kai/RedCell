@@ -174,3 +174,28 @@ def test_manual_baseline_rejects_declared_wiring_before_execution(tmp_path, monk
     result = CliRunner().invoke(app, ["test", "--baseline", str(baseline), "--change", "declare"])
     assert result.exit_code == 4 and "binding" in result.output
     assert not Path("started").exists()
+
+
+def test_invalid_second_suite_cannot_run_first_host(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path, "normal", "effects")
+    Path("test_host.py").write_text('open("started","w").close()\ndef test_order(): pass')
+    Path("test_next.py").write_text("def test_order(): pass")
+    Path("second.json").write_bytes(Path("plan.json").read_bytes())
+    CONFIG.write_text(
+        BASE
+        + """
+[[suites]]
+name="other"
+expectations="second.json"
+check="full"
+[[bindings]]
+suite="other"
+case_id="refund-ok"
+test="test_next.py::test_order"
+"""
+        + INHERIT
+    )
+    result = CliRunner().invoke(app, ["test"])
+    assert result.exit_code == 4 and "actor_from" in result.output
+    assert not Path("started").exists()
