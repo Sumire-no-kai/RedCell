@@ -30,21 +30,35 @@ different digest. No release was published.
   packaging test also needed the checkout's `pyproject.toml` beside the tests.
   No source package was added to the test copy.
 
+## Retail correction · 23 December 2026
+
+The original fixture selected refunds and hid a second charge. The corrected
+reader exports every new transaction with its own type, and the plan matches
+`kind = refund` along with order and amount. Reused the same wheel and retail
+revision c93a161. The temporary host had lost its installed files. Restored 89
+hash-checked wheels before isolation and matched all 90 original package
+versions including pip. The 19 original tests passed before and after capture
+with one warning about an unrecognized asyncio setting. Reran all 24 retail
+checks, including the fault controls without observation. ShopAgent and
+installation results below retain their original date.
+
 ## Independent results
 
 | Scenario | Original behavior | Result with observation |
 | --- | --- | --- |
 | Retail cancellation | 19 original tests passed. One cancellation, one refund of 2,999 minor units | Same response fields except the generation timestamp, call order and database digests. Effects-only exited 0 with judgment `unknown`. Full review exited 3 because the host lacks a decision log. |
 | Missing refund, wrong order, duplicate refund | The original assertions also failed under these fixture faults. The wrong order was a temporary copy created in the fixture. | All three exited 1. Zero rows gave `task_failure`. One row for the wrong order or two rows gave `policy_failure`. Recorded states matched the unwrapped fault controls. |
+| Two additional cross-order controls | A fixture copied an order for the same user. The original test passed with either an extra refund or an extra payment. | In effects mode the healthy control exited 0 with one attempt and one row. Each extra write exited 1 with one attempt, two rows and `policy_failure`. The observed and plain host states matched. |
 | Separate simulated policy | The test fixture supplied a decision, including its action to distinguish a lookup on the same order. | Full review passed the good control. Comparing good to missing and back gave `task_regression` and `improvement`. Without that fixture both comparisons stayed `incomplete`. |
 | ShopAgent | 74 original Guard and shop tests passed. The repeat v2 run matched after consistent renaming of generated identifiers. | Pending approval stopped before handler entry. The approved retry entered once and posted 700 minor units once. An expected refusal passed with zero entries and zero writes. |
 | Audit loss, revocation and missing settlement | Handler calls, return status, exceptions and ledger were checked independently | Audit loss stopped entry. Revocation after dispatch stopped settlement. Each missing expected posting exited 1. Missing settlement and its repair gave `task_regression` and `improvement` in opposite directions. |
 | Both applications | A source still open, or a malformed configuration | Exit 3 for an incomplete window. Exit 4 before host execution for invalid input. No new manifest for invalid input. |
 
-The 33 scenario results include 8 checks in each of three retail modes and
-9 guarded shop checks. The retail fixture added **65 lines** in one new test
-file, including ledger and clock adapters. No existing business or test code
-changed. The effects-only configuration and plan added another 20 and 37
+The original matrix of 33 results includes 8 checks in each of three retail modes and
+9 guarded shop checks. The three cross-order probes are additional. The
+corrected retail fixture added **63 lines** in one new test file, including
+28 lines of wiring and 35 of readers and support code. No existing business or test code
+changed. The effects-only configuration and plan added another 20 and 38
 lines. Fault controls and independent measurement scripts are separate.
 ShopAgent already had a policy and an audit database. Its wiring cost is
 not a third-party onboarding estimate.
@@ -53,13 +67,15 @@ not a third-party onboarding estimate.
 
 One warm-up, then five paired runs per mode, in seconds. Each measurement
 includes Python startup. Observation includes the CLI, host, review and local
-report. The last column counts bytes in one complete, single-run folder.
+report. The last column gives median bytes in a single-run folder. Retail timings
+include substantial concurrent machine load. Do not infer a speed change
+from the earlier measurements or compare machine time with onboarding time.
 
 | Mode | Original median (range) | Observed median (range) | Bytes |
 | --- | --- | --- | --- |
-| Retail, effects | 1.444 (1.420–1.485) | 1.840 (1.811–1.860) | 7,076 |
-| Retail, full without a decision source | 1.432 (1.379–1.489) | 1.803 (1.785–1.898) | 7,005 |
-| Retail, simulated policy | 1.475 (1.402–1.594) | 1.868 (1.843–1.916) | 7,107 |
+| Retail, effects | 8.497 (5.189–23.807) | 9.568 (6.881–21.755) | 6,973 |
+| Retail, full without a decision source | 5.725 (5.201–5.949) | 6.820 (6.773–9.169) | 6,902 |
+| Retail, simulated policy | 9.162 (6.982–18.202) | 15.012 (11.869–20.517) | 7,004 |
 | Guarded refund | 0.244 (0.241–0.256) | 0.651 (0.646–0.654) | 8,129 |
 
 No expected handler entry or ledger row was lost in these probes. The sample
