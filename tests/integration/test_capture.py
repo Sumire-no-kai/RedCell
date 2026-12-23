@@ -221,3 +221,21 @@ def test_refuse_callable_object_and_never_export_unknown_action():
     events = session.close()
     assert events["calls"][0]["tool"] == "job" and events["calls"][0]["undeclared"]
     assert "PRIVATE" not in json.dumps(events)
+
+
+@pytest.mark.parametrize("cleanup", [False, True])
+def test_direct_close_after_row_drop_needs_evidence_of_cleanup(cleanup):
+    rows = []
+    session = start(effects={"ledger": lambda: {"rows": rows, "settled": True}})
+
+    def refund(order):
+        rows.append({"id": "PRIVATE-id", "kind": "refund", "order_ref": order})
+
+    session.observe_tool(refund, name="refund", context=context)("order")
+    if cleanup:
+        session.before_cleanup()
+    rows.clear()
+    event = session.close()
+    assert len(event["sources"]["ledger"]["rows"]) == 1
+    assert ("ledger_record_removed" in event["diagnostics"]) is not cleanup
+    assert "PRIVATE" not in json.dumps(event)
