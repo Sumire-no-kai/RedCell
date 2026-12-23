@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from .session import MAX_EVENTS, GrantVersions, Session
-from .wiring import WiringError, install, watch
+from .wiring import WiringError, install, missed, watch
 
 _TRACKER = pytest.StashKey()
 MAX_BYTES = 8 * 1024 * 1024
@@ -117,10 +117,12 @@ def _redcell_declared(request):
         undo.callback(tracker.active.pop, node, None)
         try:
             session = _open(request, tracker, binding)
+            get = request.getfixturevalue
             # Readers may use the app while they are set up. The opening snapshot
             # exists only now, so earlier calls had to stay visible until here.
+            for gap in missed(get, binding["wiring"], tracker.job["tools"], tracker.watched[node]):
+                report(gap)
             tracker.unwatch(node)
-            get = request.getfixturevalue
             install(get, session, binding["wiring"], undo, report, tracker.observers)
         except WiringError as gap:
             report(gap)
