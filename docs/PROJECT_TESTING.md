@@ -232,14 +232,16 @@ matter how the caller found the app: a helper function, a factory fixture or
 a computed name. The run exits 3 unless another finding decides it. Declared
 read-only tools may be used freely. The declared write tools must exist when
 the app fixture returns. If later setup builds or replaces them, RedCell cannot
-rule out an early write and records the same gap. Seed old rows inside the app fixture or
-write them straight to the test database, and make the call you want to check
-in the test body. Switching to manual wiring does not help here, because it
+rule out an early write and records the same gap. This includes a version of
+your own that setup calls and then removes. Seed old rows inside the app
+fixture or write them straight to the test database, and make the call you
+want to check in the test body. Switching to manual wiring does not help here, because it
 would not notice the early call at all.
 
 A write from before the app fixture is ready, for example inside that fixture
 or through a global object, still counts as old data in both modes. So does a
-call that goes round the declared path, such as a function saved at import.
+call that goes round the declared path, such as a function saved at import or
+a temporary replacement of the whole `tools` object.
 
 **Copies and patches.** Until capture starts, copying the app or patching its
 class works as it does without RedCell. After that, a shallow copy keeps
