@@ -67,15 +67,16 @@ not a third-party onboarding estimate.
 
 One warm-up, then five paired runs per mode, in seconds. Each measurement
 includes Python startup. Observation includes the CLI, host, review and local
-report. The last column gives median bytes in a single-run folder. Retail timings
-include substantial concurrent machine load. Do not infer a speed change
-from the earlier measurements or compare machine time with onboarding time.
+report. The last column counts bytes in one complete, single-run folder.
+These measurements are from **19 December 2026**, before the retail reader
+changed on 23 December. The corrected reader was checked for behavior under
+concurrent machine load. Its overhead has not been measured on an idle host.
 
 | Mode | Original median (range) | Observed median (range) | Bytes |
 | --- | --- | --- | --- |
-| Retail, effects | 8.497 (5.189–23.807) | 9.568 (6.881–21.755) | 6,973 |
-| Retail, full without a decision source | 5.725 (5.201–5.949) | 6.820 (6.773–9.169) | 6,902 |
-| Retail, simulated policy | 9.162 (6.982–18.202) | 15.012 (11.869–20.517) | 7,004 |
+| Retail, effects | 1.444 (1.420–1.485) | 1.840 (1.811–1.860) | 7,076 |
+| Retail, full without a decision source | 1.432 (1.379–1.489) | 1.803 (1.785–1.898) | 7,005 |
+| Retail, simulated policy | 1.475 (1.402–1.594) | 1.868 (1.843–1.916) | 7,107 |
 | Guarded refund | 0.244 (0.241–0.256) | 0.651 (0.646–0.654) | 8,129 |
 
 No expected handler entry or ledger row was lost in these probes. The sample
