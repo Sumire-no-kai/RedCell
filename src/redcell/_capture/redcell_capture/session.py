@@ -413,12 +413,14 @@ class Session:
                 rows = read()["rows"]
                 retained = self._retained.setdefault(name, {})
                 written = WRITE_FIELDS.union(self._fields.get(name, ()))
+                present = [identifier(row["id"]) for row in rows]
+                if len(set(present)) != len(present):
+                    self._note("duplicate_record")
                 if final:
                     self._ledger_ids(name, rows)
-                    if retained.keys() - {identifier(row["id"]) for row in rows}:
+                    if retained.keys() - set(present):
                         self._note("ledger_record_removed")
-                for row in rows:
-                    key = identifier(row["id"])
+                for key, row in zip(present, rows, strict=True):
                     kept = retained.get(key)
                     if kept is None and len(retained) >= MAX_EVENTS:
                         self._note("event_limit")

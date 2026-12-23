@@ -176,28 +176,44 @@ def watch(fixture, app, wiring, undo, early, observers):
             continue
         *parts, attr = spec["patch"].split(".")
         try:
-            method, storage = _method(_walk(app, parts, name), attr, name)
-        except WiringError:
+            owner = _walk(app, parts, name)
+            _drop_stale(owner, attr, undo)
+            method, storage = _method(owner, attr, name)
+        except (WiringError, TypeError):
             continue  # install() reports the same problem once capture opens.
-        previous = {attr: storage[attr]} if attr in storage else {}
-        key = id(storage), attr
-        storage[attr] = _stand_in(method, partial(early, name), key, observers)
-        undo.callback(_restore, storage, attr, storage[attr], previous)
+        stand_in = _stand_in(method, attr, partial(early, name), observers)
+        stand_in.__func__.placed = undo, id(storage), storage.get(attr)
+        storage[attr] = stand_in
+        undo.callback(_restore, storage, attr, stand_in)
 
 
-def _stand_in(method, early, key, observers):
-    @wraps(method)
-    def call(*args, **kwargs):
-        observer = observers.get(key)
-        if observer is None:
-            early()
-        return (observer or method)(*args, **kwargs)
+def _stand_in(method, attr, early, observers):
+    # A bound method, because deepcopy and pickle bind it to the copied app.
+    @wraps(method.__func__)
+    def call(self, *args, **kwargs):
+        observer = observers.get((id(_storage(self)), attr))
+        if observer is not None:
+            return observer(*args, **kwargs)
+        early()
+        return method.__func__(self, *args, **kwargs)
 
-    return call
+    return MethodType(call, method.__self__)
 
 
-def _restore(storage, attr, stand_in, previous):
+def _restore(storage, attr, stand_in):
     # The host may have replaced the method again. That version stays.
     if storage.get(attr) is stand_in:
-        del storage[attr]
-        storage.update(previous)
+        previous = stand_in.__func__.placed[2]
+        if previous is None:
+            del storage[attr]
+        else:
+            storage[attr] = previous
+
+
+def _drop_stale(owner, attr, undo):
+    """Remove a stand-in that came with a copy of the app, or back with monkeypatch."""
+    storage = _storage(owner)
+    found = storage.get(attr)
+    placed = getattr(getattr(found, "__func__", None), "placed", None)
+    if placed is not None and placed[:2] != (undo, id(storage)):
+        _restore(storage, attr, found)

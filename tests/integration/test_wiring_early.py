@@ -318,3 +318,85 @@ def test_rewriting_a_column_chosen_for_checking_is_a_gap(tmp_path, monkeypatch, 
     result = observed()
     assert ("ledger_record_changed" in result.output) is checked, result.output
     assert result.exit_code == (3 if checked else 0)
+
+
+@pytest.mark.parametrize("scope", ["function", "session"])
+@pytest.mark.parametrize(
+    ("how", "seed"),
+    [
+        ("copy.copy", False),
+        ("copy.deepcopy", False),
+        ("copy.deepcopy", True),
+        # What the final definition writes to a pickled copy before returning it
+        # stays old data, like any write from inside the app's own fixture.
+        ("lambda s: pickle.loads(pickle.dumps(s))", False),
+    ],
+)
+def test_extension_may_return_a_copy_of_the_app(tmp_path, monkeypatch, scope, how, seed):
+    base, test = (SHARED if scope == "session" else HOST).split("def test_order(", 1)
+    if seed:
+        test = test.replace('== "0"', '== "1"')
+    test += "    assert shop.rows\n"
+    test += "    assert not original.rows\n"
+    assert test.startswith("shop):")
+    test = test.replace("shop):", "shop, original):", 1)
+    host = f"""
+import copy, pickle
+import pytest
+@pytest.fixture
+def original(): return ORIGINAL[-1]
+ORIGINAL = []
+@pytest.fixture
+def shop(shop):
+    ORIGINAL.append(shop)
+    app = ({how})(shop)
+    app.rows = list(app.rows)
+    if {seed}: {POST}
+    return app
+"""
+    prepare(tmp_path, monkeypatch, host + "def test_order(" + test)
+    Path("conftest.py").write_text(base)
+    # A shallow copy still shares app.tools, so patch the app itself.
+    CONFIG.write_text(CONFIG.read_text().replace('patch="tools.post"', 'patch="post"'))
+    result = observed()
+    assert "pytest=0" in result.output, result.output
+    assert result.exit_code == (3 if seed else 0), result.output
+    assert ("wiring_early" in result.output) is seed
+
+
+def test_host_patch_during_setup_does_not_disturb_the_next_test(tmp_path, monkeypatch):
+    # monkeypatch puts back what it found, and that was the stand-in.
+    host = (
+        SHARED.split("def test_order(")[0]
+        + """
+@pytest.fixture
+def broken(request, monkeypatch):
+    app = request.getfixturevalue("sh" + "op")
+    monkeypatch.setattr(app, "post", lambda order, user: None)
+def test_order(shop, broken): shop.post(shop.args["order"], shop.user)
+def test_next(shop): shop.post(shop.args["order"], shop.user)
+"""
+    )
+    result = two_tests(tmp_path, monkeypatch, host)
+    assert result.exit_code == 3 and "pytest=0" in result.output, result.output
+    assert "node-2" not in result.output and "attempts=1 ledger=1" in result.output
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_double_write_with_one_id_cannot_be_tidied_away(tmp_path, monkeypatch, manual):
+    host = HOST.replace(
+        '        return {"ref": ref}',
+        '        self.rows.append(dict(self.rows[-1]))\n        return {"ref": ref}',
+    )
+    assert host != HOST
+    prepare(tmp_path, monkeypatch, host + "    shop.rows.pop()\n", manual=manual)
+    result = observed()
+    assert result.exit_code == 3 and "duplicate_record" in result.output, result.output
+
+
+def test_failed_reader_leaves_the_app_alone_during_the_test(tmp_path, monkeypatch):
+    host = HOST.replace("def ledger(shop):", "def ledger(shop):\n    raise ValueError('PRIVATE')")
+    prepare(tmp_path, monkeypatch, host + '    assert "post" not in vars(shop)\n')
+    result = observed()
+    assert result.exit_code == 3 and "pytest=0" in result.output, result.output
+    assert "wiring_early" not in result.output

@@ -138,6 +138,7 @@ def _redcell_declared(request):
                     _finish(tracker, session)
                 return
     # Undo a failed install before control returns to the host.
+    tracker.unwatch(node)
     yield
 
 
