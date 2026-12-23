@@ -20,7 +20,7 @@ leave the ledger untouched?
 | Stage | Scope |
 | --- | --- |
 | **Available today** | Install from GitHub and run `redcell init` for a runnable example. Route tool calls through [Guard](docs/SHOPAGENT_GUARD.md), describe expected outcomes in the [v3 evidence contract](docs/EVIDENCE_V3.md), [compare two runs](docs/RELEASE_REGRESSION.md#compare-two-host-runs) as JSON and an offline HTML page, run that comparison [in CI](docs/CI.md), ask [Analyst](docs/ANALYST.md) why a case failed, and turn a confirmed failure into a [reviewed regression case](docs/INCIDENT_CASES.md). Everything runs offline by default. |
-| **Next for v0.1** | [Offline checks](docs/M3_6_ACCEPTANCE.md) passed on a development build. Next, [make onboarding easier](https://github.com/Sumire-no-kai/RedCell/issues/150) for projects that already have pytest. Then observe first-time users, choose a distribution channel and verify the final 0.1.0 package. |
+| **Next for v0.1** | [Offline checks](docs/M3_6_ACCEPTANCE.md) passed on a development build. The [project guide](docs/PROJECT_TESTING.md) covers pytest and v3 import. First-time user trials, distribution and final 0.1.0 acceptance remain open. |
 | **Planned after v0.1** | Pilot [AI-driven resilience testing](docs/PRODUCT_ROADMAP.md#ai-driven-resilience-testing) in local ShopAgent simulations. Check whether approvals and business results remain correct across retries, interruptions and recovery. |
 | **Under consideration** | A self-hosted gateway, web console, investigation workspace and security control plane. Onboarding results from v0.1 will guide the decision to build the gateway. |
 

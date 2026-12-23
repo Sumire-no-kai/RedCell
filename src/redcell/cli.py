@@ -161,7 +161,10 @@ app = typer.Typer(
     add_completion=False,
     help=(
         "Security verification and release regression for tool-using AI agents. "
-        "For authorized testing only. Research commands are hidden from this list "
+        "For authorized testing only. Use pytest in a test environment or import v3 files. "
+        "init adds .redcell files. test saves reports there and may run host code. "
+        "To disconnect, remove test wrappers and bindings. Keep your evidence. "
+        "Research commands are hidden from this list "
         "and keep working."
     ),
 )
