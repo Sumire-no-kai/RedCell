@@ -183,11 +183,8 @@ def main() -> int:
     options = parser.parse_args()
     if options.work and options.work.exists() and any(options.work.iterdir()):
         parser.error("--work must be new or empty")
-    work = (
-        options.work.resolve()
-        if options.work
-        else Path(tempfile.mkdtemp(prefix="redcell-acceptance-"))
-    )
+    # On macOS the default temporary directory can include a symlink.
+    work = (options.work or Path(tempfile.mkdtemp(prefix="redcell-acceptance-"))).resolve()
     work.mkdir(parents=True, exist_ok=True)
     digest = None
     a = Acceptance(work)

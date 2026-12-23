@@ -211,18 +211,41 @@ references, async methods, properties, immutable objects or grant citations,
 use [manual wiring](#four-places-to-wrap-an-existing-tool).
 Keep one approach per test.
 
-**Isolation and cleanup.** Let pytest switch to the test database before
-building the app. Declared wiring preserves the host's fixture order. Once
-the required host fixtures are ready, RedCell resolves any remaining readers,
-takes the opening snapshot and wraps the instance. Prepare initial data
-before that snapshot. A later seed fixture can look like an extra write.
+**When capture starts.** Keep your normal pytest fixture order. Have the
+isolation fixture select the test database before any fixture uses the app.
+With declared wiring, even a session-wide app can wait for that switch.
+RedCell waits for the final definition of each required host fixture,
+including overrides such as `shop(shop)`. It opens the readers and wraps
+the app just before the first fixture that needs the app, or just before
+the test body if there is no such fixture.
 
-Both wiring modes read the ledger again when the test body ends, before
-fixture cleanup. Clearing the ledger during cleanup cannot erase those
-writes. New rows visible at the closing read also count. Keep the reader
-available through capture close, use stable row IDs and report settlement
-only when the backend has finished. If comparing with a run from alignment
-version 14, recapture both sides under 15. Mixed versions exit 4.
+RedCell follows fixture parameters and literal lookups such as
+`request.getfixturevalue("shop")`, including indirect dependencies. If the
+lookup constructs the app, it must finish before the caller can use the
+wrapped instance. Global references, computed fixture names and generated
+code are outside this static check. A write through them before capture
+opens can look like existing data. Use explicit dependencies or manual
+wiring. Seed initial rows before capture opens.
+
+**What cleanup changes.** In both wiring modes the reader runs after
+each observed call, including exceptional returns, at the end of the test
+body and again at capture close. Keep it available, give each write a
+stable ID and let the backend establish settlement. A reader should have
+no side effects and may run many times.
+
+- If the test clears the ledger in `finally` or `unittest.TestCase.tearDown`,
+  a row seen after a call still counts. RedCell reports
+  `ledger_record_removed`. An otherwise correct refund exits 3 because
+  history is incomplete. A confirmed forbidden refund exits 1.
+- If pytest clears the ledger in fixture teardown after the body snapshot,
+  the saved rows still count. A normal refund can pass. New rows visible at
+  close also count. Editing an existing row during cleanup, for example
+  from pending to posted, can now change even a manual result from 0 to 3
+  (`ledger_record_changed`). Use an append-only history for this check.
+- A write created and erased between reads can still escape observation.
+
+Version 14 and 15 captures cannot be compared (exit 4). Recapture both
+sides with the same build when switching integration versions.
 
 **Grant references.** If the suite has a source with `role = "authorizations"`,
 use manual wiring and supply the actual call's `authorization_ref` when
