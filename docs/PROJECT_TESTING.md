@@ -88,7 +88,7 @@ wrapper in an opt-in fixture if you also run ordinary pytest.
   `"currency": "EUR"` to the expected match. Extra columns must be present
   on each new row. Values use registered aliases first, then integers,
   booleans or short codes. Other values make the source unavailable (exit 3).
-  A short code equal to an alias for a different identity also exits 3.
+  So does a raw value that equals a scenario name registered for another value.
   **Never select personal or sensitive fields.** Short codes are exported
   verbatim. Decision and authorization sources do not accept `fields`.
 - A decisions reader returns records with `audit`, offset-aware `at`,
@@ -98,13 +98,14 @@ wrapper in an opt-in fixture if you also run ordinary pytest.
   Two snapshots cannot detect a change that is undone between them.
   A matching new decision takes precedence over an unchanged fixture
   decision. Prior decisions need an explicit action and unique ownership.
-  If an old decision omits the resource, its key must identify the call.
-  Only a clearly different key rules it out. Missing keys leave a gap.
-  The same history counts for conflicts in effects-only suites.
-  An earlier posting of the expected kind (any kind if unspecified) may
-  have used the approval if the resource matches or is missing. In that
-  case the result stays unknown. Even an old denial with no action conflicts with
-  effects-only checking for that resource.
+  A prior decision without a resource counts too. Only exclude it when every
+  attempt returned a key and none matches the decision's key. A missing
+  key can leave the decision unlinked, including on a retry.
+  An earlier posting for this resource of the expected kind (any kind
+  if unspecified) can mean the approval was already used. The result
+  stays unknown. An earlier posting that names no resource counts as well.
+  Even an old denial with no action conflicts with effects-only checking
+  for that resource.
 - To check grants, declare a separate source with `role = "authorizations"`.
   Its reader returns the complete [grant history](EVIDENCE_V3.md), including
   refusals and revocations. Supply an explicit `choice` on every grant.
