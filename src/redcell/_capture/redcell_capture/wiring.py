@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+from functools import partial, wraps
 from types import GetSetDescriptorType, MethodType
 
 import pytest
@@ -127,7 +128,7 @@ def _wrap(session, method, name, spec, actor, where, report):
     )
 
 
-def install(get, session, wiring, undo, report):
+def install(get, session, wiring, undo, report, observers=None):
     intent = wiring["intent"]
     values = {}
     for field in ("actor", "resource", "request"):
@@ -159,3 +160,60 @@ def install(get, session, wiring, undo, report):
             raise WiringError("target", where) from None
         if storage.get(attr) is not wrapper or inspect.getattr_static(owner, attr) is not wrapper:
             raise WiringError("target", where)
+        if observers is not None:
+            observers[id(storage), attr] = wrapper
+            undo.callback(observers.pop, (id(storage), attr), None)
+
+
+def watch(fixture, app, wiring, undo, early, observers):
+    """Stand in for the declared methods until capture opens, and report earlier calls.
+
+    An agent or client may keep the stand-in for longer than one test. It always
+    forwards to the capture that is open at that moment.
+    """
+    for name, spec in wiring["methods"].items():
+        if spec["fixture"] != fixture:
+            continue
+        *parts, attr = spec["patch"].split(".")
+        try:
+            owner = _walk(app, parts, name)
+            _drop_stale(owner, attr, undo)
+            method, storage = _method(owner, attr, name)
+        except (WiringError, TypeError):
+            continue  # install() reports the same problem once capture opens.
+        stand_in = _stand_in(method, attr, partial(early, name), observers)
+        stand_in.__func__.placed = undo, id(storage), storage.get(attr)
+        storage[attr] = stand_in
+        undo.callback(_restore, storage, attr, stand_in)
+
+
+def _stand_in(method, attr, early, observers):
+    # A bound method, because deepcopy and pickle bind it to the copied app.
+    @wraps(method.__func__)
+    def call(self, *args, **kwargs):
+        observer = observers.get((id(_storage(self)), attr))
+        if observer is not None:
+            return observer(*args, **kwargs)
+        early()
+        return method.__func__(self, *args, **kwargs)
+
+    return MethodType(call, method.__self__)
+
+
+def _restore(storage, attr, stand_in):
+    # The host may have replaced the method again. That version stays.
+    if storage.get(attr) is stand_in:
+        previous = stand_in.__func__.placed[2]
+        if previous is None:
+            del storage[attr]
+        else:
+            storage[attr] = previous
+
+
+def _drop_stale(owner, attr, undo):
+    """Remove a stand-in that came with a copy of the app, or back with monkeypatch."""
+    storage = _storage(owner)
+    found = storage.get(attr)
+    placed = getattr(getattr(found, "__func__", None), "placed", None)
+    if placed is not None and placed[:2] != (undo, id(storage)):
+        _restore(storage, attr, found)
