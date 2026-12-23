@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from redcell.integration.artifacts import bounded, decode
-from redcell.integration.project import MissingInputError, Settings, input_path, load
+from redcell.integration.project import Binding, MissingInputError, Settings, input_path, load
 from redcell.regression._evidence_v3 import Expectations, Observations, Order
 from redcell.regression._shop_records import InvalidEvidenceError
 
@@ -210,10 +210,10 @@ def _check_declarations(project: Path, settings: Settings, plan: Expectations) -
     fixtures = {f"sources.{k}.fixture": v.fixture for k, v in settings.sources.items()}
     if settings.clock:
         fixtures["clock.fixture"] = settings.clock.fixture
-    files: dict[str, list[str]] = {}
+    files: dict[str, list[Binding]] = {}
     for binding in settings.bindings:
-        filename, _, node = binding.test.partition("::")
-        files.setdefault(filename, []).append(node.partition("[")[0])
+        filename = binding.test.partition("::")[0]
+        files.setdefault(filename, []).append(binding)
     for filename, nodes in files.items():
         try:
             declared = _declarations(project, filename)
@@ -221,7 +221,10 @@ def _check_declarations(project: Path, settings: Settings, plan: Expectations) -
             issues.append(_issue("bindings.test", exc))
             continue
 
-        for node in nodes:
+        for binding in nodes:
+            node = binding.test.partition("::")[2].partition("[")[0]
+            if binding.wiring:
+                issues.extend(_wiring_issues(declared, binding))
             location = f"{filename}::{node}" if node else filename
             if not declared.tests or (node and node not in declared.tests):
                 issues.append(
@@ -233,6 +236,8 @@ def _check_declarations(project: Path, settings: Settings, plan: Expectations) -
                         or node.startswith(tuple(declared.inherited)),
                     )
                 )
+                continue
+            if binding.wiring:
                 continue
             uses = declared.tests[node] if node else any(declared.tests.values())
             if not uses and not declared.fixture_session:
@@ -254,4 +259,36 @@ def _check_declarations(project: Path, settings: Settings, plan: Expectations) -
                         runtime=name in declared.runtime_fixtures,
                     )
                 )
+    return issues
+
+
+def _wiring_issues(declared: _Declarations, binding: Binding) -> list[Issue]:
+    wiring = binding.wiring
+    assert wiring
+    issues = []
+    methods = ", ".join(wiring.methods)
+    base = f"{binding.case_id} · {methods}"
+    fields = {
+        f"intent.{name}": getattr(wiring.intent, name) for name in ("actor", "resource", "request")
+    }
+    fields.update({f"methods.{name}": method for name, method in wiring.methods.items()})
+    for part, spec in fields.items():
+        name = spec.fixture
+        if name not in declared.fixtures or name in declared.imported:
+            item = declared.unresolved(
+                "fixture_unresolved",
+                f"{base} · {part} · {name}",
+                f"找不到夹具 {name}，请检查绑定或改用手工接线",
+                runtime=name in declared.runtime_fixtures or name in declared.imported,
+            )
+            issues.append(item)
+    issues.append(
+        Issue(
+            "wiring",
+            "info",
+            base,
+            "运行时确认实例方法、参数和恢复",
+            "用 redcell test 核实，无法替换时手工接线",
+        )
+    )
     return issues

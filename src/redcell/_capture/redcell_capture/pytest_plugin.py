@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import ast
 import inspect
 import json
 import os
 import tempfile
+import textwrap
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
@@ -131,8 +133,55 @@ def _redcell_declared(request):
                 if node in tracker.active:
                     _finish(tracker, session)
                 return
-    # A failed install must roll back before the original function fixtures run.
+    # Undo a failed install before control returns to the host.
     yield
+
+
+def _definitions(item, name):
+    manager = item.session._fixturemanager
+    # Older pytest 8 releases accept the ID in place of the node.
+    target = (
+        item.nodeid if "nodeid" in inspect.signature(manager.getfixturedefs).parameters else item
+    )
+    return manager.getfixturedefs(name, target) or ()
+
+
+def _fixture_inputs(definition):
+    """Include literal requests without running a fixture or evaluating expressions."""
+    yield from definition.argnames
+    if "request" not in definition.argnames:
+        return
+    try:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(definition.func)))
+    except (OSError, TypeError, SyntaxError):
+        return  # Generated fixtures may have no inspectable Python source.
+    for node in ast.walk(tree):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "getfixturevalue"
+        ):
+            continue
+        args = node.args or [kw.value for kw in node.keywords if kw.arg == "argname"]
+        if len(args) == 1 and isinstance(args[0], ast.Constant) and isinstance(args[0].value, str):
+            yield args[0].value
+
+
+def _uses_application(item, fixturedef, targets):
+    """Follow host dependencies, including helpers used only by literal name."""
+    pending = list(_fixture_inputs(fixturedef))
+    seen = {"request"}
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        if name in targets:
+            return True
+        seen.add(name)
+        definitions = _definitions(item, name)
+        if definitions:
+            pending.extend(_fixture_inputs(definitions[-1]))
+    return False
 
 
 def _host_dependencies(item, wiring, job):
@@ -144,19 +193,14 @@ def _host_dependencies(item, wiring, job):
     seen = set()
     # A reader used only by capture can itself depend on a host fixture.
     # pytest exposes no public query for its transitive fixture dependencies.
-    manager = item.session._fixturemanager
-    # Older pytest 8 releases accept the ID in place of the node.
-    target = (
-        item.nodeid if "nodeid" in inspect.signature(manager.getfixturedefs).parameters else item
-    )
     while pending:
         name = pending.pop()
         if name in seen or name == "request":
             continue
         seen.add(name)
         if name not in item.fixturenames:
-            for definition in manager.getfixturedefs(name, target) or ():
-                pending.extend(definition.argnames)
+            for definition in _definitions(item, name):
+                pending.extend(_fixture_inputs(definition))
     return seen.intersection(item.fixturenames)
 
 
@@ -204,27 +248,52 @@ class _Tracker:
             # Fall back to the end of setup when nothing else needs the app.
             item.fixturenames = [*item.fixturenames, "_redcell_declared"]
 
-    @pytest.hookimpl(tryfirst=True)
-    def pytest_fixture_setup(self, request):
-        # pytest has resolved this fixture's dependencies, but its body has
-        # not yet run. A dependent seed fixture may itself call the tool.
-        if not self.waiting or request.fixturename == "_redcell_declared":
-            return
-        # Use the test's request even if the next fixture has a wider scope.
-        # Its completed fixtures are local to this item, unlike cached_result.
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_fixture_setup(self, fixturedef, request):
         item = request._pyfuncitem
         node = item.nodeid
         required = self.waiting.get(node)
-        if not required or node in self.opened:
-            return
-        # While an override such as shop(shop) runs, the cache still holds
-        # its parent. Only the closest definition supplies the test's object.
-        definitions = item._fixtureinfo.name2fixturedefs
-        if all(
-            definitions.get(name) and request._fixture_defs.get(name) is definitions[name][-1]
-            for name in required
-        ):
+        if required is None or node in self.opened or request.fixturename == "_redcell_declared":
+            return (yield)
+
+        # A session-scoped app can be ready before a per-test database switch.
+        # Wait for a consumer, or the trailing fixture just before the test.
+        methods = self.jobs[node]["wiring"]["methods"]
+        targets = {spec["fixture"] for spec in methods.values()}
+        if not _uses_application(item, fixturedef, targets):
+            return (yield)
+
+        def ready():
+            # While shop(shop) runs, the cache still holds its parent. Only
+            # the closest definition supplies the object used by this item.
+            definitions = item._fixtureinfo.name2fixturedefs
+            resolved = request._fixture_defs
+            # A target requested only by name is absent from the collection
+            # closure. Its cached parent must also wait for the final override.
+            for name in required | targets.intersection(resolved):
+                choices = definitions.get(name) or _definitions(item, name)
+                if not choices or resolved.get(name) is not choices[-1]:
+                    return False
+            return True
+
+        if ready() and not targets.isdisjoint(request._fixture_defs):
             item._request.getfixturevalue("_redcell_declared")
+        elif "request" in fixturedef.argnames:
+            # A literal lookup can itself create the app. Let pytest finish
+            # that lookup before handing the new instance back to its caller.
+            get = request.getfixturevalue
+
+            def resolve(argname):
+                value = get(argname)
+                if argname in targets and node not in self.opened and ready():
+                    item._request.getfixturevalue("_redcell_declared")
+                return value
+
+            # Only this setup request, never the class or another fixture.
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setitem(vars(request), "getfixturevalue", resolve)
+                return (yield)
+        return (yield)
 
     @pytest.hookimpl(tryfirst=True)
     def pytest_runtest_teardown(self, item):
