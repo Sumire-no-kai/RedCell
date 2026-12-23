@@ -246,8 +246,8 @@ a temporary replacement of the whole `tools` object.
 **Copies and patches.** Until capture starts, copying the app or patching its
 class works as it does without RedCell. After that, a shallow copy keeps
 calling the original object, and a patch of the class does not reach the app.
-Both make your own test fail rather than hide a refund. Make the copy inside
-the app fixture, and patch the object instead of the class.
+Both can change the result of your own test. Make the copy inside the app
+fixture, and patch the object instead of the class.
 
 **What may change inside the test.** In both modes a row may settle after the
 call, for example from `pending` to `posted`. The last version counts. If its

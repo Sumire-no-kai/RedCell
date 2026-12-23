@@ -7,13 +7,15 @@ with this requirement still needs more evidence.
 
 ## Artifact and procedure
 
-- Development wheel built from [c96d274](https://github.com/Sumire-no-kai/RedCell/tree/c96d27494233dcdf793bb2bdff0d48c54c32b4b8),
+- Development wheel built from [558baac](https://github.com/Sumire-no-kai/RedCell/tree/558baac5cd110e0dd130fd17ef4af688ea172127),
   `redcell-0.0.1-py3-none-any.whl`, SHA-256
-  `46920c4a12cf3e346dd8c7d1cdb09e0a00e9c52f3c99ae6b64515995ead31db4`.
+  `8f6fabd614d6d5d2c17acff84481190d74aa377ddd83c7297888035d459d2521`.
   This build includes the final fixture override, opening time, grant
   coverage and in-test deletion fixes. It also reports write tools called
-  before capture starts and accepts settlement inside a test. All 137 package Python files and
-  three Python templates in the wheel match the build commit.
+  before capture starts and accepts settlement inside a test. Copies, kept
+  references and patches made during setup act as they do in plain pytest.
+  All 137 package Python files and three Python templates in the wheel
+  match the build commit.
   Earlier development wheels used the same package version. Check the
   wheel digest, then look for `alignment_version` 15 in the run manifest.
   Recollect both sides of a comparison made under version 14.
@@ -29,7 +31,7 @@ with this requirement still needs more evidence.
   setup leaves the project unchanged and that a test whose return-value
   assertion passes gives 0 for one write and 1 for two writes.
 - The [M3.7 installed-package selection](M3_7_ACCEPTANCE.md) with the
-  updated integration tests passed **1,076/1,076**, including 675 integration
+  updated integration tests passed **1,147/1,147**, including 746 integration
   cases. Kept the same exclusion for the local listener test
   `test_live_mode_never_writes_the_api_key` because the sandbox denies
   socket binding. The ordinary source suite runs this test.
@@ -102,6 +104,15 @@ away from its production file touched it under RedCell. The previous build
 (`33f9707`) had 55 false passes and 101 unneeded results of 3 in this matrix.
 The layouts are synthetic. They do not cover writes from before the app
 fixture has returned.
+
+A second generator lets random projects keep, copy, replace and restore their
+own tool, and compares a trace of every real refund with plain pytest. On the
+installed wheel, 200 random projects ran as they do in plain pytest, no extra
+or missing refund exited 0, and no correct app exited 1. The 18 cases of the
+independent review also passed there. Two of them needed a small change first,
+because the script read a private pytest name that pytest 9.2 has changed.
+Patching the class or making a shallow copy after capture has opened is left
+out. Both are [listed limits](PROJECT_TESTING.md).
 
 The host has no native decision source. With `check = "effects"` and
 `authorization = "none"`, a correct effect can exit 0 while the policy
