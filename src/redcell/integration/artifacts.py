@@ -1,5 +1,7 @@
 """Per-execution storage. Publish only after rechecking the bytes used by the reviewer."""
 
+from __future__ import annotations
+
 import json
 import os
 import tempfile
@@ -7,7 +9,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
-from typing import Annotated, Literal, TypeVar
+from typing import TYPE_CHECKING, Annotated, Literal, TypeVar
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, StrictInt, TypeAdapter, ValidationError
@@ -18,9 +20,16 @@ from redcell.regression import _evidence_v3 as v3
 from redcell.regression._shop_records import Identifier, InvalidEvidenceError, _unique_object
 from redcell.shop_review import GenericReview
 
+if TYPE_CHECKING:
+    from redcell.regression.evidence_compare import EvidenceComparison
+
 MAX_BYTES = 16 * 1024 * 1024
 Digest = Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
 Document = TypeVar("Document", bound=BaseModel)
+
+
+class MissingArtifactError(InvalidEvidenceError):
+    """A published input or report has been removed."""
 
 
 class _RunIdentity(BaseModel):
@@ -43,6 +52,9 @@ class Suite(RedCellModel):
     observations_sha256: Digest
     sources_sha256: Digest
     review_sha256: Digest
+    comparison_sha256: Digest | None = None
+    comparison_html_sha256: Digest | None = None
+    scope_sha256: Digest | None = None
     coverage: list[Coverage]
     exit_code: Literal[0, 1, 3, 4] | None = None
     pytest_exit_code: StrictInt | None = None
@@ -60,7 +72,9 @@ class Manifest(RedCellModel):
     suites: dict[Identifier, Suite] = Field(min_length=1)
     report_sha256: Digest
     exit_code: Literal[0, 1, 3, 4]
-    pytest_exit_code: StrictInt
+    pytest_exit_code: StrictInt | None
+    mode: Literal["import", "pytest"] = "pytest"
+    baseline_id: Identifier | None = None
     execution_status: Identifier
     diagnostics: list[Identifier]
     phases: dict[Identifier, dict[Identifier, Identifier]]
@@ -71,6 +85,30 @@ def decode(data: bytes, schema: type[Document]) -> Document:
         return schema.model_validate(
             json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object)
         )
+    except ValidationError as exc:
+        error = exc.errors(include_input=False, include_context=False)[0]
+        # Do not copy arbitrary JSON keys or values from the input into an error.
+        allowed = {
+            name
+            for model in (
+                v3.Expectations,
+                v3.Case,
+                v3.ExactWrites,
+                v3.Observations,
+                v3.Operation,
+                v3.Attempt,
+                v3.Grant,
+                v3.Source,
+                v3.Record,
+                v3.Tool,
+                v3.Decision,
+            )
+            for name in model.model_fields
+        }
+        parts = [str(k) if isinstance(k, int) or k in allowed else "?" for k in error["loc"]]
+        raise InvalidEvidenceError(
+            f"Invalid {schema.__name__} document at /{'/'.join(parts)} · {error['type']}"
+        ) from None
     except (ValueError, RecursionError):
         raise InvalidEvidenceError(f"Invalid {schema.__name__} document") from None
 
@@ -141,20 +179,49 @@ def _verify_files(directory: Path, manifest: Manifest) -> None:
     if directory.name != manifest.execution_id:
         raise InvalidEvidenceError("Execution identity mismatch")
     remaining = MAX_BYTES
+    codes = {s.exit_code for s in manifest.suites.values()}
+    if None not in codes and manifest.exit_code != next(c for c in (4, 1, 3, 0) if c in codes):
+        raise InvalidEvidenceError("Execution exit mismatch")
     for suite, info in manifest.suites.items():
         folder = directory / _name(suite)
+        if not folder.exists() and not folder.is_symlink():
+            raise MissingArtifactError("Missing suite directory")
         _check_dir(folder)
-        for file, digest in (
-            ("expectations", info.expectations_sha256),
-            ("observations", info.observations_sha256),
-            ("review", info.review_sha256),
-            ("sources", info.sources_sha256),
+        if (info.comparison_sha256 is not None) != (manifest.baseline_id is not None) or (
+            (info.comparison_html_sha256 is None) != (info.comparison_sha256 is None)
         ):
-            data = bounded(folder / f"{file}.json", remaining)
+            raise InvalidEvidenceError("Missing comparison digest")
+        for file, digest in (
+            ("expectations.json", info.expectations_sha256),
+            ("observations.json", info.observations_sha256),
+            ("review.json", info.review_sha256),
+            ("sources.json", info.sources_sha256),
+            ("comparison.json", info.comparison_sha256),
+            ("comparison.html", info.comparison_html_sha256),
+        ):
+            if digest is None:
+                continue
+            path = folder / file
+            if not path.exists() and not path.is_symlink():
+                raise MissingArtifactError("Missing report input")
+            data = bounded(path, remaining)
             remaining -= len(data)
             if sha256(data).hexdigest() != digest:
                 raise InvalidEvidenceError(f"{file} digest mismatch")
-    if sha256(bounded(directory / "report.html", remaining)).hexdigest() != manifest.report_sha256:
+            if file == "review.json":
+                r = decode(data, GenericReview)
+                if (
+                    r.run_id != info.run_id
+                    or r.project_id != manifest.project_id
+                    or r.app_version != info.app_version
+                    or r.expectations_sha256 != info.expectations_sha256
+                    or r.observations_sha256 != info.observations_sha256
+                ):
+                    raise InvalidEvidenceError("Manifest review identity mismatch")
+    report = directory / "report.html"
+    if not report.exists() and not report.is_symlink():
+        raise MissingArtifactError("Missing HTML report")
+    if sha256(bounded(report, remaining)).hexdigest() != manifest.report_sha256:
         raise InvalidEvidenceError("Report digest mismatch")
 
 
@@ -236,7 +303,7 @@ class RunArtifacts:
             raise InvalidEvidenceError("Artifact size limit exceeded")
         facts = decode(data, v3.Observations)
         if facts.project_id != self.project_id or facts.run_id != run_id:
-            raise InvalidEvidenceError("Observation identity mismatch")
+            raise InvalidEvidenceError("Observation run or project identity mismatch")
         path = self.directory / suite / "observations.json"
         observations = self._write(path, data)
         sources = self._write(path.with_name("sources.json"), _source_map(facts))
@@ -255,6 +322,8 @@ class RunArtifacts:
         execution_status: str | None = None,
         diagnostics: list[str] | None = None,
         phases: dict | None = None,
+        scope_sha256: str | None = None,
+        comparison: EvidenceComparison | None = None,
     ) -> None:
         if suite not in self._observations:
             raise InvalidEvidenceError("Seal observations first")
@@ -269,7 +338,20 @@ class RunArtifacts:
         review_hash = self._write(
             self.directory / suite / "review.json", review.model_dump_json().encode()
         )
+        pair_hash = page_hash = None
+        if comparison is not None:
+            folder = self.directory / suite
+            pair_hash = self._write(
+                folder / "comparison.json", comparison.model_dump_json().encode()
+            )
+            from redcell.regression.comparison_html import render_comparison_html
+
+            page = render_comparison_html(comparison, report_name="comparison.json")
+            page_hash = self._write(folder / "comparison.html", page.encode())
         self._suites[suite] = Suite(
+            comparison_sha256=pair_hash,
+            comparison_html_sha256=page_hash,
+            scope_sha256=scope_sha256,
             run_id=run,
             app_version=version,
             check=check,
@@ -290,7 +372,9 @@ class RunArtifacts:
         html: bytes,
         *,
         exit_code: int = 0,
-        pytest_exit_code: int = 0,
+        pytest_exit_code: int | None = 0,
+        mode: Literal["import", "pytest"] = "pytest",
+        baseline_id: str | None = None,
         execution_status: str = "passed",
         phases: dict | None = None,
         diagnostics: tuple[str, ...] = (),
@@ -299,6 +383,8 @@ class RunArtifacts:
             raise InvalidEvidenceError("Missing sealed inputs or review")
         report = self._write(self.directory / "report.html", html)
         manifest = Manifest(
+            mode=mode,
+            baseline_id=baseline_id,
             execution_id=self.directory.name,
             project_id=self.project_id,
             suites=self._suites,
@@ -313,17 +399,23 @@ class RunArtifacts:
         root = self.directory.parent
         with _publish_lock(root):
             _verify_files(self.directory, manifest)
+            identities = {}
+            for info in self._suites.values():
+                if (
+                    identities.setdefault(info.run_id, info.observations_sha256)
+                    != info.observations_sha256
+                ):
+                    raise InvalidEvidenceError("Conflicting run identity")
             for other in root.glob("*/manifest.json"):
                 _check_dir(other.parent)
                 prior = decode(bounded(other), _History)
-                if prior.project_id == self.project_id:
-                    for name, info in self._suites.items():
-                        old = prior.suites.get(name)
-                        if (
-                            old
-                            and old.run_id == info.run_id
-                            and old.observations_sha256 != info.observations_sha256
-                        ):
-                            raise InvalidEvidenceError("Conflicting run identity")
+                if prior.project_id != self.project_id:
+                    continue
+                for old in prior.suites.values():
+                    if (
+                        old.run_id in identities
+                        and identities[old.run_id] != old.observations_sha256
+                    ):
+                        raise InvalidEvidenceError("Conflicting run identity")
             self._write(path, manifest.model_dump_json(indent=2).encode())
         return path

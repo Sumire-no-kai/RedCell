@@ -41,6 +41,8 @@ def _loaded_after_import(module: str) -> list[str]:
         "redcell.shop_review",
         "redcell.integration.align",
         "redcell.integration.artifacts",
+        "redcell.integration.history",
+        "redcell.integration.runner",
     ],
 )
 def test_public_module_does_not_load_research_runtime(module: str) -> None:

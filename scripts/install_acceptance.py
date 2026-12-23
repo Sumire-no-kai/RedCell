@@ -243,10 +243,10 @@ def main() -> int:
         # Typer forces colored output when GITHUB_ACTIONS is set, so drop styles before parsing.
         help_text = ANSI.sub("", a.run([redcell, "--help"], cwd=work).stdout)
         a.check(
-            "root help lists init, doctor, test, regression, analyst and cases",
+            "root help lists init, doctor, test, show, regression, analyst and cases",
             all(
                 f"│ {name}" in help_text
-                for name in ("init", "doctor", "test", "regression", "analyst", "cases")
+                for name in ("init", "doctor", "test", "show", "regression", "analyst", "cases")
             )
             and "│ run " not in help_text,
         )
