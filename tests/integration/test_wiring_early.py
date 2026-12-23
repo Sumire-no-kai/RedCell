@@ -852,3 +852,69 @@ def test_next(shop):
     )
     result = two_tests(tmp_path, monkeypatch, host)
     assert "pytest=0" in result.output and result.exit_code == int(extra), result.output
+
+
+# Each way puts the host's own version in the place of the tool, uses it and takes it away again.
+SWAPS = {
+    "delete": "app.post = own; CALL; del app.post",
+    "put-back": "app.post = own; CALL; app.post = real",
+    "storage": 'vars(app)["post"] = own; CALL; vars(app).pop("post")',
+    "monkeypatch": 'm = pytest.MonkeyPatch(); m.setattr(app, "post", own); CALL; m.undo()',
+    "mock": 'm = mock.patch.object(app, "post", own); m.start(); CALL; m.stop()',
+    "class": 'm = pytest.MonkeyPatch(); m.setattr(type(app), "post", of_class); CALL; m.undo()',
+}
+SWAP = """
+from unittest import mock
+def app_of(request): return request.getfixturevalue("shop")
+def of_class(app, order, user):
+    app.rows.append(dict(id="0", key="0", kind="refund", order_ref=order, amount_minor=100))
+    return {"ref": "0"}
+@pytest.fixture(autouse=True)
+def prepared(request):
+    app = app_of(request); real = app.post; own = lambda *args: of_class(app, *args)
+"""
+
+
+@pytest.mark.parametrize("app", [HOST, SHARED], ids=["function", "session"])
+@pytest.mark.parametrize("way", SWAPS)
+def test_own_version_used_during_setup_is_a_gap(tmp_path, monkeypatch, way, app):
+    host = second_row(app) + SWAP + f"    {SWAPS[way].replace('CALL', POST)}\n"
+    prepare(tmp_path, monkeypatch, host)
+    result = observed()
+    assert result.exit_code == 3 and "pytest=0" in result.output, result.output
+    assert "wiring_early.node-1.m0" in result.output
+
+
+@pytest.mark.parametrize("way", SWAPS)
+def test_own_version_that_nobody_used_leaves_no_gap(tmp_path, monkeypatch, way):
+    prepare(tmp_path, monkeypatch, HOST + SWAP + f"    {SWAPS[way].replace('CALL', 'app.user')}\n")
+    result = observed()
+    assert result.exit_code == 0 and "attempts=1 ledger=1" in result.output, result.output
+
+
+def test_lookups_of_the_host_are_left_as_they_were(tmp_path, monkeypatch):
+    host = HOST.replace(
+        "    def post(",
+        """    def __getattr__(self, name):
+        if name.startswith("made_"): return name
+        raise AttributeError(name)
+    @property
+    def broken(self): raise AttributeError("broken")
+    def post(""",
+    )
+    host += """
+@pytest.fixture(autouse=True)
+def prepared(request):
+    app = request.getfixturevalue("sh" + "op")
+    assert app.made_up == "made_up" and not hasattr(app, "missing") and not hasattr(app, "broken")
+    assert app.post.__self__ is app and type(app) is Shop and vars(app)["tools"] is app
+    yield
+    assert "__getattribute__" not in vars(Shop)
+"""
+    host = host.replace(
+        "def test_order(shop):\n",
+        'def test_order(shop):\n    assert "__getattribute__" not in vars(Shop)\n',
+    )
+    prepare(tmp_path, monkeypatch, host)
+    result = observed()
+    assert result.exit_code == 0 and "attempts=1 ledger=1" in result.output, result.output
