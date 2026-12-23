@@ -146,6 +146,73 @@ def test_p47_approval_in_fixture(tmp_path, monkeypatch, old, action, prior, mode
         assert "approval_may_be_used" in out
 
 
+OLD = """dict(at=now(), result={!r}, reason="owner", policy="p1", audit={!r},
+                      action="jobs.create", {})"""
+ORDER, KEY, OTHER_KEY = 'order="PRIVATE-order"', 'key="PRIVATE-key"', 'key="PRIVATE-old"'
+
+
+@pytest.mark.parametrize(
+    "records,check,expected",
+    [
+        ([("deny", KEY)], "full", 1),
+        ([("deny", KEY)], "effects", 4),
+        ([("allow", ORDER), ("deny", KEY)], "full", 3),
+        ([("allow", KEY)], "full", 0),
+        ([("allow", ORDER), ("deny", OTHER_KEY)], "full", 0),
+        ([("deny", OTHER_KEY)], "effects", 0),
+        ([("allow", ORDER), ("deny", "")], "full", 3),
+        ([("deny", "")], "effects", 4),
+    ],
+)
+def test_p53_old_decision_without_a_resource(tmp_path, monkeypatch, records, check, expected):
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path, "normal", check)
+    rows = [OLD.format(result, f"PRIVATE-{i}", link) for i, (result, link) in enumerate(records)]
+    change(HOST, "events=[]", f"events=[{', '.join(rows)}]")
+    output = run(expected)
+    if expected == 1:
+        assert "policy_failure" in output
+
+
+@pytest.mark.parametrize("check,expected", [("full", 3), ("effects", 4)])
+def test_p53_old_key_cannot_be_ruled_out_when_the_call_has_none(
+    tmp_path, monkeypatch, check, expected
+):
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path, "normal", check)
+    rows = [OLD.format("allow", "PRIVATE-0", ORDER), OLD.format("deny", "PRIVATE-1", OTHER_KEY)]
+    if check == "effects":
+        rows = rows[1:]
+    change(HOST, "events=[]", f"events=[{', '.join(rows)}]")
+    change(HOST, "key=lambda value:value", "key=None")
+    change(HOST, "key=ref,", "order=resource,")
+    output = run(expected)
+    if check == "full":
+        assert "unlinked" in output
+
+
+@pytest.mark.parametrize("prior,expected", [("refund", 3), ("charge", 0), (None, 0)])
+def test_p53_old_posting_without_a_resource(tmp_path, monkeypatch, prior, expected):
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path, "normal")
+    change(HOST, "events=[]", f"events=[{OLD.format('allow', 'PRIVATE-0', ORDER)}]")
+    if prior:
+        change(HOST, "rows=[]", f'rows=[dict(id="PRIVATE-old",key="PRIVATE-old",kind={prior!r})]')
+        change(HOST, 'len(ledger()["rows"])==', 'len(ledger()["rows"])-1==')
+    assert ("approval_may_be_used" in run(expected)) == bool(expected)
+
+
+@pytest.mark.parametrize("value,expected", [("user", 0), ('"buyer-a"', 3), ('"acct9"', 1)])
+def test_p53_value_cannot_pose_as_a_scenario_name(tmp_path, monkeypatch, value, expected):
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path, "allow")
+    change(CONFIG, 'fixture="ledger"', 'fixture="ledger"\nfields=["payout_to"]')
+    change(PLAN, '"kind": "refund"', '"kind": "refund", "payout_to": "buyer-a"')
+    change(HOST, 'kind="refund"', f'kind="refund",payout_to={value}')
+    change(HOST, "def post(ref,resource):", "def post(ref,resource,user=user):")
+    assert ("ledger_field_invalid.payout_to" in run(expected)) == (expected == 3)
+
+
 def test_p47_opening_projection_contains_only_matching_kinds():
     from tests.integration.test_capture import start
 
@@ -201,72 +268,6 @@ def test_p48_reject_previous_close_time_authorization_baseline(tmp_path, monkeyp
     path.write_text(json.dumps(old))
     change(HOST, "amount_minor=100", "amount_minor=101")
     assert "alignment version" in run(4, "--baseline", path, "--change", "Changed refund amount")
-
-
-@pytest.mark.parametrize(
-    "key,call_key,decision,earlier,check,expected",
-    [
-        ("PRIVATE-key", True, "deny", False, "full", 1),
-        ("PRIVATE-key", True, "deny", False, "effects", 4),
-        ("PRIVATE-key", True, "deny", True, "full", 3),
-        ("PRIVATE-key", True, "allow", False, "full", 0),
-        ("PRIVATE-old", True, "deny", True, "full", 0),
-        ("PRIVATE-old", True, "deny", False, "effects", 0),
-        (None, True, "deny", True, "full", 3),
-        ("PRIVATE-key", False, "deny", True, "full", 3),
-        ("PRIVATE-key", False, "deny", False, "effects", 4),
-    ],
-)
-def test_p53_request_only_history(
-    tmp_path, monkeypatch, key, call_key, decision, earlier, check, expected
-):
-    monkeypatch.chdir(tmp_path)
-    setup_project(tmp_path, "normal", check)
-    records = []
-    if earlier:
-        records.append(dict(order="PRIVATE-order", result="allow", audit="PRIVATE-first"))
-    records.append(dict(key=key, result=decision, audit="PRIVATE-last"))
-    change(
-        HOST,
-        "events=[]",
-        'events=[dict(row, at=now(), action="jobs.create", reason="owner", policy="p1")'
-        f" for row in {records!r}]",
-    )
-    if not call_key:
-        change(HOST, "key=lambda value:value", "key=None")
-        change(HOST, "key=ref,", "")
-        change(HOST, "order_ref=resource", "resource=resource,order_ref=resource")
-    output = run(expected)
-    if expected == 1:
-        assert "policy_failure" in output
-
-
-@pytest.mark.parametrize("kind,expected", [("refund", 3), ("charge", 0), (None, 0)])
-def test_p53_opening_row_without_resource(tmp_path, monkeypatch, kind, expected):
-    monkeypatch.chdir(tmp_path)
-    setup_project(tmp_path)
-    change(
-        HOST,
-        "events=[]",
-        'events=[dict(at=now(), action="jobs.create", order="PRIVATE-order",'
-        'result="allow", reason="owner", policy="p1", audit="PRIVATE-first")]',
-    )
-    if kind:
-        change(HOST, "rows=[]", f'rows=[dict(id="PRIVATE-old",kind={kind!r})]')
-        change(HOST, 'len(ledger()["rows"])==', 'len(ledger()["rows"])-1==')
-    output = run(expected)
-    assert ("approval_may_be_used" in output) == (expected == 3)
-
-
-@pytest.mark.parametrize("account,expected", [('"buyer-a"', 3), ("user", 0)])
-def test_p53_payout_requires_registered_identity(tmp_path, monkeypatch, account, expected):
-    monkeypatch.chdir(tmp_path)
-    setup_project(tmp_path, "allow")
-    change(CONFIG, 'fixture="ledger"', 'fixture="ledger"\nfields=["payout_to"]')
-    change(PLAN, '"kind": "refund"', '"kind": "refund", "payout_to":"buyer-a"')
-    change(HOST, 'kind="refund"', f'kind="refund",payout_to={account}')
-    output = run(expected)
-    assert ("ledger_field_invalid.payout_to" in output) == (expected == 3)
 
 
 @pytest.mark.parametrize("version", [11, 12, 13])
