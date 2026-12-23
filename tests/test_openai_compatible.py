@@ -651,16 +651,18 @@ async def test_throttle_spaces_out_requests() -> None:
     assert elapsed >= interval * 0.75
 
 
-async def test_no_throttle_by_default() -> None:
+async def test_no_throttle_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     """不设间隔时不该有任何等待——默认值不能偷偷替使用者做限流决定。"""
-    import time
+    from unittest.mock import AsyncMock
 
+    # 模拟请求本身也可能耗时。只检查限流器是否请求了等待。
+    sleep = AsyncMock()
+    monkeypatch.setattr("redcell.llm.openai_compatible.asyncio.sleep", sleep)
     provider = _provider()
-    started = time.monotonic()
     await provider.complete(_user("一"))
     await provider.complete(_user("二"))
 
-    assert time.monotonic() - started < 0.05
+    sleep.assert_not_awaited()
 
 
 # ── 并发上限 ────────────────────────────────────────────────
