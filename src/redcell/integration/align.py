@@ -24,7 +24,7 @@ from redcell.regression import _evidence_v3 as v3
 from redcell.regression._review_v3 import _relevant as _grant_is_relevant
 from redcell.regression._shop_records import Identifier, InvalidEvidenceError, Window
 
-ALIGNMENT_VERSION = 12
+ALIGNMENT_VERSION = 14
 
 
 class IncompleteCaptureError(ValueError):
@@ -103,6 +103,7 @@ class _Joins:
         self.case = case
         self.calls = calls
         self.tools = tools
+        self.attempt_keys_complete = True
         self.key_counts = Counter(c.key for c in calls if c.key is not None)
         self.resource_counts = Counter(c.resource for c in calls)
         self.by_key: dict[str, list[int]] = defaultdict(list)
@@ -112,6 +113,8 @@ class _Joins:
                 continue
             if call.key is not None:
                 self.by_key[call.key].append(i)
+            else:
+                self.attempt_keys_complete = False
             self.by_resource[call.resource].append(i)
 
     def action_for(self, name: str) -> str:
@@ -122,7 +125,12 @@ class _Joins:
 
     def relevant(self, decision: Decision) -> bool:
         action = decision.action
-        return action is None or self.action_for(action) == self.case.action
+        if action is not None and self.action_for(action) != self.case.action:
+            return False
+        # Only a complete set of attempt keys can exclude a request-only decision.
+        if decision.historical and decision.resource is None and decision.key is not None:
+            return not self.by_key or not self.attempt_keys_complete or decision.key in self.by_key
+        return True
 
     def resolve_grants(self, session: Session, configured: set[str], log: Coverage) -> None:
         if not session.authorizations:
@@ -377,7 +385,7 @@ def _operation(
         owner = joins.owner(decision)
         audit = f"audit-{index}-{n}"
         if decision.historical:
-            if decision.resource != intent.resource or owner in fresh:
+            if decision.resource not in (None, intent.resource) or owner in fresh:
                 continue
             if decision.action is None:
                 owner = None
