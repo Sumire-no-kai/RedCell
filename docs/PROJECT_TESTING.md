@@ -232,11 +232,15 @@ matter how the caller found the app: a helper function, a factory fixture or
 a computed name. The run exits 3 unless another finding decides it. Declared
 read-only tools may be used freely. The declared write tools must exist when
 the app fixture returns. If later setup builds or replaces them, RedCell cannot
-rule out an early write and records the same gap. This includes a version of
-your own that setup calls and then removes. Seed old rows inside the app
-fixture or write them straight to the test database, and make the call you
-want to check in the test body. Switching to manual wiring does not help here, because it
-would not notice the early call at all.
+rule out an early write and records the same gap. This includes a temporary
+replacement retrieved through the declared path, even if setup restores the
+original. The replacement may come from another instance or from a fallback
+such as `__getattr__`. A temporary swap that is undone without retrieving
+the method leaves no gap.
+
+Seed old rows inside the app fixture or write them straight to the test
+database. Make the call you want to check in the test body. Manual wiring
+cannot observe an early call made before its session starts.
 
 A write from before the app fixture is ready, for example inside that fixture
 or through a global object, still counts as old data in both modes. So does a

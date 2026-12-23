@@ -1,21 +1,21 @@
 # M3.8 declared wiring · offline engineering check
 
-On 23 December 2026, both ways of connecting a retail cancellation gave the
+On 23–24 December 2026, both ways of connecting a retail cancellation gave the
 same result in **six of six paired runs**. A second test exposed a limit.
 Both paths saw two attempts but could not establish their order. A project
 with this requirement still needs more evidence.
 
 ## Artifact and procedure
 
-- Development wheel built from [558baac](https://github.com/Sumire-no-kai/RedCell/tree/558baac5cd110e0dd130fd17ef4af688ea172127),
+- Development wheel built from [8d7c653](https://github.com/Sumire-no-kai/RedCell/tree/8d7c653fcd9d337bb4f250a517a3d09f88f91e5f),
   `redcell-0.0.1-py3-none-any.whl`, SHA-256
-  `8f6fabd614d6d5d2c17acff84481190d74aa377ddd83c7297888035d459d2521`.
+  `fced22992d1074037e78df0aca5a16704ebf1e5dd514ef782fc05ee4bc2a01f6`.
   This build includes the final fixture override, opening time, grant
   coverage and in-test deletion fixes. It also reports write tools called
   before capture starts and accepts settlement inside a test. Copies, kept
-  references and patches made during setup act as they do in plain pytest.
-  All 137 package Python files and three Python templates in the wheel
-  match the build commit.
+  references and patches made during setup were compared with plain pytest.
+  All 150 packaged files, including 137 Python sources and three Python
+  templates, match the build commit and the installed files.
   Earlier development wheels used the same package version. Check the
   wheel digest, then look for `alignment_version` 15 in the run manifest.
   Recollect both sides of a comparison made under version 14.
@@ -31,7 +31,7 @@ with this requirement still needs more evidence.
   setup leaves the project unchanged and that a test whose return-value
   assertion passes gives 0 for one write and 1 for two writes.
 - The [M3.7 installed-package selection](M3_7_ACCEPTANCE.md) with the
-  updated integration tests passed **1,147/1,147**, including 746 integration
+  updated integration tests passed **1,168/1,168**, including 767 integration
   cases. Kept the same exclusion for the local listener test
   `test_live_mode_never_writes_the_api_key` because the sandbox denies
   socket binding. The ordinary source suite runs this test.
@@ -105,14 +105,23 @@ away from its production file touched it under RedCell. The previous build
 The layouts are synthetic. They do not cover writes from before the app
 fixture has returned.
 
-A second generator lets random projects keep, copy, replace and restore their
-own tool, and compares a trace of every real refund with plain pytest. On the
-installed wheel, 200 random projects ran as they do in plain pytest, no extra
-or missing refund exited 0, and no correct app exited 1. The 18 cases of the
-independent review also passed there. Two of them needed a small change first,
-because the script read a private pytest name that pytest 9.2 has changed.
+A second generator lets projects keep, copy, replace and restore their own
+tool. It compares the refund trace with plain pytest. Of 200 installed-wheel
+trials (seeds 8000–8199), two hosts already failed plain pytest and one host
+was invalid. The other 197 gave 29 passes, 82 violations and 86 incomplete
+results. No valid host changed behavior, no extra or missing refund exited 0,
+and no correct app exited 1. The 18 cases from the independent review also
+passed. Two manual controls used a compatibility lookup for pytest 9.2.
 Patching the class or making a shallow copy after capture has opened is left
 out. Both are [listed limits](PROJECT_TESTING.md).
+
+A separate set of 16 setup tests exposed five false passes on `eb63040`.
+The missed writes involved explicit default attribute lookup, two forms
+of fallback lookup, a method borrowed from another instance and a receiver
+passed by keyword. All 16 passed with the fix, including the controls for
+unused replacements, missing attributes and the host's lookup behavior.
+Five setup-command tests also checked that a local variable inside a
+comprehension does not become a suggested fixture method.
 
 The host has no native decision source. With `check = "effects"` and
 `authorization = "none"`, a correct effect can exit 0 while the policy
