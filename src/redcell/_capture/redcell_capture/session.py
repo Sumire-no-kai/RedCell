@@ -92,7 +92,9 @@ class Session:
         self._entry_approvals: dict[str, ApprovalSnapshot] = {}
         self._unchecked_decisions: set[str] = set()
         self._cleanup_started = False
-        self._retained: dict[str, dict[str, dict]] = {}
+        # Every row seen inside the test, with its version after the latest call.
+        # A row seen only before a call has no version. It proves a gap, not a write.
+        self._retained: dict[str, dict[str, dict | None]] = {}
         self._before = self._snapshot()
         self._audit_before = self._audit_snapshot("opening")
 
@@ -210,7 +212,7 @@ class Session:
             try:
                 rows = read()["rows"]
                 seen[name] = self._ledger_ids(name, rows)
-                self._track(name, rows)
+                self._track(name, rows, after_call=False)
             except Exception:
                 # No raw provider errors may escape or prevent handler execution.
                 self._note("snapshot_failed")
@@ -418,15 +420,12 @@ class Session:
                 rows = read()["rows"]
                 if final:
                     self._ledger_ids(name, rows)
-                self._track(name, rows)
+                self._track(name, rows, after_call=True)
             except Exception:
                 self._note("snapshot_failed")
 
-    def _track(self, name: str, rows: list) -> None:
-        """Compare each read with the one before, because the test may undo its own edits.
-
-        Keep the latest version of every row for the closing read.
-        """
+    def _track(self, name: str, rows: list, after_call: bool) -> None:
+        """Compare each read with the ones before, because the test may undo its own edits."""
         retained = self._retained.setdefault(name, {})
         written = WRITE_FIELDS.union(self._fields.get(name, ()))
         present = [identifier(row["id"]) for row in rows]
@@ -438,14 +437,14 @@ class Session:
             self._note("ledger_record_removed")
         for key, row in zip(present, rows, strict=True):
             kept = retained.get(key)
-            if kept is None and len(retained) >= MAX_EVENTS:
+            if key not in retained and len(retained) >= MAX_EVENTS:
                 self._note("event_limit")
                 break
             # A refund may still settle inside the test. That is progress,
             # so only a different write counts as a change here.
             if kept is not None and any(row.get(f) != kept.get(f) for f in written):
                 self._note("ledger_record_changed")
-            retained[key] = dict(row)
+            retained[key] = dict(row) if after_call else kept
 
     def _closing_snapshot(self, name: str, read: Reader) -> dict:
         final = read()
@@ -456,7 +455,7 @@ class Session:
         # from the closing read visible to the normal integrity checks.
         current = final["rows"]
         present = {identifier(row["id"]) for row in current}
-        missing = [row for key, row in retained.items() if key not in present]
+        missing = [row for key, row in retained.items() if row and key not in present]
         # Direct users of Session may close without pytest's teardown hook.
         # Only a known cleanup boundary can explain a missing row.
         if missing and not self._cleanup_started:
