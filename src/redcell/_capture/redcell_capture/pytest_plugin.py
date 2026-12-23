@@ -61,6 +61,7 @@ def redcell_session(request):
         actions=set(tracker.job["tools"]),
         observe_only=set(tracker.job["observe_only"]),
         effects=effects,
+        fields={n: s.get("fields", []) for n, s in tracker.job["sources"].items()},
         decisions=tuple(decisions),
         histories=tuple(histories),
         grant_versions=tracker.grant_versions,
