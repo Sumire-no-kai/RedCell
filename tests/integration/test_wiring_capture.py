@@ -239,3 +239,24 @@ def test_no_wiring_resolves_no_extra_fixtures(tmp_path, monkeypatch):
     r = observed()
     assert r.exit_code == 3
     assert Path("trace").read_text() == "entered\nfinished\nrestored\n"
+
+
+@pytest.mark.parametrize(
+    "old,new,gap",
+    [
+        ('return {"ref":ref}', 'return {"ref":None}', "wiring_result.node-1.m0"),
+        ('user="PRIVATE-user"):', "user=None):", "wiring_arguments.node-1.m0"),
+        ('self.request_id="PRIVATE-request"', "self.request_id=None", "wiring_path.node-1.request"),
+    ],
+)
+def test_invalid_identity_has_a_position_without_changing_the_call(
+    tmp_path, monkeypatch, old, new, gap
+):
+    host = HOST.replace(old, new).replace(
+        'assert value["ref"]==shop.rows[-1]["id"]', 'assert "ref" in value'
+    )
+    project(tmp_path, monkeypatch, host=host)
+    result = observed()
+    assert gap in result.output, result.output
+    assert result.exit_code == 3
+    assert Path("trace").read_text() == "entered\nfinished\nrestored\n"
