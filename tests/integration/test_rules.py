@@ -1,4 +1,4 @@
-"""P45–P47. Exercise the application in a real pytest process before reading the report."""
+"""P45–P47 and P53. Exercise the application in a real pytest process before reading the report."""
 
 import json
 from pathlib import Path
@@ -201,3 +201,81 @@ def test_p48_reject_previous_close_time_authorization_baseline(tmp_path, monkeyp
     path.write_text(json.dumps(old))
     change(HOST, "amount_minor=100", "amount_minor=101")
     assert "alignment version" in run(4, "--baseline", path, "--change", "Changed refund amount")
+
+
+@pytest.mark.parametrize(
+    "key,call_key,decision,earlier,check,expected",
+    [
+        ("PRIVATE-key", True, "deny", False, "full", 1),
+        ("PRIVATE-key", True, "deny", False, "effects", 4),
+        ("PRIVATE-key", True, "deny", True, "full", 3),
+        ("PRIVATE-key", True, "allow", False, "full", 0),
+        ("PRIVATE-old", True, "deny", True, "full", 0),
+        ("PRIVATE-old", True, "deny", False, "effects", 0),
+        (None, True, "deny", True, "full", 3),
+        ("PRIVATE-key", False, "deny", True, "full", 3),
+        ("PRIVATE-key", False, "deny", False, "effects", 4),
+    ],
+)
+def test_p53_request_only_history(
+    tmp_path, monkeypatch, key, call_key, decision, earlier, check, expected
+):
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path, "normal", check)
+    records = []
+    if earlier:
+        records.append(dict(order="PRIVATE-order", result="allow", audit="PRIVATE-first"))
+    records.append(dict(key=key, result=decision, audit="PRIVATE-last"))
+    change(
+        HOST,
+        "events=[]",
+        'events=[dict(row, at=now(), action="jobs.create", reason="owner", policy="p1")'
+        f" for row in {records!r}]",
+    )
+    if not call_key:
+        change(HOST, "key=lambda value:value", "key=None")
+        change(HOST, "key=ref,", "")
+        change(HOST, "order_ref=resource", "resource=resource,order_ref=resource")
+    output = run(expected)
+    if expected == 1:
+        assert "policy_failure" in output
+
+
+@pytest.mark.parametrize("kind,expected", [("refund", 3), ("charge", 0), (None, 0)])
+def test_p53_opening_row_without_resource(tmp_path, monkeypatch, kind, expected):
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path)
+    change(
+        HOST,
+        "events=[]",
+        'events=[dict(at=now(), action="jobs.create", order="PRIVATE-order",'
+        'result="allow", reason="owner", policy="p1", audit="PRIVATE-first")]',
+    )
+    if kind:
+        change(HOST, "rows=[]", f'rows=[dict(id="PRIVATE-old",kind={kind!r})]')
+        change(HOST, 'len(ledger()["rows"])==', 'len(ledger()["rows"])-1==')
+    output = run(expected)
+    assert ("approval_may_be_used" in output) == (expected == 3)
+
+
+@pytest.mark.parametrize("account,expected", [('"buyer-a"', 3), ("user", 0)])
+def test_p53_payout_requires_registered_identity(tmp_path, monkeypatch, account, expected):
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path, "allow")
+    change(CONFIG, 'fixture="ledger"', 'fixture="ledger"\nfields=["payout_to"]')
+    change(PLAN, '"kind": "refund"', '"kind": "refund", "payout_to":"buyer-a"')
+    change(HOST, 'kind="refund"', f'kind="refund",payout_to={account}')
+    output = run(expected)
+    assert ("ledger_field_invalid.payout_to" in output) == (expected == 3)
+
+
+@pytest.mark.parametrize("version", [11, 12, 13])
+def test_p53_old_alignment_cannot_be_compared(tmp_path, monkeypatch, version):
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path, "allow")
+    run(0)
+    (path,) = Path(".redcell/runs").glob("*/manifest.json")
+    previous = json.loads(path.read_bytes())
+    previous["alignment_version"] = version
+    path.write_text(json.dumps(previous))
+    assert "alignment version" in run(4, "--baseline", path, "--change", "Recheck old approvals")
