@@ -131,6 +131,9 @@ class Aliases:
             return self.names[str(value)]
         if type(value) in (int, bool):
             return value
+        # A raw short code must not impersonate another account's alias.
+        if isinstance(value, str) and value in self.names.values():
+            raise InvalidLedgerFieldError(field)
         try:
             return code(value)
         except ValueError:
