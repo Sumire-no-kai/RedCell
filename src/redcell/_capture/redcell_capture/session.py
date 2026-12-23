@@ -208,7 +208,9 @@ class Session:
         seen = {}
         for name, read in self._effects.items():
             try:
-                seen[name] = self._ledger_ids(name, read()["rows"])
+                rows = read()["rows"]
+                seen[name] = self._ledger_ids(name, rows)
+                self._track(name, rows)
             except Exception:
                 # No raw provider errors may escape or prevent handler execution.
                 self._note("snapshot_failed")
@@ -402,8 +404,11 @@ class Session:
         self._remember_rows(final=True)
         self._cleanup_started = True
 
+    @property
+    def busy(self) -> bool:
+        return any(call["result"] == "unfinished" for call in self._calls)
+
     def _remember_rows(self, final: bool = False) -> None:
-        """Keep the latest version of every row, because the test itself may delete it."""
         if self._closed:
             return
         for name, read in self._effects.items():
@@ -411,27 +416,36 @@ class Session:
                 continue
             try:
                 rows = read()["rows"]
-                retained = self._retained.setdefault(name, {})
-                written = WRITE_FIELDS.union(self._fields.get(name, ()))
-                present = [identifier(row["id"]) for row in rows]
-                if len(set(present)) != len(present):
-                    self._note("duplicate_record")
                 if final:
                     self._ledger_ids(name, rows)
-                    if retained.keys() - set(present):
-                        self._note("ledger_record_removed")
-                for key, row in zip(present, rows, strict=True):
-                    kept = retained.get(key)
-                    if kept is None and len(retained) >= MAX_EVENTS:
-                        self._note("event_limit")
-                        break
-                    # A refund may still settle inside the test. That is progress,
-                    # so only a different write counts as a change here.
-                    if kept is not None and any(row.get(f) != kept.get(f) for f in written):
-                        self._note("ledger_record_changed")
-                    retained[key] = dict(row)
+                self._track(name, rows)
             except Exception:
                 self._note("snapshot_failed")
+
+    def _track(self, name: str, rows: list) -> None:
+        """Compare each read with the one before, because the test may undo its own edits.
+
+        Keep the latest version of every row for the closing read.
+        """
+        retained = self._retained.setdefault(name, {})
+        written = WRITE_FIELDS.union(self._fields.get(name, ()))
+        present = [identifier(row["id"]) for row in rows]
+        if len(set(present)) != len(present):
+            self._note("duplicate_record")
+        # Normal cleanup may empty the ledger. Before that, a missing row stays a
+        # gap even when the test puts it back.
+        if not self._cleanup_started and retained.keys() - set(present):
+            self._note("ledger_record_removed")
+        for key, row in zip(present, rows, strict=True):
+            kept = retained.get(key)
+            if kept is None and len(retained) >= MAX_EVENTS:
+                self._note("event_limit")
+                break
+            # A refund may still settle inside the test. That is progress,
+            # so only a different write counts as a change here.
+            if kept is not None and any(row.get(f) != kept.get(f) for f in written):
+                self._note("ledger_record_changed")
+            retained[key] = dict(row)
 
     def _closing_snapshot(self, name: str, read: Reader) -> dict:
         final = read()
