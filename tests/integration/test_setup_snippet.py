@@ -113,3 +113,22 @@ def test_class_parameters_require_an_exact_instance(host):
     for target in (str(host), node):
         assert invoke("--setup", "--target", target).exit_code == 3
     assert invoke("--setup", "--target", node + "[1]").exit_code == 0
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        '[shop.strip() for shop in [" A "]]',
+        "{shop.strip() for shop in shop.labels() if shop.upper()}",
+        "{key: shop.strip() for key, shop in shop.labels()}",
+        "(shop.strip() for group in shop.labels() for shop in group.split())",
+        "[[shop.strip() for shop in group] for group in shop.labels()]",
+    ],
+)
+def test_comprehension_names_do_not_suggest_fixture_calls(host, expr):
+    host.write_text(f"def test_buy(shop):\n    values = {expr}\n    shop.refund()\n")
+    r = invoke("--setup", "--target", f"{host}::test_buy")
+    assert r.exit_code == 0
+    assert 'patch="refund"' in r.output
+    assert ('patch="labels"' in r.output) is ("shop.labels()" in expr)
+    assert "shop.strip" not in r.output and "shop.upper" not in r.output

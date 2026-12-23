@@ -2,6 +2,8 @@
 
 import ast
 import json
+from collections import deque
+from collections.abc import Iterator
 from pathlib import Path
 
 from redcell.integration.doctor import _declarations
@@ -18,6 +20,31 @@ def _candidate(call: ast.Call, parameters: set[str]) -> tuple[str, str] | None:
     if parts and isinstance(obj, ast.Name) and obj.id in parameters:
         return obj.id, ".".join(reversed(parts))
     return None
+
+
+def _fixture_calls(fn: ast.AST, parameters: set[str]) -> Iterator[tuple[int, str, str]]:
+    pending = deque([(fn, parameters)])
+    while pending:
+        node, visible = pending.popleft()
+        if isinstance(node, ast.Call) and (item := _candidate(node, visible)):
+            yield node.lineno, *item
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            # Only the first iterable is evaluated in the surrounding scope.
+            first = node.generators[0]
+            pending.append((first.iter, visible))
+            local = {
+                name.id
+                for clause in node.generators
+                for name in ast.walk(clause.target)
+                if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store)
+            }
+            visible = visible - local
+            pending.extend((test, visible) for test in first.ifs)
+            pending.extend(
+                (child, visible) for child in ast.iter_child_nodes(node) if child is not first
+            )
+        else:
+            pending.extend((child, visible) for child in ast.iter_child_nodes(node))
 
 
 def setup_snippet(project: Path, target: str | None) -> tuple[int, str]:
@@ -58,12 +85,10 @@ def setup_snippet(project: Path, target: str | None) -> tuple[int, str]:
         for location in declared.locations.get(fixture, ["运行时确认"]):
             lines.append(f"# 夹具 {fixture} · {location}")
     calls = []
-    for call in ast.walk(fn):
-        if isinstance(call, ast.Call) and (item := _candidate(call, parameters)):
-            fixture, patch = item
-            lines.append(f"# 候选调用 {fixture}.{patch} · {filename}:{call.lineno}")
-            if item not in calls:
-                calls.append(item)
+    for line, fixture, patch in _fixture_calls(fn, parameters):
+        lines.append(f"# 候选调用 {fixture}.{patch} · {filename}:{line}")
+        if (fixture, patch) not in calls:
+            calls.append((fixture, patch))
     lines.extend(
         [
             "# 待确认 · 套件、用例、意图、实际调用参数、[tools] 动作及只读理由、全量账本和结清依据",
