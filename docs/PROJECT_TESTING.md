@@ -122,7 +122,8 @@ The wrapper observes calls. It does not enforce a policy or retry the tool.
 Keep the original test runnable without the capture plugin by wiring the
 wrapper in an opt-in fixture if you also run ordinary pytest.
 
-- An effects fixture returns a synchronous reader of all rows. Each row
+- An effects fixture returns a synchronous reader of all rows. Never filter
+  by record type, order, amount or user. Each row
   needs a stable `id`, a `kind` and a joining `key` or `resource`. Include
   `order_ref` and `amount_minor` for the rule above. Only report
   `settled=true` when further writes are ruled out.
