@@ -230,7 +230,9 @@ wrapped instance.
 write tool before capture starts leaves a gap, `wiring_early`. It does not
 matter how the caller found the app: a helper function, a factory fixture or
 a computed name. The run exits 3 unless another finding decides it. Declared
-read-only tools may be used freely. Seed old rows inside the app fixture or
+read-only tools may be used freely. The declared write tools must exist when
+the app fixture returns. If later setup builds or replaces them, RedCell cannot
+rule out an early write and records the same gap. Seed old rows inside the app fixture or
 write them straight to the test database, and make the call you want to check
 in the test body. Switching to manual wiring does not help here, because it
 would not notice the early call at all.
