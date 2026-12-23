@@ -433,3 +433,14 @@ def test_snapshot_sequences_do_not_collide_between_sources(tmp_path):
         len({v.records[0].sequence for v in result.observations.operations[0].sources.values()})
         == 2
     )
+
+
+@pytest.mark.parametrize("retry_key,expected", [(None, 1), ("tx-b", 0)])
+def test_p53_all_attempts_must_exclude_a_prior_request(tmp_path, retry_key, expected):
+    sample = session()
+    sample["calls"].append(dict(sample["calls"][0], key=retry_key))
+    sample["decisions"][0].update(historical=True, key="old", action="refund", result="deny")
+    _, result = review(tmp_path, sample)
+    (coverage,) = result.coverage
+    assert coverage.decision_count == expected
+    assert len(coverage.unlinked) == expected
