@@ -1,5 +1,7 @@
 """Project contract. Reading configuration must not execute application code."""
 
+import hashlib
+import json
 import re
 import tomllib
 from pathlib import Path
@@ -60,6 +62,12 @@ class Settings(RedCellModel):
                 "bindings": [b for b in self.bindings if b.suite == suite.name],
             }
         )
+
+    def scope_digest(self) -> str | None:
+        if self.mode == "import":
+            return None
+        scope = self.model_dump(include={"bindings", "tools", "observe_only", "sources", "clock"})
+        return hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
 
     def job(self, plan: Expectations, run_id: str) -> dict:
         if plan.project_id != self.project_id:

@@ -7,7 +7,8 @@ from pathlib import Path
 import typer
 
 from redcell.integration.align import IncompleteCaptureError
-from redcell.integration.artifacts import RunArtifacts
+from redcell.integration.artifacts import MissingArtifactError, RunArtifacts
+from redcell.integration.history import Baseline, baseline_for, select_report
 from redcell.integration.project import Settings, input_path, load
 from redcell.integration.report import render, summary
 from redcell.integration.runner import NoCaptureError, Result, run_suite
@@ -52,9 +53,7 @@ def _announce(settings: Settings) -> None:
             typer.echo("Model credentials present: " + ", ".join(keys))
 
 
-def _execute(root: Path, settings: Settings) -> int:
-    if settings.mode == "import":
-        raise InvalidEvidenceError("File import is not available in this build")
+def _execute(root: Path, settings: Settings, baseline: Baseline | None) -> int:
     _announce(settings)
     artifacts = RunArtifacts(root, settings.project_id)
     frozen = {}
@@ -74,7 +73,7 @@ def _execute(root: Path, settings: Settings) -> int:
             continue
         selected = settings.select(suite)
         try:
-            result = run_suite(root, selected, artifacts, frozen[name])
+            result = run_suite(root, selected, artifacts, frozen[name], baseline)
         except InvalidEvidenceError as exc:
             errors[name] = (4, str(exc))
         except NoCaptureError as exc:
@@ -87,7 +86,7 @@ def _execute(root: Path, settings: Settings) -> int:
         else:
             results[name] = result
             typer.echo(f"[{name}] {summary(result)}")
-            if result.packet.pytest_exit_code or result.status != "passed":
+            if result.packet and (result.packet.pytest_exit_code or result.status != "passed"):
                 _host_command(selected)
     for name, (_, error) in errors.items():
         typer.echo(f"[{name}] {error}", err=True)
@@ -100,9 +99,11 @@ def _execute(root: Path, settings: Settings) -> int:
         manifest = artifacts.finish(
             render(results, code),
             exit_code=code,
-            pytest_exit_code=worst.packet.pytest_exit_code,
+            mode=settings.mode,
+            baseline_id=baseline.manifest.execution_id if baseline else None,
+            pytest_exit_code=worst.packet.pytest_exit_code if worst.packet else None,
             execution_status=worst.status,
-            phases=worst.packet.phases,
+            phases=worst.packet.phases if worst.packet else None,
             diagnostics=worst.diagnostics,
         )
     except (OSError, InvalidEvidenceError) as exc:
@@ -120,11 +121,11 @@ def _execute(root: Path, settings: Settings) -> int:
     return code
 
 
-def test_project() -> None:
+def test_project(baseline: Path | None = None, change: str | None = None) -> None:
     root = Path.cwd()
     try:
         settings = load(root)
-        code = _execute(root, settings)
+        code = _execute(root, settings, baseline_for(root, settings, baseline, change))
     except InvalidEvidenceError as exc:
         typer.echo(f"{exc} · Check .redcell/config.toml with redcell doctor.", err=True)
         raise typer.Exit(4) from exc
@@ -134,3 +135,31 @@ def test_project() -> None:
         )
         raise typer.Exit(3) from exc
     raise typer.Exit(code)
+
+
+def show_report(execution_id: str | None, open_page: bool) -> None:
+    root = Path.cwd()
+    try:
+        page, manifest = select_report(root, execution_id)
+    except MissingArtifactError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(3) from exc
+    except InvalidEvidenceError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(4) from exc
+    except OSError as exc:
+        typer.echo("Report unavailable. Check .redcell/runs or run redcell test.", err=True)
+        raise typer.Exit(3) from exc
+    typer.echo(
+        f"{manifest.project_id} / {manifest.execution_id} "
+        f"· {manifest.execution_status} · exit={manifest.exit_code}"
+    )
+    for name, suite in manifest.suites.items():
+        typer.echo(f"{name} · {suite.run_id} · {suite.app_version} · {suite.check}")
+    typer.echo(str(page.relative_to(root)))
+    if open_page:
+        try:
+            if typer.launch(page.as_uri()) != 0:
+                typer.echo("Open the printed path in a local browser.", err=True)
+        except OSError:
+            typer.echo("Open the printed path in a local browser.", err=True)

@@ -38,6 +38,7 @@ def test_root_help_lists_only_the_product_commands():
     assert listed_commands(result.output) == {
         "init",
         "doctor",
+        "show",
         "test",
         "regression",
         "analyst",

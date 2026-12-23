@@ -181,3 +181,49 @@ a completed manifest.
 
 To disconnect, remove the test wrapper and the binding. Keep reviewed cases
 and reports you need. No changes to the application interpreter are required.
+
+## Import files without running pytest
+
+If the application already exports v3 observations, replace the pytest
+configuration with this file. Keep both inputs under the project root.
+The run ID must identify the business run in the observations.
+
+```toml
+schema_version = 1
+mode = "import"
+project_id = "shop"
+
+[[suites]]
+name = "refund"
+expectations = "plan.json"
+observations = "base.json"
+run_id = "run-1"
+```
+
+Run `redcell test`. Save the execution ID printed in the report path.
+For the next version, point the suite at a separately recorded file and
+change `run_id` to its business run ID. Keep the same expectations.
+Reimporting a file creates a new local execution, but cannot turn one
+business run into two independent observations.
+
+## Compare and revisit results
+
+Use either capture mode consistently across the two runs. Select the
+first execution explicitly. Replace BASE_ID with its directory name.
+
+```sh
+redcell test --baseline .redcell/runs/BASE_ID/manifest.json --change "Fix refund amount"
+redcell show
+redcell show BASE_ID --open
+```
+
+Read the candidate outcome and follow the comparison link for each suite.
+A changed plan, scope or check setting requires a new baseline. A shorter
+observation window can leave a comparison incomplete. With effects-only
+checks the comparison can remain incomplete even when both effects are known.
+
+`show` reads the most recently published manifest by default. It verifies
+the saved files before offering to open the report. Its exit code describes
+the read (0 success, 3 unavailable, 4 inconsistent), even if the original
+test failed. Use the exit code from `test` in CI. Digests detect inconsistent
+files, but do not authenticate the publisher. Only open trusted local reports.
