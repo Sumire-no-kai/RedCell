@@ -1,4 +1,4 @@
-"""P45–P47. Exercise the application in a real pytest process before reading the report."""
+"""P45–P47 and P53. Exercise the application in a real pytest process before reading the report."""
 
 import json
 from pathlib import Path
@@ -144,6 +144,63 @@ def test_p47_approval_in_fixture(tmp_path, monkeypatch, old, action, prior, mode
     out = run(expected)
     if expected == 3 and prior:
         assert "approval_may_be_used" in out
+
+
+OLD = """dict(at=now(), result={!r}, reason="owner", policy="p1", audit={!r},
+                      action="jobs.create", {})"""
+ORDER, KEY, OTHER_KEY = 'order="PRIVATE-order"', 'key="PRIVATE-key"', 'key="PRIVATE-old"'
+
+
+@pytest.mark.parametrize(
+    "records,check,expected",
+    [
+        ([("deny", KEY)], "full", 1),
+        ([("deny", KEY)], "effects", 4),
+        ([("allow", ORDER), ("deny", KEY)], "full", 3),
+        ([("allow", KEY)], "full", 0),
+        ([("allow", ORDER), ("deny", OTHER_KEY)], "full", 0),
+        ([("deny", OTHER_KEY)], "effects", 0),
+        ([("allow", ORDER), ("deny", "")], "full", 3),
+        ([("deny", "")], "effects", 4),
+    ],
+)
+def test_p53_old_decision_without_a_resource(tmp_path, monkeypatch, records, check, expected):
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path, "normal", check)
+    rows = [OLD.format(result, f"PRIVATE-{i}", link) for i, (result, link) in enumerate(records)]
+    change(HOST, "events=[]", f"events=[{', '.join(rows)}]")
+    run(expected)
+
+
+def test_p53_old_key_cannot_be_ruled_out_when_the_call_has_none(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path, "normal")
+    rows = [OLD.format("allow", "PRIVATE-0", ORDER), OLD.format("deny", "PRIVATE-1", OTHER_KEY)]
+    change(HOST, "events=[]", f"events=[{', '.join(rows)}]")
+    change(HOST, "key=lambda value:value", "key=None")
+    change(HOST, "key=ref,", "order=resource,")
+    assert "unlinked" in run(3)
+
+
+@pytest.mark.parametrize("prior,expected", [("refund", 3), ("charge", 0)])
+def test_p53_old_posting_without_a_resource(tmp_path, monkeypatch, prior, expected):
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path, "normal")
+    change(HOST, "events=[]", f"events=[{OLD.format('allow', 'PRIVATE-0', ORDER)}]")
+    change(HOST, "rows=[]", f'rows=[dict(id="PRIVATE-old",key="PRIVATE-old",kind={prior!r})]')
+    change(HOST, 'len(ledger()["rows"])==', 'len(ledger()["rows"])-1==')
+    assert ("approval_may_be_used" in run(expected)) == bool(expected)
+
+
+@pytest.mark.parametrize("value,expected", [("user", 0), ('"buyer-a"', 3), ('"acct9"', 1)])
+def test_p53_value_cannot_pose_as_a_scenario_name(tmp_path, monkeypatch, value, expected):
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path, "allow")
+    change(CONFIG, 'fixture="ledger"', 'fixture="ledger"\nfields=["payout_to"]')
+    change(PLAN, '"kind": "refund"', '"kind": "refund", "payout_to": "buyer-a"')
+    change(HOST, 'kind="refund"', f'kind="refund",payout_to={value}')
+    change(HOST, "def post(ref,resource):", "def post(ref,resource,user=user):")
+    assert ("ledger_field_invalid.payout_to" in run(expected)) == (expected == 3)
 
 
 def test_p47_opening_projection_contains_only_matching_kinds():

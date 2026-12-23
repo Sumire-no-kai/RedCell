@@ -131,6 +131,9 @@ class Aliases:
             return self.names[str(value)]
         if type(value) in (int, bool):
             return value
+        if value in self.names.values():
+            # A raw value that equals a scenario name would pass as that registered identity.
+            raise InvalidLedgerFieldError(field)
         try:
             return code(value)
         except ValueError:

@@ -24,7 +24,7 @@ from redcell.regression import _evidence_v3 as v3
 from redcell.regression._review_v3 import _relevant as _grant_is_relevant
 from redcell.regression._shop_records import Identifier, InvalidEvidenceError, Window
 
-ALIGNMENT_VERSION = 11
+ALIGNMENT_VERSION = 13
 
 
 class IncompleteCaptureError(ValueError):
@@ -122,6 +122,17 @@ class _Joins:
     def relevant(self, decision: Decision) -> bool:
         action = decision.action
         return action is None or self.action_for(action) == self.case.action
+
+    def concerns(self, decision: Decision, resource: str) -> bool:
+        """A new record always counts. An old one counts unless it belongs to another request."""
+        if not decision.historical:
+            return True
+        if decision.resource is not None:
+            return decision.resource == resource and self.relevant(decision)
+        # Without a resource, only a different key proves that. If either side has no key,
+        # the record stays and is reported as unlinked.
+        other = decision.key is not None and self.by_key and decision.key not in self.by_key
+        return not other and self.relevant(decision)
 
     def resolve_grants(self, session: Session, configured: set[str], log: Coverage) -> None:
         if not session.authorizations:
@@ -376,7 +387,7 @@ def _operation(
         owner = joins.owner(decision)
         audit = f"audit-{index}-{n}"
         if decision.historical:
-            if decision.resource != intent.resource or owner in fresh:
+            if not joins.concerns(decision, intent.resource) or owner in fresh:
                 continue
             if decision.action is None:
                 owner = None
@@ -582,7 +593,7 @@ def _align(
             snapshot_reasons=reasons[n - 1],
             diagnostics=session.diagnostics,
             decision_count=sum(
-                not d.historical or bindings[n - 1].relevant(d) for d in session.decisions
+                bindings[n - 1].concerns(d, session.intent.resource) for d in session.decisions
             ),
             unchecked_decisions=session.unchecked_decisions,
         )
