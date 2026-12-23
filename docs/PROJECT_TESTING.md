@@ -216,16 +216,37 @@ isolation fixture select the test database before any fixture uses the app.
 With declared wiring, even a session-wide app can wait for that switch.
 RedCell waits for the final definition of each required host fixture,
 including overrides such as `shop(shop)`. It opens the readers and wraps
-the app just before the first fixture that needs the app, or just before
-the test body if there is no such fixture.
+the app just before the first function-scoped fixture that needs the app,
+or just before the test body if there is no such fixture. A session-,
+module- or class-scoped fixture may use the app, but it never starts
+capture, because it can run before the test database is selected.
 
 RedCell follows fixture parameters and literal lookups such as
 `request.getfixturevalue("shop")`, including indirect dependencies. If the
 lookup constructs the app, it must finish before the caller can use the
-wrapped instance. Global references, computed fixture names and generated
-code are outside this static check. A write through them before capture
-opens can look like existing data. Use explicit dependencies or manual
-wiring. Seed initial rows before capture opens.
+wrapped instance.
+
+**Writes during setup.** Once the app fixture is ready, a call to a declared
+write tool before capture starts leaves a gap, `wiring_early`. It does not
+matter how the caller found the app: a helper function, a factory fixture or
+a computed name. The run exits 3 unless another finding decides it. Declared
+read-only tools may be used freely. Seed old rows inside the app fixture or
+write them straight to the test database, and make the call you want to check
+in the test body. Switching to manual wiring does not help here, because it
+would not notice the early call at all.
+
+A write from before the app fixture is ready, for example inside that fixture
+or through a global object, still counts as old data in both modes. If you
+copy the app after capture starts, the copy keeps calling the original object.
+Make the copy inside the app fixture.
+
+**What may change inside the test.** In both modes a row may settle after the
+call, for example from `pending` to `posted`. The last version counts. If its
+kind, amount, a reference, its key or a column listed in `fields` changes, or
+if the row disappears, the history is incomplete and a correct refund exits 3
+(`ledger_record_changed` or `ledger_record_removed`). Rows that exist when
+another declared write tool is called must not change afterwards at all, not
+even in status.
 
 **What cleanup changes.** In both wiring modes the reader runs after
 each observed call, including exceptional returns, at the end of the test

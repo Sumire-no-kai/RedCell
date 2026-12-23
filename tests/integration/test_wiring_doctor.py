@@ -113,3 +113,21 @@ def test_declared_source_needs_citation_hint(tmp_path, monkeypatch, mode, code):
         assert "authorizations" in text and "授权引用" in text and "手工接线" in text
         assert "PRIVATE" not in text
     assert "手工接线" not in (report.parent / "refund/review.json").read_text()
+
+
+def test_early_call_gets_its_own_advice(tmp_path, monkeypatch):
+    host = """
+@pytest.fixture(autouse=True)
+def prepared(request):
+    app = request.getfixturevalue("sh" + "op")
+    app.post(app.args["order"], app.user)
+"""
+    project(tmp_path, monkeypatch, host=HOST + host)
+    output = run("test", 3)
+    report = next(Path(".redcell/runs").glob("*/report.html")).read_text()
+    assert "wiring_early · jobs.create · shop.tools.post" in output
+    for text in (output, report):
+        assert "要检查的调用请放进测试体" in text
+        assert "PRIVATE" not in text
+    line = next(x for x in output.splitlines() if "wiring_early ·" in x)
+    assert "手工接线" not in line
