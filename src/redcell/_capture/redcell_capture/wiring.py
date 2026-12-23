@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+from functools import partial, wraps
 from types import GetSetDescriptorType, MethodType
 
 import pytest
@@ -127,7 +128,7 @@ def _wrap(session, method, name, spec, actor, where, report):
     )
 
 
-def install(get, session, wiring, undo, report):
+def install(get, session, wiring, undo, report, observers=None):
     intent = wiring["intent"]
     values = {}
     for field in ("actor", "resource", "request"):
@@ -159,3 +160,44 @@ def install(get, session, wiring, undo, report):
             raise WiringError("target", where) from None
         if storage.get(attr) is not wrapper or inspect.getattr_static(owner, attr) is not wrapper:
             raise WiringError("target", where)
+        if observers is not None:
+            observers[id(storage), attr] = wrapper
+            undo.callback(observers.pop, (id(storage), attr), None)
+
+
+def watch(fixture, app, wiring, undo, early, observers):
+    """Stand in for the declared methods until capture opens, and report earlier calls.
+
+    An agent or client may keep the stand-in for longer than one test. It always
+    forwards to the capture that is open at that moment.
+    """
+    for name, spec in wiring["methods"].items():
+        if spec["fixture"] != fixture:
+            continue
+        *parts, attr = spec["patch"].split(".")
+        try:
+            method, storage = _method(_walk(app, parts, name), attr, name)
+        except WiringError:
+            continue  # install() reports the same problem once capture opens.
+        previous = {attr: storage[attr]} if attr in storage else {}
+        key = id(storage), attr
+        storage[attr] = _stand_in(method, partial(early, name), key, observers)
+        undo.callback(_restore, storage, attr, storage[attr], previous)
+
+
+def _stand_in(method, early, key, observers):
+    @wraps(method)
+    def call(*args, **kwargs):
+        observer = observers.get(key)
+        if observer is None:
+            early()
+        return (observer or method)(*args, **kwargs)
+
+    return call
+
+
+def _restore(storage, attr, stand_in, previous):
+    # The host may have replaced the method again. That version stays.
+    if storage.get(attr) is stand_in:
+        del storage[attr]
+        storage.update(previous)

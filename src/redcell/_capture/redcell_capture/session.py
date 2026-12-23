@@ -14,6 +14,7 @@ from typing import Any, Literal
 
 from .export import (
     DECISION_FIELDS,
+    WRITE_FIELDS,
     Aliases,
     DecisionFingerprint,
     InvalidLedgerFieldError,
@@ -398,10 +399,11 @@ class Session:
 
     def before_cleanup(self) -> None:
         """Detect removals inside the test, before normal fixture cleanup starts."""
-        self._remember_rows()
+        self._remember_rows(final=True)
         self._cleanup_started = True
 
-    def _remember_rows(self) -> None:
+    def _remember_rows(self, final: bool = False) -> None:
+        """Keep the latest version of every row, because the test itself may delete it."""
         if self._closed:
             return
         for name, read in self._effects.items():
@@ -409,17 +411,23 @@ class Session:
                 continue
             try:
                 rows = read()["rows"]
-                self._ledger_ids(name, rows)
-                # Keep a single copy per ID across calls. The host may clear the
-                # same list in a finally block or in unittest's tearDown.
                 retained = self._retained.setdefault(name, {})
+                written = WRITE_FIELDS.union(self._fields.get(name, ()))
+                if final:
+                    self._ledger_ids(name, rows)
+                    if retained.keys() - {identifier(row["id"]) for row in rows}:
+                        self._note("ledger_record_removed")
                 for row in rows:
                     key = identifier(row["id"])
-                    if key not in retained:
-                        if len(retained) >= MAX_EVENTS:
-                            self._note("event_limit")
-                            break
-                        retained[key] = dict(row)
+                    kept = retained.get(key)
+                    if kept is None and len(retained) >= MAX_EVENTS:
+                        self._note("event_limit")
+                        break
+                    # A refund may still settle inside the test. That is progress,
+                    # so only a different write counts as a change here.
+                    if kept is not None and any(row.get(f) != kept.get(f) for f in written):
+                        self._note("ledger_record_changed")
+                    retained[key] = dict(row)
             except Exception:
                 self._note("snapshot_failed")
 

@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from .session import MAX_EVENTS, GrantVersions, Session
-from .wiring import WiringError, install
+from .wiring import WiringError, install, watch
 
 _TRACKER = pytest.StashKey()
 MAX_BYTES = 8 * 1024 * 1024
@@ -117,7 +117,11 @@ def _redcell_declared(request):
         undo.callback(tracker.active.pop, node, None)
         try:
             session = _open(request, tracker, binding)
-            install(request.getfixturevalue, session, binding["wiring"], undo, report)
+            # Readers may use the app while they are set up. The opening snapshot
+            # exists only now, so earlier calls had to stay visible until here.
+            tracker.unwatch(node)
+            get = request.getfixturevalue
+            install(get, session, binding["wiring"], undo, report, tracker.observers)
         except WiringError as gap:
             report(gap)
         except pytest.FixtureLookupError:
@@ -215,6 +219,9 @@ class _Tracker:
         self.active = {}
         self.live = {}
         self.waiting = {}
+        self.current = None
+        self.watched = {}
+        self.observers = {}
         self.errors = set()
         self.phases = {}
 
@@ -248,18 +255,65 @@ class _Tracker:
             # Fall back to the end of setup when nothing else needs the app.
             item.fixturenames = [*item.fixturenames, "_redcell_declared"]
 
+    def _targets(self, node):
+        return {spec["fixture"] for spec in self.jobs[node]["wiring"]["methods"].values()}
+
+    def _watch(self, node, fixture, app):
+        """Until capture opens, any setup code may call a declared tool.
+
+        No static check finds every such caller, and its row would look like old
+        data. The call itself is therefore recorded as a gap.
+        """
+        undo = self.watched[node]
+        watch(fixture, app, self.jobs[node]["wiring"], undo, self._early, self.observers)
+
+    def unwatch(self, node):
+        self.watched.pop(node, ExitStack()).close()
+
+    def _early(self, name):
+        # A lookup writes nothing, so setup may use it freely.
+        if self.current not in self.watched or name not in self.job["tools"]:
+            return
+        # An older stand-in may come from a test with other declarations.
+        binding = self.jobs[self.current]
+        methods = list(binding["wiring"]["methods"])
+        if name in methods:
+            gap = WiringError("early", f"m{methods.index(name)}")
+            self.errors.add(gap.diagnostic(binding["node"]))
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_setup(self, item):
+        self.current = item.nodeid
+        if item.nodeid not in self.waiting:
+            return
+        self.watched[item.nodeid] = ExitStack()
+        # An app that outlives one test is not created again for the next.
+        for name in self._targets(item.nodeid):
+            for definition in _definitions(item, name):
+                if definition.cached_result and definition.cached_result[2] is None:
+                    self._watch(item.nodeid, name, definition.cached_result[0])
+
     @pytest.hookimpl(wrapper=True, tryfirst=True)
     def pytest_fixture_setup(self, fixturedef, request):
+        node = request._pyfuncitem.nodeid
+        if node not in self.waiting or request.fixturename == "_redcell_declared":
+            return (yield)
+        if node not in self.opened and fixturedef.scope == "function":
+            value = yield from self._open_for_user(fixturedef, request)
+        else:
+            # A client that outlives the test runs before the per-test database
+            # is chosen. Opening here would read the wrong one.
+            value = yield
+        if node in self.watched and request.fixturename in self._targets(node):
+            self._watch(node, request.fixturename, value)
+        return value
+
+    def _open_for_user(self, fixturedef, request):
+        """Open just before the first fixture of this test that uses the app."""
         item = request._pyfuncitem
         node = item.nodeid
-        required = self.waiting.get(node)
-        if required is None or node in self.opened or request.fixturename == "_redcell_declared":
-            return (yield)
-
-        # A session-scoped app can be ready before a per-test database switch.
-        # Wait for a consumer, or the trailing fixture just before the test.
-        methods = self.jobs[node]["wiring"]["methods"]
-        targets = {spec["fixture"] for spec in methods.values()}
+        required = self.waiting[node]
+        targets = self._targets(node)
         if not _uses_application(item, fixturedef, targets):
             return (yield)
 
@@ -297,6 +351,7 @@ class _Tracker:
 
     @pytest.hookimpl(tryfirst=True)
     def pytest_runtest_teardown(self, item):
+        self.unwatch(item.nodeid)
         session = self.live.pop(item.nodeid, None)
         if session is not None:
             session.before_cleanup()
