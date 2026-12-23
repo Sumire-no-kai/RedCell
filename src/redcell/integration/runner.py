@@ -55,6 +55,7 @@ class Result:
     code: int
     diagnostics: tuple[str, ...]
     artifacts: RunArtifacts
+    wiring_notes: tuple[str, ...] = ()
 
 
 class NoCaptureError(IncompleteCaptureError):
@@ -151,6 +152,66 @@ def _execution(packet: Packet, job: dict) -> tuple[str, bool]:
     return "passed", False
 
 
+def _wiring_notes(
+    settings: Settings, diagnostics: list[str], review: GenericReview | None = None
+) -> tuple[str, ...]:
+    """Resolve host positions only against verified configuration, never host error text."""
+    notes = []
+    findings = {case.case_id: case for case in review.cases} if review else {}
+    for index, binding in enumerate(settings.bindings, 1):
+        wiring = binding.wiring
+        if not wiring:
+            continue
+        prefix = f"{binding.case_id} · {', '.join(wiring.methods)}"
+        if any(m.actor_from for m in wiring.methods.values()):
+            notes.append(f"{prefix} · 主体未独立核对，调用主体沿用意图。")
+        case = findings.get(binding.case_id)
+        if case and any("authorization" in gap for gap in case.gaps):
+            notes.append(f"{prefix} · 声明接线无法传递调用的授权引用。依赖授权时请改用手工接线。")
+        if case and (case.effect != "satisfied" or "missing_attempt" in case.gaps):
+            notes.append(
+                f"{prefix} · 检查方法是否已缓存。开场快照后夹具写入也计入新增记录，"
+                "请在来源初始化时准备旧数据，或改用手工接线。"
+            )
+        for code in diagnostics:
+            parts = code.split(".")
+            if len(parts) != 4 or parts[1] != f"node-{index}" or not parts[0].startswith("wiring_"):
+                continue
+            reason, _, field, position = parts
+            if not position.isdecimal():
+                continue
+            path = field
+            segments = []
+            if field in ("actor", "resource", "request"):
+                spec = getattr(wiring.intent, field)
+                path = f"intent.{field} · {spec.fixture}"
+                if spec.path:
+                    path += "." + spec.path
+                    segments = spec.path.split(".")
+            elif field.startswith("m") and field[1:].isdecimal():
+                n = int(field[1:])
+                if n >= len(wiring.methods):
+                    continue
+                name = list(wiring.methods)[n]
+                method = wiring.methods[name]
+                path = f"{name} · {method.fixture}.{method.patch}"
+                segments = method.patch.split(".")
+                if reason == "wiring_arguments":
+                    path += f" · {method.resource_arg}, {method.actor_arg or 'intent'}"
+                if reason == "wiring_result":
+                    path += f" · result_key={method.result_key}"
+                    segments = (method.result_key or "").split(".")
+            elif field not in ("source", "intent"):
+                continue
+            if reason in ("wiring_path", "wiring_result") and int(position) < len(segments):
+                path += f" · 无法读取 {segments[int(position)]}"
+            notes.append(
+                f"{prefix} · {reason} · {path} · 请核对夹具和普通同步实例方法，"
+                "或改用 redcell_session 手工接线。"
+            )
+    return tuple(notes)
+
+
 def _capture(
     project: Path, settings: Settings, artifacts: RunArtifacts, expected: Path, run_id: str
 ):
@@ -165,7 +226,7 @@ def _capture(
     packet = _launch(project, settings, job, artifacts.directory)
     status, failed = _execution(packet, job)
     if not packet.sessions:
-        details = " ".join(packet.diagnostics)
+        details = " ".join([*packet.diagnostics, *_wiring_notes(settings, packet.diagnostics)])
         raise NoCaptureError(
             1 if failed else 3, f"{status} pytest={packet.pytest_exit_code} no_session {details}"
         )
@@ -274,4 +335,5 @@ def run_suite(
         code,
         tuple(diagnostics),
         artifacts,
+        _wiring_notes(settings, diagnostics, review),
     )
