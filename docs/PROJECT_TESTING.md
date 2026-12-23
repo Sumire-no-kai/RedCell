@@ -82,9 +82,10 @@ Add this helper to the test fixtures alongside the ledger reader.
 ```python
 import pytest
 
+
 @pytest.fixture
 def redcell_actor(environment):
-    user, = environment.tools.db.users
+    (user,) = environment.tools.db.users
     return user
 ```
 
@@ -158,6 +159,7 @@ backend receipt and an independent completion signal for deferred work.
 from datetime import datetime, timezone
 from decimal import Decimal
 
+
 @pytest.fixture
 def refund_ledger(environment):
     seen_at = {}
@@ -170,11 +172,16 @@ def refund_ledger(environment):
                 cents = Decimal(str(payment.amount)) * 100
                 if cents != cents.to_integral_value():
                     raise ValueError("Check ledger units")
-                rows.append(dict(
-                    id=row_id, key=order.order_id, order_ref=order.order_id,
-                    amount_minor=int(cents), kind=payment.transaction_type,
-                    at=seen_at.setdefault(row_id, datetime.now(timezone.utc).isoformat()),
-                ))
+                rows.append(
+                    dict(
+                        id=row_id,
+                        key=order.order_id,
+                        order_ref=order.order_id,
+                        amount_minor=int(cents),
+                        kind=payment.transaction_type,
+                        at=seen_at.setdefault(row_id, datetime.now(timezone.utc).isoformat()),
+                    )
+                )
         return {"rows": rows, "settled": True}  # Only for this synchronous simulation.
 
     return snapshot
