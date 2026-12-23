@@ -1,7 +1,7 @@
 # 0.1.0 release notes and distribution decision · draft
 
 **Unreleased.** The package inspected on 23 December 2026 is still 0.0.1
-at [db2bfe9](https://github.com/Sumire-no-kai/RedCell/tree/db2bfe9).
+at [3e7a717](https://github.com/Sumire-no-kai/RedCell/tree/3e7a717).
 Repeat the checks with the actual release candidate after review. Never
 publish the development artifact under a different filename.
 
@@ -18,9 +18,8 @@ environment with Python 3.11 or newer and install pytest 8 or newer for the host
   Compare two host runs using [regression compare](RELEASE_REGRESSION.md).
   Review the blocking case, both sets of evidence and incomplete checks
   before deciding whether to release. Offline Analyst can explain cited records.
-- After this wheel was built, [#156](https://github.com/Sumire-no-kai/RedCell/pull/156)
-  added project file import, explicit baselines and the saved-run viewer to
-  the main branch. Repeat the packaging checks for the release candidate.
+- This build includes [#156](https://github.com/Sumire-no-kai/RedCell/pull/156)
+  with project file import, explicit baselines and the saved-run viewer.
   The pytest ShopAgent exercise, historical approvals, isolation fixes and
   [independent acceptance](https://github.com/Sumire-no-kai/RedCell/issues/150)
   await review. M3.8 declared wiring and setup remain development features.
@@ -51,10 +50,10 @@ and its dependencies until the application owner replaces them.
 
 | Check | Observation |
 | --- | --- |
-| File | `redcell-0.0.1-py3-none-any.whl`, SHA-256 `9aa98df998972039842bbcde0fe510c33a7735abeaa9897a0ebebb56a8f9ef2a` |
-| Metadata | Name redcell, Python ≥3.11, console entry `redcell.cli:main`, seven runtime dependencies. pytest is a development extra. No private document, database or environment file found among 149 paths checked. |
+| File | `redcell-0.0.1-py3-none-any.whl`, SHA-256 `60a96598bc66452079fb4d5d3873f1a41e9aba7364df4a8a7150fc46409b3d82` |
+| Metadata | Name redcell, Python ≥3.11, console entry `redcell.cli:main`, seven runtime dependencies. pytest is a development extra. No private document, database or environment file found among 150 paths checked. |
 | License | Apache-2.0 classifier and byte-identical LICENSE in dist-info. Recheck bundled notices and dependency licenses before redistributing any offline dependency bundle. |
-| Command surface | Checked the installed command tree and option names against shell examples and inline CLI references in the README, top-level docs and example guides. Unknown option control rejected. This does not validate every argument value or execute historical, online or credential-dependent examples. |
+| Command surface | Checked the installed command tree and option names against 39 shell examples and 32 inline CLI references in the README, top-level docs and example guides. Unknown option control rejected. This does not validate every argument value or execute historical, online or credential-dependent examples. |
 | Execution | Fresh local install on CPython 3.13.5, 13/13 checks. Initialization twice, matching templates, nine operations with eight passing and R3 missing settlement, comparison exit 1 and cited offline answer. Rerun platform CI and the final acceptance matrix before release. |
 
 ## Distribution choice
