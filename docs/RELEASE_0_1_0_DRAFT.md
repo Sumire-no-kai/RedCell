@@ -1,7 +1,7 @@
 # 0.1.0 release notes and distribution decision · draft
 
-**Unreleased.** The package inspected on 23 December 2026 is still 0.0.1
-at [3e7a717](https://github.com/Sumire-no-kai/RedCell/tree/3e7a717).
+**Unreleased.** The package inspected on 26 December 2026 is still 0.0.1
+at [2a5980a](https://github.com/Sumire-no-kai/RedCell/tree/2a5980a09d9a6848b47f2de594266fdd714438af).
 Repeat the checks with the actual release candidate after review. Never
 publish the development artifact under a different filename.
 
@@ -14,17 +14,19 @@ or [connect an existing pytest project](PROJECT_TESTING.md). Use a separate
 environment with Python 3.11 or newer and install pytest 8 or newer for the host.
 
 - On this snapshot, initialize a project, check configuration, capture a
-  manually wired test, review expected effects and keep the local evidence.
+  manually wired test or declare a fixture method, then review expected
+  effects and keep the local evidence.
   Compare two host runs using [regression compare](RELEASE_REGRESSION.md).
   Review the blocking case, both sets of evidence and incomplete checks
   before deciding whether to release. Offline Analyst can explain cited records.
-- This build includes [#156](https://github.com/Sumire-no-kai/RedCell/pull/156)
-  with project file import, explicit baselines and the saved-run viewer.
-  Since this snapshot, master has gained historical approvals, the pytest
-  ShopAgent exercise, per-test grant isolation and [offline acceptance](M3_7_ACCEPTANCE.md).
-  Verify the [cleanup fix](https://github.com/Sumire-no-kai/RedCell/pull/166)
-  before release. A fixture can clear a forbidden write before observation
-  ends. M3.8 declared wiring and setup remain development features.
+- This build includes [project import, historical approvals, isolated grants
+  and ShopAgent](M3_7_ACCEPTANCE.md). The [setup guide and declared
+  wiring](M3_8_ACCEPTANCE.md) are on master through #169. The wizard prints
+  suggestions. Review the method, user, resource and evidence sources.
+- [Cleanup capture](https://github.com/Sumire-no-kai/RedCell/pull/166)
+  retains writes already observed before cleanup. A changed row can leave
+  evidence incomplete. Prefer append-only records. Calls outside the selected
+  path and writes before capture can still escape observation.
 - No production probing, automatic verification from transcripts, general
   framework interception or proof of all tool coverage. The host runs its
   own fixtures and tests. Disable external side effects. A missing decision
@@ -41,6 +43,26 @@ templates before copying changes. Run doctor and a controlled test again.
 Review incompatible versions or changed rules before collecting a new
 baseline. Never relabel an old observation to force a comparison.
 
+### Compatibility observed on 26 December
+
+Both wheels report 0.0.1. Keep the digest alongside each artifact. The older
+wheel was `60a96598bc66452079fb4d5d3873f1a41e9aba7364df4a8a7150fc46409b3d82`.
+We ran its own manual refund configuration against a disposable host.
+
+| Step | Observed result |
+| --- | --- |
+| Old package and original baseline | Comparison passed (0), alignment version 10. |
+| New package, unchanged configuration | Doctor and viewing the old report passed (0). Direct comparison against that manifest **did not pass** (4). Version 15 requires recapture. |
+| New package on both revisions | Rerunning the original host and selecting the new baseline gave 0 for the unchanged case. A duplicate posting gave 1. |
+| Restore the old wheel | The original baseline compared again (0). Its bytes, plan, configuration and adapter matched their pre-upgrade hashes. |
+| Remove test integration and uninstall | Ordinary pytest passed before and after uninstall. The CLI and Python import were gone. |
+
+A direct comparison across these alignment versions remains **unmet**.
+Version 10 cannot attest to the later capture rules. Use the new package to
+run the old application first, retain its new manifest, then test the candidate
+against that manifest. If the old revision cannot run, retain the original
+report as historical evidence and mark the pair incomparable.
+
 To roll back, switch to the previous environment and restore the matching
 adapters and configuration. To leave, remove the test-only wrappers and
 fixtures you introduced, check ordinary pytest, and uninstall the distribution
@@ -52,11 +74,17 @@ and its dependencies until the application owner replaces them.
 
 | Check | Observation |
 | --- | --- |
-| File | `redcell-0.0.1-py3-none-any.whl`, SHA-256 `60a96598bc66452079fb4d5d3873f1a41e9aba7364df4a8a7150fc46409b3d82` |
-| Metadata | Name redcell, Python ≥3.11, console entry `redcell.cli:main`, seven runtime dependencies. pytest is a development extra. No private document, database or environment file found among 150 paths checked. |
+| File | `redcell-0.0.1-py3-none-any.whl`, SHA-256 `fced22992d1074037e78df0aca5a16704ebf1e5dd514ef782fc05ee4bc2a01f6` |
+| Metadata | Name redcell, Python ≥3.11, console entry `redcell.cli:main`, seven runtime dependencies. pytest is a development extra. No private document, database or environment file found among 155 archive entries checked. |
 | License | Apache-2.0 classifier and byte-identical LICENSE in dist-info. Recheck bundled notices and dependency licenses before redistributing any offline dependency bundle. |
-| Command surface | Checked the installed command tree and option names against 39 shell examples and 32 inline CLI references in the README, top-level docs and example guides. Unknown option control rejected. This does not validate every argument value or execute historical, online or credential-dependent examples. |
-| Execution | Fresh local install on CPython 3.13.5, 13/13 checks. Initialization twice, matching templates, nine operations with eight passing and R3 missing settlement, comparison exit 1 and cited offline answer. Rerun platform CI and the final acceptance matrix before release. |
+| Command surface | Checked the installed command tree and option names against 47 shell examples and 45 inline CLI references in the README, top-level docs and example guides. Unknown option control rejected. This does not validate every argument value or execute historical, online or credential-dependent examples. |
+| Execution | CPython 3.13.5 on macOS. Both the explicit and default working directories passed 24/24 installation checks. The network-denied installed selection passed 1,168 tests under pytest 9.2.0, including 767 integration tests. One test requiring a loopback listener was outside the selection. Rerun platform CI and the final acceptance matrix before release. |
+
+The [retail check](M3_8_ACCEPTANCE.md) used pytest 9.1.1 in the host. All
+19 original tests passed. Manual and declared capture agreed on exit 0 for
+the first case and exit 3 for the pair. Two attempts and one write did not
+prove attempt order. These results establish neither incremental detection
+over strong direct assertions nor first-time setup time.
 
 ## Distribution choice
 
