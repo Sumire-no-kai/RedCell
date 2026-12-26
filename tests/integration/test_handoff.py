@@ -96,3 +96,38 @@ def test_t24_offline_analysis_preserves_frozen_comparison(tmp_path, monkeypatch)
         record = json.loads(out.read_bytes())
         assert record["inputs_unchanged"] and record["provider"] == "fixed-lookup"
         assert record["citations"] and hashes() == before
+
+
+@pytest.mark.parametrize(
+    "mode,code,title",
+    [
+        ("normal", 0, "No regression observed"),
+        ("failure", 1, "Candidate run failed"),
+        ("unknown", 3, "Candidate run incomplete"),
+        ("skipped", 3, "Candidate run incomplete"),
+    ],
+)
+def test_comparison_includes_candidate_execution(tmp_path, monkeypatch, mode, code, title):
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path, "allow")
+    invoke("test")
+    (baseline,) = manifests()
+    host = Path("test_host.py")
+    source = host.read_text()
+    if mode == "failure":
+        source += '    raise AssertionError("PRIVATE-failure")\n'
+    if mode == "skipped":
+        source += '    pytest.skip("PRIVATE-skip")\n'
+    if mode == "unknown":
+        source += '    asyncio.run(wrapped("undeclared", order))\n'
+    host.write_text(source)
+    invoke("test", "--baseline", baseline, "--change", "host test", code=code)
+    folder = next(p for p in manifests() if p != baseline).parent / "refund"
+    page = (folder / "comparison.html").read_text()
+    assert f"<title>{title}" in page and f"<h1>{title}</h1>" in page
+    assert "PRIVATE" not in page
+    if code:
+        assert "../report.html" in page
+        assert f"exits {code}" in page
+    evidence = json.loads((folder / "comparison.json").read_text())
+    assert evidence["verdict"] == ("incomplete" if mode == "unknown" else "no_regression_observed")
