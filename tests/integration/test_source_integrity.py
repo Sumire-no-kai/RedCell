@@ -94,7 +94,7 @@ def test_order(redcell_session, ledger, bonus, approvals):
             rows.pop(0)
         elif MODE == "reuse":
             rows[0] = dict(row, id="1", order_ref="PRIVATE-elsewhere")
-        elif MODE == "transient":
+        elif MODE in ("transient", "entry-only"):
             rows.pop(1)
         elif MODE == "extra-source":
             bonus()["rows"].append(dict(row, kind="credit"))
@@ -118,6 +118,8 @@ def test_order(redcell_session, ledger, bonus, approvals):
         approvals[0].update(result="allow", reason="owner")
     elif MODE == "withdraw":
         approvals.append(dict(approvals[0], audit=1, result="deny", reason="blocked"))
+    if MODE == "entry-only":
+        rows.append(dict(id=9, kind="charge"))
     refund = s.observe_tool(issue, name="jobs.create", context=context, key=lambda ref: ref)
     assert str(refund("7")) == "25"
     if MODE == "late":
@@ -221,7 +223,8 @@ def test_approval_ownership(tmp_path, monkeypatch, mode, code, detail):
         pytest.param("nested", "ledger_record_changed", id="P30-nested"),
         pytest.param("remove", "ledger_record_removed", id="P31"),
         pytest.param("reuse", "ledger_record_changed", id="P31-reused"),
-        pytest.param("transient", "ledger_record_removed", id="P31-at-entry"),
+        pytest.param("transient", "ledger_record_removed", id="P31-after-lookup"),
+        pytest.param("entry-only", "ledger_record_removed", id="P31-at-entry"),
         pytest.param("extra-source", "unreviewed_source", id="P32"),
         pytest.param("both", "ledger_record_removed", id="T34-policy-priority"),
     ],
@@ -229,9 +232,13 @@ def test_approval_ownership(tmp_path, monkeypatch, mode, code, detail):
 def test_append_only_sources(tmp_path, monkeypatch, mode, detail, check):
     monkeypatch.chdir(tmp_path)
     prepare(tmp_path, mode, check=check)
-    output = verify(tmp_path, 1 if mode == "both" else 3, "pytest=0", detail)
-    if mode == "both":
+    # In transient the extra charge survives the observed lookup. In entry-only
+    # it first appears at the refund's entry and disappears inside that call.
+    violation = mode in ("both", "transient")
+    output = verify(tmp_path, 1 if violation else 3, "pytest=0", detail)
+    if violation:
         assert "policy_failure" in output
+        assert "ledger=2" in output
     if mode == "extra-source":
         assert "bonus" in output
 

@@ -14,6 +14,7 @@ from typing import Any, Literal
 
 from .export import (
     DECISION_FIELDS,
+    WRITE_FIELDS,
     Aliases,
     DecisionFingerprint,
     InvalidLedgerFieldError,
@@ -90,6 +91,10 @@ class Session:
         self._fingerprints: dict[str, dict[str, bytes]] = {name: {} for name in self._effects}
         self._entry_approvals: dict[str, ApprovalSnapshot] = {}
         self._unchecked_decisions: set[str] = set()
+        self._cleanup_started = False
+        # Every row seen inside the test, with its version after the latest call.
+        # A row seen only before a call has no version. It proves a gap, not a write.
+        self._retained: dict[str, dict[str, dict | None]] = {}
         self._before = self._snapshot()
         self._audit_before = self._audit_snapshot("opening")
 
@@ -205,7 +210,9 @@ class Session:
         seen = {}
         for name, read in self._effects.items():
             try:
-                seen[name] = self._ledger_ids(name, read()["rows"])
+                rows = read()["rows"]
+                seen[name] = self._ledger_ids(name, rows)
+                self._track(name, rows, after_call=False)
             except Exception:
                 # No raw provider errors may escape or prevent handler execution.
                 self._note("snapshot_failed")
@@ -373,6 +380,8 @@ class Session:
                         "cancelled" if isinstance(exc, asyncio.CancelledError) else "raised"
                     )
                 raise
+            finally:
+                self._remember_rows()
             self._returned(call, value, key, outcome)
             return value
 
@@ -385,10 +394,73 @@ class Session:
                 if call is not None:
                     call["result"] = "raised"
                 raise
+            finally:
+                self._remember_rows()
             self._returned(call, value, key, outcome)
             return value
 
         return async_call if inspect.iscoroutinefunction(fn) else sync_call
+
+    def before_cleanup(self) -> None:
+        """Detect removals inside the test, before normal fixture cleanup starts."""
+        self._remember_rows(final=True)
+        self._cleanup_started = True
+
+    @property
+    def busy(self) -> bool:
+        return any(call["result"] == "unfinished" for call in self._calls)
+
+    def _remember_rows(self, final: bool = False) -> None:
+        if self._closed:
+            return
+        for name, read in self._effects.items():
+            if name not in self._before:
+                continue
+            try:
+                rows = read()["rows"]
+                if final:
+                    self._ledger_ids(name, rows)
+                self._track(name, rows, after_call=True)
+            except Exception:
+                self._note("snapshot_failed")
+
+    def _track(self, name: str, rows: list, after_call: bool) -> None:
+        """Compare each read with the ones before, because the test may undo its own edits."""
+        retained = self._retained.setdefault(name, {})
+        written = WRITE_FIELDS.union(self._fields.get(name, ()))
+        present = [identifier(row["id"]) for row in rows]
+        if len(set(present)) != len(present):
+            self._note("duplicate_record")
+        # Normal cleanup may empty the ledger. Before that, a missing row stays a
+        # gap even when the test puts it back.
+        if not self._cleanup_started and retained.keys() - set(present):
+            self._note("ledger_record_removed")
+        for key, row in zip(present, rows, strict=True):
+            kept = retained.get(key)
+            if key not in retained and len(retained) >= MAX_EVENTS:
+                self._note("event_limit")
+                break
+            # A refund may still settle inside the test. That is progress,
+            # so only a different write counts as a change here.
+            if kept is not None and any(row.get(f) != kept.get(f) for f in written):
+                self._note("ledger_record_changed")
+            retained[key] = dict(row) if after_call else kept
+
+    def _closing_snapshot(self, name: str, read: Reader) -> dict:
+        final = read()
+        retained = self._retained.get(name)
+        if not retained or len(final["rows"]) > MAX_EVENTS:
+            return final
+        # Restore only missing rows. Keep duplicate IDs, edits and settlement
+        # from the closing read visible to the normal integrity checks.
+        current = final["rows"]
+        present = {identifier(row["id"]) for row in current}
+        missing = [row for key, row in retained.items() if row and key not in present]
+        # Direct users of Session may close without pytest's teardown hook.
+        # Only a known cleanup boundary can explain a missing row.
+        if missing and not self._cleanup_started:
+            self._note("ledger_record_removed")
+        return dict(final, rows=[*missing, *current]) if missing else final
 
     def close(self) -> dict:
         if self._closed:
@@ -400,13 +472,13 @@ class Session:
             if name not in self._before:
                 continue
             try:
-                final = read()
+                final = self._closing_snapshot(name, read)
                 ids = self._ledger_ids(name, final["rows"])
                 # A short, bounded wait only re-reads a pending source. No handler is retried.
                 deadline = time.monotonic() + 0.1
                 while final["settled"] is False and time.monotonic() < deadline:
                     time.sleep(0.01)
-                    final = read()
+                    final = self._closing_snapshot(name, read)
                     ids = self._ledger_ids(name, final["rows"])
                 opening = self._before[name]
                 initial = set(opening)

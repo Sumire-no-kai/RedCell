@@ -2,13 +2,14 @@
 
 import hashlib
 import json
+import keyword
 import os
 import re
 import tomllib
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field, StrictInt, ValidationError
+from pydantic import AfterValidator, Field, StrictInt, ValidationError, model_validator
 
 from redcell._base import RedCellModel
 from redcell.integration.artifacts import bounded
@@ -22,10 +23,62 @@ class Host(RedCellModel):
     timeout_seconds: Annotated[StrictInt, Field(gt=0, le=3600)] = 60
 
 
+def _public(value: str) -> str:
+    if not value.isidentifier() or value.startswith("_") or keyword.iskeyword(value):
+        raise ValueError("Expected a public identifier")
+    return value
+
+
+def _path(value: str) -> str:
+    for segment in value.split("."):
+        _public(segment)
+    return value
+
+
+PublicName = Annotated[str, AfterValidator(_public)]
+StoredPath = Annotated[str, AfterValidator(_path)]
+
+
+class FixtureValue(RedCellModel):
+    fixture: PublicName
+    path: StoredPath | None = None
+
+
+class NamedValue(FixtureValue):
+    name: Identifier
+
+
+class IntentWiring(RedCellModel):
+    actor: NamedValue
+    resource: NamedValue
+    request: FixtureValue
+
+
+class MethodWiring(RedCellModel):
+    fixture: PublicName
+    patch: StoredPath
+    resource_arg: PublicName
+    actor_arg: PublicName | None = None
+    actor_from: Literal["intent"] | None = None
+    result_key: StoredPath | None = None
+
+    @model_validator(mode="after")
+    def caller(self) -> "MethodWiring":
+        if (self.actor_arg is None) == (self.actor_from is None):
+            raise ValueError("Choose either actor_arg or actor_from")
+        return self
+
+
+class Wiring(RedCellModel):
+    intent: IntentWiring
+    methods: dict[Identifier, MethodWiring] = Field(min_length=1)
+
+
 class Binding(RedCellModel):
     suite: Identifier
     case_id: Identifier
     test: str
+    wiring: Wiring | None = None
 
 
 class SuiteSettings(RedCellModel):
@@ -69,6 +122,10 @@ class Settings(RedCellModel):
         if self.mode == "import":
             return None
         scope = self.model_dump(include={"bindings", "tools", "observe_only", "sources", "clock"})
+        # Preserve pre-wiring bytes, including clock=null and all other legacy defaults.
+        for binding in scope["bindings"]:
+            if binding["wiring"] is None:
+                del binding["wiring"]
         return hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
 
     def job(self, plan: Expectations, run_id: str) -> dict:
@@ -93,16 +150,29 @@ class Settings(RedCellModel):
             raise InvalidEvidenceError("Unknown bindings.case_id")
         if set(actions.values()).intersection(self.observe_only):
             raise InvalidEvidenceError("Expected action cannot be observe_only")
+        cases = {case.case_id: case for case in plan.cases}
+        bindings = []
+        for i, b in enumerate(self.bindings, 1):
+            entry = dict(test=b.test, case_id=b.case_id, node=f"node-{i}")
+            if b.wiring is not None:
+                case = cases[b.case_id]
+                if case.action not in {self.tools.get(name) for name in b.wiring.methods}:
+                    raise InvalidEvidenceError(f"{b.case_id} · wiring missing expected action")
+                inherits = any(m.actor_from for m in b.wiring.methods.values())
+                if inherits and (self.suites[0].check != "effects" or case.authorization != "none"):
+                    raise InvalidEvidenceError(
+                        f"{b.case_id} · actor_from requires effects + none · "
+                        "请用 actor_arg 或手工接线。"
+                    )
+                entry["wiring"] = b.wiring.model_dump(exclude_none=True)
+            bindings.append(entry)
         return dict(
             run_id=run_id,
             clock=self.clock.fixture if self.clock else None,
             sources={name: spec.model_dump() for name, spec in self.sources.items()},
             tools=list(self.tools),
             observe_only=list(self.observe_only),
-            bindings=[
-                dict(test=b.test, case_id=b.case_id, node=f"node-{i}")
-                for i, b in enumerate(self.bindings, 1)
-            ],
+            bindings=bindings,
         )
 
 
@@ -151,6 +221,8 @@ def _validate(project: Path, config: Settings) -> None:
             "sources",
         }:
             raise InvalidEvidenceError("Remove pytest settings and bindings in import mode")
+    elif not config.tools and any(b.wiring for b in config.bindings):
+        raise InvalidEvidenceError("wiring requires a configured action in tools")
     elif not config.pytest or not config.tools or not config.bindings:
         raise MissingInputError("Configure pytest.python, tools and bindings")
     reserved = Attributes.model_fields.keys() | {"id", "key", "resource", "order", "at"}
@@ -195,6 +267,18 @@ def _validate(project: Path, config: Settings) -> None:
         filename, _, node = b.test.partition("::")
         if not filename.endswith(".py") or not b.test.isprintable() or b.test.endswith("::"):
             raise InvalidEvidenceError(f"bindings.{i}.test · Invalid pytest node")
+        if b.wiring is not None:
+            if (
+                not node
+                or not all(p.isidentifier() for p in node.partition("[")[0].split("::"))
+                or ("[" in node and not node.endswith("]"))
+            ):
+                raise InvalidEvidenceError(f"bindings.{i}.test · wiring requires an exact node ID")
+            methods = b.wiring.methods
+            if methods.keys() - config.tools.keys() - config.observe_only.keys():
+                raise InvalidEvidenceError(f"bindings.{i}.wiring · unknown tool name")
+            if len({(m.fixture, m.patch) for m in methods.values()}) != len(methods):
+                raise InvalidEvidenceError(f"bindings.{i}.wiring · duplicate fixture and patch")
         if filename not in targets:
             check_path(filename)
         existing = targets.setdefault(filename, set())
@@ -228,7 +312,11 @@ def load(project: Path, python: Path | None = None) -> Settings:
         location = ".".join(
             str(k) if re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", str(k)) else "?" for k in error["loc"]
         )
-        reason = MissingInputError if error["type"] == "missing" else InvalidEvidenceError
+        reason = (
+            MissingInputError
+            if error["type"] == "missing" and "wiring" not in error["loc"]
+            else InvalidEvidenceError
+        )
         raise reason(f".redcell/config.toml · {location} · {error['type']}") from None
     except (tomllib.TOMLDecodeError, UnicodeError, RecursionError):
         raise InvalidEvidenceError("Invalid TOML in .redcell/config.toml") from None

@@ -81,6 +81,7 @@ def summary(result: Result) -> str:
                 f"{log.case_id} · 授权动作 {names} 未配置。请在 [tools] 或 [observe_only] "
                 "中声明该名称，或在授权读取函数中改名。"
             )
+    lines.extend(result.wiring_notes)
     lines.extend(note for note in result.diagnostics if note != "undeclared")
     return "\n".join(lines)
 
