@@ -35,6 +35,9 @@ class _Declarations:
     runtime_fixtures: set[str] = field(default_factory=set)
     imported: set[str] = field(default_factory=set)
     parameters: dict[str, set[str]] = field(default_factory=dict)
+    parametrized: set[str] = field(default_factory=set)
+    functions: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]] = field(default_factory=dict)
+    locations: dict[str, list[str]] = field(default_factory=dict)
     fixture_session: bool = False
     dynamic: bool = False
 
@@ -65,6 +68,11 @@ def _test_nodes(
     module: ast.Module | ast.ClassDef, declared: _Declarations, prefix: str = ""
 ) -> None:
     for item in module.body:
+        if isinstance(item, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+            isinstance(dec, ast.Call) and getattr(dec.func, "attr", None) == "parametrize"
+            for dec in item.decorator_list
+        ):
+            declared.parametrized.add(prefix + item.name)
         if isinstance(item, ast.ClassDef) and item.name.startswith("Test"):
             path = prefix + item.name + "::"
             if item.bases:
@@ -72,6 +80,7 @@ def _test_nodes(
             _test_nodes(item, declared, path)
         elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
             path = prefix + item.name
+            declared.functions.setdefault(path, []).append(item)
             if prefix.count("::") > 1 or not item.name.startswith("test"):
                 declared.runtime_tests.add(path)
             else:
@@ -88,6 +97,8 @@ def _declarations(project: Path, filename: str) -> _Declarations:
         if parent == project:
             break
     for path in files:
+        if path.is_symlink():
+            raise InvalidEvidenceError("Unexpected linked conftest.py")
         if not path.is_file():
             continue
         try:
@@ -125,6 +136,9 @@ def _declarations(project: Path, filename: str) -> _Declarations:
                             declared.runtime_fixtures.add(name)
                             continue
                         declared.fixtures.add(name)
+                        declared.locations.setdefault(name, []).append(
+                            f"{path.relative_to(project).as_posix()}:{fn.lineno}"
+                        )
                         declared.fixture_session |= _uses_session(fn)
     return declared
 

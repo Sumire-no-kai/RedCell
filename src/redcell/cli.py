@@ -218,14 +218,30 @@ def show(
 
 @app.command()
 def init(
+    ctx: typer.Context,
     directory: Annotated[
         Path, typer.Argument(help="Project folder. The starter files go into its .redcell folder.")
     ] = Path("."),
     example: Annotated[
         Example, typer.Option(help="Which bundled example to copy alongside the starter files.")
     ] = Example.SHOPAGENT,
+    setup: Annotated[
+        bool,
+        typer.Option("--setup", help="Print candidate wiring without writing or running tests."),
+    ] = False,
+    target: Annotated[
+        str | None, typer.Option(help="Project-relative pytest node ID for --setup.")
+    ] = None,
 ) -> None:
     """Create the starter files. Existing files are never overwritten."""
+    if setup or target is not None:
+        from redcell.integration.setup import setup_snippet
+
+        if not setup or ctx.get_parameter_source("example").name != "DEFAULT":
+            raise typer.BadParameter("Use --target with --setup, without --example.")
+        code, output = setup_snippet(directory, target)
+        typer.echo(output, err=bool(code))
+        raise typer.Exit(code)
     try:
         results = scaffold(directory, example)
     except TemplatesUnavailableError as exc:
