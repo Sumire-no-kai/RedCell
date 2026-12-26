@@ -157,6 +157,11 @@ def _wiring_notes(
 ) -> tuple[str, ...]:
     """Resolve host positions only against verified configuration, never host error text."""
     notes = []
+    if any(code.startswith("pytest_incompatible.") for code in diagnostics):
+        notes.append(
+            "当前 pytest 缺少声明式接线所需的夹具接口。"
+            "测试尚未开始，请检查宿主 pytest 版本或改用手工接线。"
+        )
     findings = {case.case_id: case for case in review.cases} if review else {}
     for index, binding in enumerate(settings.bindings, 1):
         wiring = binding.wiring
