@@ -8,11 +8,11 @@ meets the same business requirements.
 
 ## What you can use today
 
-**17 December 2026 · M3.6 is in progress.** A single development wheel passed
+**23 December 2026 · Release acceptance is open.** A single development wheel passed
 the [automated offline checks](M3_6_ACCEPTANCE.md) for A1–A7 and both Analyst
 entry points. The [v0.1 tracker](https://github.com/Sumire-no-kai/RedCell/issues/128)
 remains open for first-use observations and release decisions. [M3.7](https://github.com/Sumire-no-kai/RedCell/issues/150)
-comes before the release and has not been built yet.
+is on master through #160. See the [release draft](RELEASE_0_1_0_DRAFT.md) for scope and rollback.
 
 1. [Install from GitHub](../README.md#quick-start) and run `redcell init`. The
    [ShopAgent example](SHOPAGENT_GUARD.md) records approvals, delegation,
@@ -151,7 +151,8 @@ and points of failure with first-time users. This target awaits validation.
 | M3.4 · Installation | The package and starter files work outside a checkout. CI checks installation on Python 3.11 and 3.13. |
 | M3.5 · Reports and review | JSON and offline HTML, CI integration, export privacy checks and reviewed incident cases are in place. The access example demonstrates A6. |
 | M3.6 · Release acceptance | Automated checks passed for 0.0.1 at `6a700c8`. First-time user results, distribution and final 0.1.0 acceptance remain open. |
-| M3.7 · Easier onboarding | [pytest observation and file import](PROJECT_TESTING.md) are implemented. [Offline acceptance](M3_7_ACCEPTANCE.md) covers a third-party retail fixture and ShopAgent. Independent first use is unmeasured. Dedicated graph integration and log-only inputs remain outside this batch. |
+| M3.7 · Easier onboarding | [pytest observation and file import](PROJECT_TESTING.md) are on master with the ShopAgent exercise, historical approvals and per-test grants. [Offline acceptance](M3_7_ACCEPTANCE.md) covers a third-party retail fixture and ShopAgent. Independent first use is unmeasured. Dedicated graph integration and log-only inputs remain outside this batch. |
+| M3.8 · Planned | [#162](https://github.com/Sumire-no-kai/RedCell/issues/162) covers optional instance-method wiring and a read-only setup guide. Compare against the host's own tests and direct assertions. Count reader work and copied wiring separately. Additional readers and scope summaries await evidence. No general cost or detection advantage has been established. |
 
 The PyPI name `redcell` belongs to another project. Use the [pinned GitHub
 installation](../README.md#quick-start) until distribution is settled.
