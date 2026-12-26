@@ -24,6 +24,12 @@ payment path.
 | A reviewed plan and v3 observations | [Import files](#import-files-without-running-pytest) | Review the exported window without running application code |
 | Only a model transcript, tool log or HTTP response | Add a read-only ledger adapter and a reliable completion signal first | A success response alone cannot establish that money moved once |
 
+Declared wiring depends on pytest fixture internals. CI checks pytest 8.0.0
+and the latest stable release. If `pytest_incompatible` names an unavailable
+interface, RedCell exits 3 after collection, before fixture setup or test
+execution. Collection can still import host code. Check the host interpreter
+and plugins, or use manual wiring.
+
 Install a trusted local wheel and its dependencies in a separate environment.
 For an offline machine, point pip at a directory with the dependency wheels.
 Use the installed CLI on your PATH. Substitute your wheel and directory.
