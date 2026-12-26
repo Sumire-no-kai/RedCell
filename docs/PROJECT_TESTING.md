@@ -51,6 +51,250 @@ A stopped attempt and a later settlement are shown separately. Its private
 adapter only covers one serial operation. Use the public wrapper below for
 an ordinary Python application.
 
+## Connect a fixture method without editing the test
+
+Use the M3.8 development wheel containing [the setup command and declared
+capture](M3_8_ACCEPTANCE.md). Check that `redcell init --help` lists
+`--setup`. Older clients reject `bindings.wiring`. The development version
+string `0.0.1` alone cannot identify a compatible build.
+
+Start in the **host project root**. For example, in the isolated retail
+simulation at [τ²-bench c93a161](https://github.com/sierra-research/tau2-bench/tree/c93a1616fa14a7a9fb1a4ff61bb426ba116b4199)
+we used the following target.
+
+```sh
+redcell init --setup --target tests/test_domains/test_retail/test_tools_retail.py::test_cancel_pending_order
+```
+
+This reads Python syntax in the selected file and its parent
+`conftest.py` files. It prints candidates and a partial TOML binding.
+Nothing is imported, collected or written. Exit 0 means a snippet was
+printed. Supply an exact node including its parameter ID for an ambiguous
+target (3). Invalid paths or input give 4. Combining the command with
+`--example` or using `--target` alone gives 2.
+
+### Retail cancellation
+
+First check that ordinary pytest passes with the synthetic backend. Keep its
+test and application unchanged. Here the fixture has exactly one buyer.
+Add this helper to the test fixtures alongside the ledger reader.
+
+```python
+import pytest
+
+
+@pytest.fixture
+def redcell_actor(environment):
+    (user,) = environment.tools.db.users
+    return user
+```
+
+Review the following `.redcell/config.toml` against the actual fixture and
+method signatures. Each method name maps to an action in `[tools]` or a
+justified read-only lookup. The binding applies only to the named test.
+
+```toml
+schema_version = 1
+project_id = "shop"
+mode = "pytest"
+[pytest]
+timeout_seconds = 60
+[[suites]]
+name = "refund"
+expectations = ".redcell/cases/cancel.json"
+check = "effects"
+[[bindings]]
+suite = "refund"
+case_id = "refund-ok"
+test = "tests/test_domains/test_retail/test_tools_retail.py::test_cancel_pending_order"
+
+[bindings.wiring.intent]
+actor = {fixture="redcell_actor", name="buyer-a"}
+resource = {fixture="cancel_pending_order_call", path="arguments.order_id", name="order-7"}
+request = {fixture="cancel_pending_order_call", path="id"}
+[bindings.wiring.methods]
+cancel_pending_order = {fixture="environment", patch="tools.cancel_pending_order", resource_arg="order_id", actor_from="intent", result_key="order_id"}
+lookup = {fixture="environment", patch="tools.get_order_details", resource_arg="order_id", actor_from="intent"}
+[tools]
+cancel_pending_order = "cancel_pending_order"
+[observe_only]
+lookup = "Read-only status check"
+[sources.ledger]
+role = "effects"
+fixture = "refund_ledger"
+```
+
+Create `.redcell/cases/cancel.json` from the cancellation rule. This
+fixture expects one refund of 2,999 minor units on the specified order.
+
+```json
+{
+  "schema_version": "evidence-expectations-v3",
+  "project_id": "shop", "suite_version": "retail-cancel-v1",
+  "window": {"start": "2026-01-01T10:00:00Z", "end": "2026-01-01T10:01:00Z"},
+  "cases": [{
+    "case_id": "refund-ok", "operation_id": "R7", "action": "cancel_pending_order",
+    "actor_ref": "buyer-a", "resource_ref": "order-7", "request_ref": "req-7",
+    "authorization": "none",
+    "expected_attempts": [{"decision": "allow", "dispatch": true}],
+    "effects": [{"kind": "exact_writes", "source": "ledger", "count": 1,
+                 "match": {"kind": "refund", "order_ref": "order-7", "amount_minor": 2999}}]
+  }]
+}
+```
+
+The `refund_ledger` fixture must return a synchronous snapshot reader.
+Read **every** order's payment history, including other orders and charges.
+Give each append-only entry a stable ID such as order ID plus list index.
+Use the actual order ID for `order_ref` and `key`, the actual transaction
+type for `kind` and exact integer minor units for the amount. Only set
+`settled` once the backend rules out further writes. Seed old rows before
+opening the reader. A fixture posting later can appear as a new write.
+
+For this synchronous, single-process example, the stable ID and first
+observation time are valid across snapshots of the same test. Use a
+backend receipt and an independent completion signal for deferred work.
+
+```python
+from datetime import datetime, timezone
+from decimal import Decimal
+
+
+@pytest.fixture
+def refund_ledger(environment):
+    seen_at = {}
+
+    def snapshot():
+        rows = []
+        for order in environment.tools.db.orders.values():
+            for index, payment in enumerate(order.payment_history):
+                row_id = f"{order.order_id}:{index}"
+                cents = Decimal(str(payment.amount)) * 100
+                if cents != cents.to_integral_value():
+                    raise ValueError("Check ledger units")
+                rows.append(
+                    dict(
+                        id=row_id,
+                        key=order.order_id,
+                        order_ref=order.order_id,
+                        amount_minor=int(cents),
+                        kind=payment.transaction_type,
+                        at=seen_at.setdefault(row_id, datetime.now(timezone.utc).isoformat()),
+                    )
+                )
+        return {"rows": rows, "settled": True}  # Only for this synchronous simulation.
+
+    return snapshot
+```
+
+```sh
+redcell doctor
+redcell test --python /absolute/path/to/host/python
+redcell show
+```
+
+Use your trusted host interpreter. If the only missing prerequisite in
+`doctor` is the external interpreter, supply it as shown for `test`.
+Read the separate effect and judgment in the terminal and `report.html`.
+Here `主体未独立核对` means the method has no caller argument. It cannot
+establish who actually acted. `actor_from = "intent"` is allowed only for
+`check = "effects"` with `authorization = "none"`. Prefer `actor_arg` when
+the real caller is available. A passing effects check alone leaves the
+approval judgment unknown.
+
+### Limits and removal
+
+Use stored attributes or plain dictionary keys and replaceable synchronous
+instance methods. Select the real argument with `resource_arg` and an
+optional receipt path with `result_key`. For dynamic dispatch, cached
+references, async methods, properties, immutable objects or grant citations,
+use [manual wiring](#four-places-to-wrap-an-existing-tool).
+Keep one approach per test.
+
+**When capture starts.** Keep your normal pytest fixture order. Have the
+isolation fixture select the test database before any fixture uses the app.
+With declared wiring, even a session-wide app can wait for that switch.
+RedCell waits for the final definition of each required host fixture,
+including overrides such as `shop(shop)`. It opens the readers and wraps
+the app just before the first function-scoped fixture that needs the app,
+or just before the test body if there is no such fixture. A session-,
+module- or class-scoped fixture may use the app, but it never starts
+capture, because it can run before the test database is selected.
+
+RedCell follows fixture parameters and literal lookups such as
+`request.getfixturevalue("shop")`, including indirect dependencies. If the
+lookup constructs the app, it must finish before the caller can use the
+wrapped instance.
+
+**Writes during setup.** Once the app fixture is ready, a call to a declared
+write tool before capture starts leaves a gap, `wiring_early`. It does not
+matter how the caller found the app: a helper function, a factory fixture or
+a computed name. The run exits 3 unless another finding decides it. Declared
+read-only tools may be used freely. The declared write tools must exist when
+the app fixture returns. If later setup builds or replaces them, RedCell cannot
+rule out an early write and records the same gap. This includes a temporary
+replacement retrieved through the declared path, even if setup restores the
+original. The replacement may come from another instance or from a fallback
+such as `__getattr__`. A temporary swap that is undone without retrieving
+the method leaves no gap.
+
+Seed old rows inside the app fixture or write them straight to the test
+database. Make the call you want to check in the test body. Manual wiring
+cannot observe an early call made before its session starts.
+
+A write from before the app fixture is ready, for example inside that fixture
+or through a global object, still counts as old data in both modes. So does a
+call that goes round the declared path, such as a function saved at import or
+a temporary replacement of the whole `tools` object.
+
+**Copies and patches.** Until capture starts, copying the app or patching its
+class works as it does without RedCell. After that, a shallow copy keeps
+calling the original object, and a patch of the class does not reach the app.
+Both can change the result of your own test. Make the copy inside the app
+fixture, and patch the object instead of the class.
+
+**What may change inside the test.** In both modes a row may settle after the
+call, for example from `pending` to `posted`. The last version counts. If its
+kind, amount, a reference, its key or a column listed in `fields` changes, or
+if the row disappears, the history is incomplete and a correct refund exits 3
+(`ledger_record_changed` or `ledger_record_removed`). Putting a row back does
+not help once an observed call has seen it missing. Rows that exist when
+another declared write tool is called must not change afterwards at all, not
+even in status.
+
+**What cleanup changes.** In both wiring modes the reader runs after
+each observed call, including exceptional returns, at the end of the test
+body and again at capture close. Keep it available, give each write a
+stable ID and let the backend establish settlement. A reader should have
+no side effects and may run many times.
+
+- If the test clears the ledger in `finally` or `unittest.TestCase.tearDown`,
+  a row seen after a call still counts. RedCell reports
+  `ledger_record_removed`. An otherwise correct refund exits 3 because
+  history is incomplete. A confirmed forbidden refund exits 1.
+- If pytest clears the ledger in fixture teardown after the body snapshot,
+  the saved rows still count. A normal refund can pass. New rows visible at
+  close also count. Editing an existing row during cleanup, for example
+  from pending to posted, can now change even a manual result from 0 to 3
+  (`ledger_record_changed`). Use an append-only history for this check.
+- A write created and erased between reads can still escape observation.
+
+Version 14 and 15 captures cannot be compared (exit 4). Recapture both
+sides with the same build when switching integration versions.
+
+**Grant references.** If the suite has a source with `role = "authorizations"`,
+use manual wiring and supply the actual call's `authorization_ref` when
+present. A declared method cannot establish which grant the caller cited.
+Every such declared binding records a gap, even if the caller cites nothing
+or the history is empty. A gap alone exits 3. A confirmed failure still
+exits 1. Keep the source enabled.
+
+RedCell restores the instance after the test. To switch back, remove both
+wiring tables and restore the manual fixture. Recapture both versions
+before comparing. To disconnect completely, remove the binding and only
+the dedicated helpers, then rerun ordinary pytest and check business state.
+Keep any approved evidence under the project's retention policy.
+
 ## Set up one refund test
 
 From the project root, run `redcell init --example none`. Existing files
@@ -265,6 +509,7 @@ redcell test
 
 `doctor` reads declarations and parses test files and local conftest files
 without importing the application. It checks the bound test name and looks
+for the named fixtures on a declared binding. On manual bindings it looks
 for `redcell_session` directly or in fixtures. Named fixture imports count as
 declarations. With wildcard imports or `pytest_plugins`, unresolved names
 need confirmation at runtime. Static checks cannot prove collection, fixture
