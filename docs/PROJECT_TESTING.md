@@ -240,12 +240,18 @@ the method leaves no gap.
 
 Seed old rows inside the app fixture or write them straight to the test
 database. Make the call you want to check in the test body. Manual wiring
-cannot observe an early call made before its session starts.
+cannot observe an early call made before its session starts. Request
+`redcell_session` and install the wrapper in the first fixture that touches
+the app, before it can write. Prefer declared wiring when it fits.
 
 A write from before the app fixture is ready, for example inside that fixture
 or through a global object, still counts as old data in both modes. So does a
 call that goes round the declared path, such as a function saved at import or
-a temporary replacement of the whole `tools` object.
+a temporary replacement of the whole `tools` object. Other examples include
+taking the function from `vars(app)`, calling a class function directly
+while the instance has its own method, writing through another object
+sharing the ledger, or temporarily changing the class, `__class__`,
+`__getattr__` or `__getattribute__`. A pass cannot rule out those writes.
 
 **Copies and patches.** Until capture starts, copying the app or patching its
 class works as it does without RedCell. After that, a shallow copy keeps

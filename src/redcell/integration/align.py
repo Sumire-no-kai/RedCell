@@ -49,6 +49,7 @@ class Coverage(Window):
     unreviewed_sources: list[Identifier] = Field(default_factory=list)
     unchecked_fields: dict[Identifier, list[Identifier]] = Field(default_factory=dict)
     unmatched_fields: dict[Identifier, list[Identifier]] = Field(default_factory=dict)
+    numeric_text_fields: dict[Identifier, list[Identifier]] = Field(default_factory=dict)
     unchecked_decisions: list[Identifier] = Field(default_factory=list)
 
 
@@ -452,9 +453,16 @@ def _operation(
     for name, source in session.sources.items():
         sources[name] = _records(name, source, clock, joins, ids, coverage, offset)
         checked = set()
+        numeric = set()
         for rule in case.effects:
             if isinstance(rule, v3.ExactWrites) and rule.source == name:
                 checked.update(rule.match)
+                numeric.update(k for k, v in rule.match.items() if type(v) is int)
+        # The host masks registered IDs before projection. Never send the raw
+        # value to disambiguate it or replace an actual mismatch with a pass.
+        text = {k for row in source.rows for k, v in row.fields.items() if isinstance(v, str)}
+        if numeric & text:
+            coverage.numeric_text_fields[name] = sorted(numeric & text)
         exported = {k for row in sources[name]["records"] for k in row["attributes"]}
         if exported - checked:
             coverage.unmatched_fields[name] = sorted(exported - checked)

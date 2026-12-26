@@ -1,8 +1,8 @@
 """Render a host comparison report as one offline HTML page.
 
-The page shows fields of an ``evidence-comparison-v1`` report and nothing else, so it holds no data
-the JSON does not. It loads no resources and runs no script, and its content security policy
-forbids both. The same report and file name always give the same bytes. Each case row carries
+Standalone pages show the evidence comparison. Project pages may also include the suite exit
+code, since a host failure need not change the evidence. The page loads no resources and runs
+no script, and its content security policy forbids both. Each case row carries
 ``data-case``, ``data-change`` and ``data-blocks``, so the page can be checked against the JSON.
 """
 
@@ -54,7 +54,7 @@ _TEMPLATE = Environment(autoescape=True, trim_blocks=True, lstrip_blocks=True).f
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ verdict[0] }}: {{ r.project_id }}
+<title>{{ run_title or verdict[0] }}: {{ r.project_id }}
  {{ r.baseline.run_id }} to {{ r.candidate.run_id }}</title>
 <style>
 body { font: 15px/1.5 system-ui, sans-serif; color: #1d1d1f; margin: 2rem auto; max-width: 72rem;
@@ -88,8 +88,16 @@ summary { cursor: pointer; font-weight: 600; }
 </style>
 </head>
 <body data-verdict="{{ r.verdict.value }}">
+{% if run_title %}
+<section class="verdict {{ 'candidate_failure' if run_exit == 1 else 'incomplete' }}">
+<h1>{{ run_title }}</h1>
+<p><code>redcell test</code> exits {{ run_exit }} for this suite.
+See the <a href="../report.html">run report</a> for execution and coverage details.</p>
+</section>
+<h2>Evidence comparison only</h2>
+{% endif %}
 <section class="verdict {{ r.verdict.value }}">
-<h1>{{ verdict[0] }}</h1>
+{% if run_title %}<h3>{{ verdict[0] }}</h3>{% else %}<h1>{{ verdict[0] }}</h1>{% endif %}
 <p>{{ verdict[2] }} <code>regression compare</code> exits {{ verdict[1] }}
  (<code>{{ r.verdict.value }}</code>).</p>
 <p>Intended change: {{ r.intended_change }}</p>
@@ -206,7 +214,9 @@ def _row_order(case: CaseComparison) -> int:
     return 1 if case.change is CaseChange.INCOMPLETE else 2
 
 
-def render_comparison_html(report: EvidenceComparison, *, report_name: str) -> str:
+def render_comparison_html(
+    report: EvidenceComparison, *, report_name: str, run_exit: int | None = None
+) -> str:
     """Render ``report``. ``report_name`` is the file name the JSON report is saved under.
 
     Rows that block the release come first, then incomplete rows, then the rest, each in report
@@ -224,6 +234,8 @@ def render_comparison_html(report: EvidenceComparison, *, report_name: str) -> s
 
     return _TEMPLATE.render(
         r=report,
+        run_exit=run_exit,
+        run_title={1: "Candidate run failed", 3: "Candidate run incomplete"}.get(run_exit),
         verdict=VERDICTS[report.verdict],
         changes=CHANGES,
         counts={change: sum(c.change is change for c in report.cases) for change in CHANGES},
