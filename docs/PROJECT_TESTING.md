@@ -24,6 +24,12 @@ payment path.
 | A reviewed plan and v3 observations | [Import files](#import-files-without-running-pytest) | Review the exported window without running application code |
 | Only a model transcript, tool log or HTTP response | Add a read-only ledger adapter and a reliable completion signal first | A success response alone cannot establish that money moved once |
 
+Declared wiring depends on pytest fixture internals. CI checks pytest 8.0.0
+and the latest stable release. If `pytest_incompatible` names an unavailable
+interface, RedCell exits 3 after collection, before fixture setup or test
+execution. Collection can still import host code. Check the host interpreter
+and plugins, or use manual wiring.
+
 Install a trusted local wheel and its dependencies in a separate environment.
 For an offline machine, point pip at a directory with the dependency wheels.
 Use the installed CLI on your PATH. Substitute your wheel and directory.
@@ -240,12 +246,18 @@ the method leaves no gap.
 
 Seed old rows inside the app fixture or write them straight to the test
 database. Make the call you want to check in the test body. Manual wiring
-cannot observe an early call made before its session starts.
+cannot observe an early call made before its session starts. Request
+`redcell_session` and install the wrapper in the first fixture that touches
+the app, before it can write. Prefer declared wiring when it fits.
 
 A write from before the app fixture is ready, for example inside that fixture
 or through a global object, still counts as old data in both modes. So does a
 call that goes round the declared path, such as a function saved at import or
-a temporary replacement of the whole `tools` object.
+a temporary replacement of the whole `tools` object. Other examples include
+taking the function from `vars(app)`, calling a class function directly
+while the instance has its own method, writing through another object
+sharing the ledger, or temporarily changing the class, `__class__`,
+`__getattr__` or `__getattribute__`. A pass cannot rule out those writes.
 
 **Copies and patches.** Until capture starts, copying the app or patching its
 class works as it does without RedCell. After that, a shallow copy keeps

@@ -72,6 +72,12 @@ def summary(result: Result) -> str:
             lines.append(f"{name} · 未核对字段 {', '.join(fields)}")
         for name, fields in log.unmatched_fields.items():
             lines.append(f"{name} · 未核对字段 {', '.join(fields)} 已导出，但 match 未使用")
+        for name, fields in log.numeric_text_fields.items():
+            for field in fields:
+                lines.append(
+                    f"{name}.{field} · match 需要数字，实际导出文本。"
+                    "与已登记 ID 相同的值会先转成业务名称，请核对字段类型和 ID 映射。"
+                )
         if log.unchecked_decisions:
             lines.append(f"审批 · 未核对字段 {', '.join(log.unchecked_decisions)}")
         lines.extend(log.diagnostics)
