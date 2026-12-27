@@ -79,11 +79,15 @@ session does not have, or a source that does not exist is denied and audited bef
 Live mode reads `REDCELL_ANALYST_PROVIDER`, `REDCELL_ANALYST_BASE_URL`, `REDCELL_ANALYST_API_KEY`
 and `REDCELL_ANALYST_MODEL` from the environment or `.env`. It never uses another role's settings.
 Before any request it states which service and model will receive the questions and the evidence
-cards. It sends nothing unless you pass `--allow-send`. `--max-cost` sets a cost cap for each
-question. If you set
-it without all three `REDCELL_ANALYST_*_USD_PER_MTOK` rates, no request is sent. Each request
-resends a longer history and usually costs more than the last, so Analyst estimates the next
-request from that growth. It offers only `finish` when the cap leaves room for one more request,
+cards. It sends nothing unless you pass `--allow-send`. `--max-cost` sets a finite, non-negative
+USD budget for each question. Live mode needs all three `REDCELL_ANALYST_*_USD_PER_MTOK` rates
+when a budget is set. A zero budget allows fixed lookup, replay and a live provider with all
+three rates explicitly set to zero. A metered provider receives no request at zero budget.
+With a budget, missing usage from a metered provider stops the question with
+`cost_unverifiable` before another request or tool read.
+
+Each request resends a longer history and usually costs more than the last. Analyst uses that
+growth to estimate the next request. It offers only `finish` when the cap leaves room for one more request,
 and sends nothing when it leaves none. A finish that turns out dearer than estimated is kept and
 its cost is reported, so the total can exceed the cap by part of one request.
 Set `REDCELL_ANALYST_TOOL_CHOICE=auto` for a service that does not accept `required`. Analyst still

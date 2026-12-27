@@ -93,6 +93,8 @@ class _Model(BaseHTTPRequestHandler):
             ],
             "usage": {"prompt_tokens": 10000, "completion_tokens": 0, "total_tokens": 10000},
         }
+        if getattr(server, "omit_usage", False):
+            del reply["usage"]
         data = json.dumps(reply).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -210,6 +212,26 @@ def test_cost_cap_reaches_the_wire_as_a_finish_only_request(
     assert [s["tool"] for s in steps] == ["read_case", "read_evidence", "finish"]
     assert answer["usage"]["cost_usd"] == pytest.approx(0.03)
     assert answer["status"] == "answered"
+
+
+@pytest.mark.parametrize(
+    ("rate", "cap", "requests", "reason"),
+    [("1", "0", 0, "cost_limit"), ("1", "1", 1, "cost_unverifiable"), ("0", "0", 3, "finished")],
+)
+def test_metered_and_free_services_without_usage(
+    live, observations, tmp_path, monkeypatch, rate, cap, requests, reason
+):
+    live.omit_usage = True
+    for kind in ("INPUT", "OUTPUT", "CACHED_INPUT"):
+        monkeypatch.setenv(f"REDCELL_ANALYST_{kind}_USD_PER_MTOK", rate)
+    out = tmp_path / "session.json"
+    result = analyst(observations, "--max-cost", cap, "--question", "Why?", "--out", str(out))
+    assert len(live.requests) == requests
+    assert result.exit_code == (0 if reason == "finished" else 3), result.output
+    (answer,) = json.loads(out.read_bytes())["answers"]
+    assert answer["stop_reason"] == reason
+    assert len(answer["steps"]) == requests
+    assert all(step["usage_known"] is False for step in answer["steps"])
 
 
 def test_service_failure_stops_the_question_without_a_traceback(live, observations):

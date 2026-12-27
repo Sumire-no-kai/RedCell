@@ -371,6 +371,32 @@ def test_timeout_cancel_provider_error_and_cost_guards(runs):
     assert over.usage.cost_usd <= 0.01
 
 
+def test_zero_budget_stops_before_a_metered_request(runs):
+    provider = Policy(investigator, reports_cost=True, cost=0.01)
+    conv = conversation(runs["base-1"])
+    answer = run(conv, "Why?", provider, limits=Limits(max_cost_usd=0))
+    assert answer.stop_reason == "cost_limit"
+    assert provider.requests == conv.session_calls == answer.usage.model_calls == 0
+    assert not answer.steps and not conv.session.reads
+
+
+def test_missing_usage_stops_only_the_capped_question(runs):
+    class MissingUsage(Policy):
+        async def complete(self, messages, **options):
+            reply = await super().complete(messages, **options)
+            return reply.model_copy(update={"usage_known": False})
+
+    provider = MissingUsage(investigator, reports_cost=True)
+    conv = conversation(runs["base-1"])
+    answer = run(conv, "Why?", provider, limits=Limits(max_cost_usd=1))
+    assert provider.requests == 1
+    assert answer.stop_reason == answer.steps[0].outcome == "cost_unverifiable"
+    assert not answer.usage.usage_known and not answer.steps[0].usage_known
+    assert not conv.session.reads
+    follow_up = run(conv, "Try again", provider)
+    assert follow_up.status == "answered" and not follow_up.usage.usage_known
+
+
 def test_investigation_leaves_inputs_and_judgments_unchanged(runs):
     before = runs["base-1"].read_bytes()
     scope = open_run(PLAN, runs["base-1"], run_id="base-1")

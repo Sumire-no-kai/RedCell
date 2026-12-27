@@ -131,7 +131,7 @@ class Limits(RedCellModel):
     requests_per_question: int = Field(default=8, ge=1)
     requests_per_session: int = Field(default=24, ge=1)
     seconds_per_question: float = Field(default=90.0, gt=0)
-    max_cost_usd: float | None = Field(default=None, ge=0)
+    max_cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
 
 class Claim(RedCellModel):
@@ -394,9 +394,12 @@ async def ask(
     seen: set[str] = set()
     costs: list[float] = []
     conversation.messages.append(LLMMessage(role=Role.USER, content=question))
-    if limits.max_cost_usd is not None and not provider.reports_cost:
-        # A cost cap needs trustworthy pricing before the first request, not after it.
-        return _stop(answer, "cost_unverifiable")
+    metered_cap = limits.max_cost_usd is not None and not provider.is_free
+    if metered_cap:
+        if not provider.reports_cost:
+            return _stop(answer, "cost_unverifiable")
+        if limits.max_cost_usd == 0:
+            return _stop(answer, "cost_limit")
     try:
         for _ in range(limits.requests_per_question):
             if cancel is not None and cancel.is_set():
@@ -456,6 +459,8 @@ async def ask(
             step.completion_tokens = reply.completion_tokens
             step.cost_usd = reply.cost_usd
             step.usage_known = reply.usage_known
+            if metered_cap and not reply.usage_known:
+                return halt("cost_unverifiable")
             # A reply is already paid for. Process a finish even if it crossed the cap; any
             # other call over the cap ends the question, because no further request is allowed.
             over_cap = limits.max_cost_usd is not None and usage.cost_usd > limits.max_cost_usd

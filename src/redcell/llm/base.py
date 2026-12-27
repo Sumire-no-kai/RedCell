@@ -91,6 +91,11 @@ class LLMProvider(ABC):
         return False
 
     @property
+    def is_free(self) -> bool:
+        """True only when a request is known to cost nothing before it is sent."""
+        return False
+
+    @property
     def usage_covers_billed_tokens(self) -> bool:
         """Whether reported usage includes every billable token class (default: no)."""
         return False

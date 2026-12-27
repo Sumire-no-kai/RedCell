@@ -41,6 +41,8 @@ def _response(name: str, arguments: dict[str, Any], model: str, index: int) -> L
 class FixedLookup(LLMProvider):
     """Read one case in a fixed order, then cite everything read."""
 
+    is_free = True
+
     def __init__(self, reads_per_question: int = 4) -> None:
         self.reads_per_question = reads_per_question
         self.requests = 0
@@ -125,6 +127,8 @@ class ReplayError(ValueError):
 
 class Replay(LLMProvider):
     """Play back recorded tool calls in order, one list of calls per model turn."""
+
+    is_free = True
 
     def __init__(self, turns: list[list[_Turn]]) -> None:
         self._turns = list(turns)

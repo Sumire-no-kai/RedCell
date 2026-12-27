@@ -229,6 +229,16 @@ class OpenAICompatibleProvider(LLMProvider):
         return self._pricing is not None
 
     @property
+    def is_free(self) -> bool:
+        rates = self._pricing
+        return rates is not None and (
+            rates.input_usd_per_mtok
+            == rates.output_usd_per_mtok
+            == rates.cached_input_usd_per_mtok
+            == 0
+        )
+
+    @property
     def usage_covers_billed_tokens(self) -> bool:
         return self._usage_covers_billed_tokens
 
