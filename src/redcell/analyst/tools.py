@@ -7,6 +7,7 @@ in this session only. Denials, invalid calls and audit failures return no eviden
 reference.
 """
 
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -140,8 +141,11 @@ class Session:
     async def _handle(self, call: ToolCall, decision: Decision) -> None:
         args = SCHEMAS[call.name].model_validate(dict(call.arguments))
         if call.name == "list_cases":
+            kinds: dict[tuple[str, Side], list[str]] = defaultdict(list)
+            for case, side, kind in self.scope.cards:
+                kinds[case, side].append(kind)
             rows = [
-                {**row, "readable": {s: self.scope.kinds(row["case"], s) for s in self.scope.sides}}
+                {**row, "readable": {s: kinds[row["case"], s] for s in self.scope.sides}}
                 for row in self.scope.catalog
                 if args.judgment is None or args.judgment in {row.get(s) for s in self.scope.sides}
             ]

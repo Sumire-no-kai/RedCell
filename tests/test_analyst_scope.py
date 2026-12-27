@@ -236,3 +236,12 @@ def test_list_cases_filters_by_judgment_and_reports_readable_kinds(runs):
     assert [row["case"] for row in out["cases"]] == ["missing"]
     assert out["cases"][0]["readable"] == {"baseline": ["case"], "candidate": ["case"]}
     assert json.dumps(out)  # the observation is plain JSON for the model
+
+
+def test_list_cases_preserves_card_order_and_side_boundaries(runs):
+    scope = open_compare(runs["comparison"], baseline_observations=runs["base-1"])
+    out = call(Session(scope), "list_cases", {})
+    assert out["cases"] == [
+        {**row, "readable": {s: scope.kinds(row["case"], s) for s in scope.sides}}
+        for row in scope.catalog
+    ]

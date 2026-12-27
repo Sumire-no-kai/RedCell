@@ -81,7 +81,15 @@ def _provider(
             "Live mode needs REDCELL_ANALYST_PROVIDER, BASE_URL, API_KEY and MODEL.", err=True
         )
         raise typer.Exit(4) from exc
-    host = urlsplit(settings.base_url).netloc or settings.base_url
+    try:
+        endpoint = urlsplit(settings.base_url)
+        # Keep the port and IPv6 brackets, never the user information or query.
+        host = endpoint.netloc.rpartition("@")[2] if endpoint.hostname else None
+    except ValueError:
+        host = None
+    if not host:
+        typer.echo("Invalid REDCELL_ANALYST_BASE_URL.", err=True)
+        raise typer.Exit(4)
     typer.echo(DISCLOSURE.format(host=host, model=settings.model), err=True)
     if not allow_send:
         typer.echo("Nothing was sent. Add --allow-send to start the live session.", err=True)
@@ -155,8 +163,12 @@ def _investigate(
     max_cost: float | None,
 ) -> None:
     check_output_paths([*files.values(), replay], out)
+    try:
+        limits = Limits(max_cost_usd=max_cost)
+    except ValidationError as exc:
+        typer.echo("--max-cost must be a finite, non-negative amount.", err=True)
+        raise typer.Exit(4) from exc
     provider, model, tool_choice = _provider(mode, replay, allow_send)
-    limits = Limits(max_cost_usd=max_cost)
     session = Session(scope)
     conversation = Conversation.start(session)
     answers: list[Answer] = []
@@ -235,7 +247,7 @@ QuestionOption = Annotated[
 OutOption = Annotated[Path | None, typer.Option(help="Write the session record as JSON.")]
 MaxCost = Annotated[
     float | None,
-    typer.Option(help="Per-question cap: stop before a request could exceed this many US dollars."),
+    typer.Option(help="Per-question USD budget. Zero allows only explicitly free providers."),
 ]
 
 

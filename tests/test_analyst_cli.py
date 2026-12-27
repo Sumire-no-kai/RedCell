@@ -102,6 +102,17 @@ def test_fixed_lookup_answers_offline_and_writes_a_session_record(runs, tmp_path
     )
 
 
+@pytest.mark.parametrize("provider", ["fixed", "replay"])
+def test_zero_budget_keeps_offline_providers_available(runs, tmp_path, provider):
+    args = ["--provider", provider, "--max-cost", "0", "--question", "Why?"]
+    if provider == "replay":
+        script = tmp_path / "replay.json"
+        script.write_text('{"turns": [[{"tool": "finish", "arguments": {"claims": []}}]]}')
+        args.extend(["--replay", script])
+    result = analyst(*run_args(runs, *args))
+    assert result.exit_code == 0, result.output
+
+
 def test_questions_and_commands_from_standard_input(runs):
     stdin = "What happened to R3?\n/evidence S1 S99\n/exit\nNot asked\n"
     result = analyst(*run_args(runs), stdin=stdin)
@@ -221,6 +232,13 @@ def test_session_output_cannot_replace_an_input(runs, tmp_path, source):
     assert path.read_bytes() == before
 
 
+@pytest.mark.parametrize("amount", ["-1", "nan", "inf"])
+def test_invalid_cost_cap_is_a_configuration_error(runs, amount):
+    result = analyst(*run_args(runs, "--max-cost", amount, "--question", "x"))
+    assert result.exit_code == 4
+    assert "--max-cost" in result.output
+
+
 def test_live_mode_needs_configuration(runs, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     for key in [k for k in os.environ if k.startswith("REDCELL_ANALYST_")]:
@@ -230,15 +248,19 @@ def test_live_mode_needs_configuration(runs, tmp_path, monkeypatch):
     assert "REDCELL_ANALYST_PROVIDER" in result.output
 
 
-def test_live_mode_discloses_and_sends_nothing_without_consent(runs, tmp_path, monkeypatch):
+@pytest.mark.parametrize("userinfo", ["", "example-user@"])
+def test_live_mode_discloses_and_sends_nothing_without_consent(
+    runs, tmp_path, monkeypatch, userinfo
+):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("REDCELL_ANALYST_PROVIDER", "openai-compatible")
-    monkeypatch.setenv("REDCELL_ANALYST_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("REDCELL_ANALYST_BASE_URL", f"http://{userinfo}127.0.0.1:9/v1")
     monkeypatch.setenv("REDCELL_ANALYST_API_KEY", "test-not-a-key")
     monkeypatch.setenv("REDCELL_ANALYST_MODEL", "example-model")
     result = analyst(*run_args(runs, "--provider", "live", "--question", "x"))
     assert result.exit_code == 4
     assert "to 127.0.0.1:9 for model example-model" in result.output
+    assert "example-user" not in result.output
     assert "Nothing was sent" in result.output
     assert "test-not-a-key" not in result.output
 
