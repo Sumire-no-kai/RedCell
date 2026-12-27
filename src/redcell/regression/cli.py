@@ -12,6 +12,7 @@ from typing import Annotated
 import typer
 from pydantic import ValidationError
 
+from redcell.console import check_output_paths
 from redcell.regression._shop_records import _unique_object
 from redcell.regression.compare import (
     ComparisonVerdict,
@@ -149,15 +150,7 @@ def compare(
     if candidate_expectations or baseline_run_id or candidate_run_id or html:
         typer.echo("Host observation options require --expectations.", err=True)
         raise typer.Exit(4)
-    try:
-        inputs = {path.resolve() for path in (baseline, candidate, evidence_archive) if path}
-        clobbers_input = out is not None and out.resolve() in inputs
-    except (OSError, RuntimeError) as exc:
-        typer.echo("Cannot resolve the comparison paths.", err=True)
-        raise typer.Exit(4) from exc
-    if clobbers_input:
-        typer.echo("The report path must differ from input paths.", err=True)
-        raise typer.Exit(4)
+    check_output_paths((baseline, candidate, evidence_archive), out)
     if evidence_mode is EvidenceMode.MODEL and evidence_archive is None:
         typer.echo("Model evidence review requires an evidence archive.", err=True)
         raise typer.Exit(4)
@@ -220,16 +213,7 @@ def _compare_host_runs(
     if html is not None and out is None:
         typer.echo("--html needs --out: the page names the JSON report it shows.", err=True)
         raise typer.Exit(4)
-    paths = [baseline, candidate, expectations, candidate_expectations]
-    try:
-        inputs = {path.resolve() for path in paths if path}
-        outputs = [path.resolve() for path in (out, html) if path]
-    except (OSError, RuntimeError) as exc:
-        typer.echo("Cannot resolve the comparison paths.", err=True)
-        raise typer.Exit(4) from exc
-    if inputs & set(outputs) or len(set(outputs)) != len(outputs):
-        typer.echo("Each report path must differ from the input paths and each other.", err=True)
-        raise typer.Exit(4)
+    check_output_paths((baseline, candidate, expectations, candidate_expectations), out, html)
     if any(path.is_dir() for path in (out, html) if path):
         typer.echo("Cannot write comparison to a directory.", err=True)
         raise typer.Exit(3)
@@ -272,6 +256,8 @@ def _emit_host_comparison(
         typer.echo(f"Cannot write comparison: {exc}", err=True)
         raise typer.Exit(3) from exc
     if html is not None and out is not None:
+        # Two absent paths can alias on a case-insensitive filesystem only after creation.
+        check_output_paths((out,), html)
         _write_html(comparison, report_name=out.name, html=html)
 
 
@@ -296,15 +282,12 @@ def html_report(
     out: Annotated[Path, typer.Option(help="Write the HTML page to this file.")],
 ) -> None:
     """Render a host comparison report as one offline HTML page. Exit 0 when written."""
+    check_output_paths((report,), out)
     try:
-        same_file = out.resolve() == report.resolve()
         data = report.read_bytes()
-    except (OSError, RuntimeError) as exc:
+    except OSError as exc:
         typer.echo(f"Cannot read the report: {report}", err=True)
         raise typer.Exit(4) from exc
-    if same_file:
-        typer.echo("The HTML path must differ from the report path.", err=True)
-        raise typer.Exit(4)
     try:
         tree = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object)
     except (ValueError, RecursionError) as exc:

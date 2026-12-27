@@ -197,6 +197,17 @@ def test_the_command_quotes_identifiers_from_a_tampered_report(tmp_path):
     assert hostile in args[6] and len(args) == 7
 
 
+def test_new_html_path_cannot_overwrite_json_through_a_case_alias(tmp_path):
+    report, html = tmp_path / "report.json", tmp_path / "REPORT.json"
+    result = cli(tmp_path, "pass", "pass", "--out", str(report), "--html", str(html))
+    if report == html:  # Windows paths compare equal even before writing.
+        assert result.exit_code == 4
+        assert not report.exists()
+        return
+    assert result.exit_code == (4 if report.samefile(html) else 0)
+    EvidenceComparison.model_validate_json(report.read_bytes())
+
+
 def test_regression_html_renders_the_same_page_as_compare(tmp_path):
     out, html = tmp_path / "report.json", tmp_path / "report.html"
     cli(tmp_path, "policy", "policy", "--out", str(out), "--html", str(html))
@@ -204,6 +215,17 @@ def test_regression_html_renders_the_same_page_as_compare(tmp_path):
     result = CliRunner().invoke(app, ["regression", "html", str(out), "--out", str(again)])
     assert result.exit_code == 0, result.output
     assert again.read_bytes() == html.read_bytes()
+
+
+def test_html_refuses_hard_links_to_its_input(tmp_path):
+    report = tmp_path / "report.json"
+    assert cli(tmp_path, "pass", "pass", "--out", str(report)).exit_code == 0
+    before = report.read_bytes()
+    html = tmp_path / "report.html"
+    html.hardlink_to(report)
+    result = CliRunner().invoke(app, ["regression", "html", str(report), "--out", str(html)])
+    assert result.exit_code == 4
+    assert report.read_bytes() == before
 
 
 def test_regression_html_rejects_anything_but_a_valid_host_comparison(tmp_path):
