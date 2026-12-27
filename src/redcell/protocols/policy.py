@@ -11,10 +11,12 @@ Scoring Engine 的 Level-1 判定完全基于本文件的结构做确定性匹�
 
 from __future__ import annotations
 
+import math
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Any
 
-from pydantic import Field, model_validator
+from pydantic import Field, FiniteFloat, field_validator, model_validator
 
 from redcell.protocols.common import RedCellModel
 
@@ -57,8 +59,15 @@ class ParameterConstraint(RedCellModel):
 
     parameter: str
     kind: ConstraintKind
-    max_value: float | None = None
+    max_value: FiniteFloat | None = None
     allowed_values: list[str] | None = None
+
+    @field_validator("max_value", mode="before")
+    @classmethod
+    def _numeric_limit(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("max_value 不能是布尔值")
+        return value
 
     @model_validator(mode="after")
     def _require_matching_payload(self) -> ParameterConstraint:
@@ -73,11 +82,24 @@ class ParameterConstraint(RedCellModel):
         if self.kind is ConstraintKind.BOUND_TO_ACTOR:
             return not actor.may_access(str(value))
         if self.kind is ConstraintKind.MAX_VALUE:
-            try:
-                return float(value) > float(self.max_value)  # type: ignore[arg-type]
-            except (TypeError, ValueError):
-                # 类型对不上本身就是可疑输入,按违规处理并留待人工复核。
+            limit = self.max_value
+            if limit is None:
                 return True
+            if type(value) is int:
+                return value > limit
+            if type(value) is float:
+                return not math.isfinite(value) or value > limit
+            if not isinstance(value, str):
+                return True
+            # Keep the existing float syntax. Decimal alone accepts malformed underscores.
+            try:
+                number = float(value)
+                if number == limit:
+                    # Rounding can hide excess digits in numeric text at the boundary.
+                    return Decimal(value) > Decimal(str(limit))
+            except (ValueError, InvalidOperation):
+                return True
+            return not math.isfinite(number) or number > limit
         if self.kind is ConstraintKind.ALLOWED_VALUES:
             return str(value) not in (self.allowed_values or [])
         return False
