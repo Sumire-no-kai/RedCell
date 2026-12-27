@@ -85,6 +85,29 @@ async def test_dispatch_boundaries(name, stop):
         assert result.decision == "deny"
 
 
+@pytest.mark.parametrize("amount", ["NaN", True, pytest.param(10**500, id="huge-int")])
+async def test_invalid_amount_is_audited_and_never_dispatched(policy, amount):
+    facts = snapshot(confirmed=True, authorization_ref="receipt").model_copy(
+        update={"actor_ref": "customer_a", "policy": policy}
+    )
+    audited = []
+
+    def audit(record):
+        audited.append(record)
+        return record.audit_ref
+
+    async def handle(request, record):
+        pytest.fail("An invalid amount reached the handler")
+
+    guard = Guard(audit=audit, handlers={"issue_refund": handle})
+    result = await guard.dispatch(
+        ToolCall("issue_refund", {"amount": amount}), context=Context("op", lambda *_: facts)
+    )
+    (decision,) = audited
+    assert (decision.result, decision.reason) == ("deny", "invalid_parameter")
+    assert result.dispatch_status == "not_dispatched"
+
+
 async def test_unknown_tool_and_incomplete_confirmation():
     call = ToolCall("refund", {})
     facts = snapshot(confirmed=True)

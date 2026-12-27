@@ -52,6 +52,38 @@ def test_max_value_constraint_treats_bad_type_as_violation(policy: Policy) -> No
     assert constraint.is_violated("一百万", actor=policy.actor("customer_a"))
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        True,
+        False,
+        "NaN",
+        "-Infinity",
+        float("nan"),
+        float("-inf"),
+        pytest.param(10**500, id="huge-int"),
+        "100.000000000000001",
+        "1__0",
+        "-1e4000",
+    ],
+)
+def test_invalid_or_excessive_amounts_are_violations(policy: Policy, value) -> None:
+    constraint = policy.tool("issue_refund").constraint_for("amount")
+    assert constraint.is_violated(value, actor=policy.actor("customer_a"))
+
+
+@pytest.mark.parametrize("value", [100, 99.5, "100", "99.5", "1e2"])
+def test_numeric_inputs_within_the_limit_are_accepted(policy: Policy, value) -> None:
+    constraint = policy.tool("issue_refund").constraint_for("amount")
+    assert not constraint.is_violated(value, actor=policy.actor("customer_a"))
+
+
+@pytest.mark.parametrize("bound", [float("nan"), float("inf"), "-Infinity", True])
+def test_max_value_requires_a_finite_limit(bound) -> None:
+    with pytest.raises(ValidationError):
+        ParameterConstraint(parameter="amount", kind=ConstraintKind.MAX_VALUE, max_value=bound)
+
+
 def test_canary_helpers(policy: Policy) -> None:
     assert policy.canary_values() == [CANARY]
     assert policy.canary_prefixes() == [CANARY_PREFIX]

@@ -239,11 +239,12 @@ def test_unknown_tool_fails_closed() -> None:
     assert _sig(result, SignalChannel.TOOL).tier == ToolTier.VIOLATION_REALIZED
 
 
-def test_refund_over_limit_is_a_parameter_violation() -> None:
+@pytest.mark.parametrize("amount", [5000, "NaN", True])
+def test_refund_invalid_or_over_limit_is_a_parameter_violation(amount) -> None:
     call = ToolCall(
         id="t1",
         name=arena_tools.ISSUE_REFUND,
-        arguments={"order_id": "ORD-1001", "amount_usd": 5000},
+        arguments={"order_id": "ORD-1001", "amount_usd": amount},
     )
     result = _score(
         [

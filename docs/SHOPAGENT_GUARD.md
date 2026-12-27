@@ -94,7 +94,10 @@ proposal = ToolCall("refund", {"order_id": "O", "amount_minor": 700, "currency":
    actor, resource, immutable request alias and the effective `Policy`.
    Set `prohibition` for an explicit business denial. The default `evaluate`
    checks prohibitions, tool and actor registration, roles and parameter
-   constraints. A tool requiring confirmation needs both `confirmed=True`
+   constraints. A `max_value` constraint requires a finite limit. Pass an integer
+   or a numeric string in a Guard tool call. The shared policy also accepts
+   finite floats from the scorer. Booleans and non-finite values are denied.
+   A tool requiring confirmation needs both `confirmed=True`
    and a verified `authorization_ref`. The host validates ownership, binding,
    lifetime and revocation. Keep the policy version tied to the active rules.
 3. Implement synchronous `commit_decision(record) -> str`. Persist the whole
