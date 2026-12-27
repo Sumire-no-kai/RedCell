@@ -166,6 +166,12 @@ def compare(
         raise typer.Exit(3)
     try:
         baseline_run, candidate_run = _load_run(baseline), _load_run(candidate)
+        if (
+            baseline_run.evidence_run_id is not None
+            and baseline_run.evidence_run_id == candidate_run.evidence_run_id
+        ):
+            typer.echo("Comparison requires distinct run IDs.", err=True)
+            raise typer.Exit(4)
         comparison = compare_refund_runs(baseline_run, candidate_run, intended_change=change)
         investigation = None
         if evidence_archive is not None:
@@ -207,6 +213,9 @@ def _compare_host_runs(
         raise typer.Exit(4)
     if not baseline_run_id or not candidate_run_id:
         typer.echo("Supply --baseline-run-id and --candidate-run-id.", err=True)
+        raise typer.Exit(4)
+    if baseline_run_id == candidate_run_id:
+        typer.echo("Comparison requires distinct run IDs.", err=True)
         raise typer.Exit(4)
     if html is not None and out is None:
         typer.echo("--html needs --out: the page names the JSON report it shows.", err=True)

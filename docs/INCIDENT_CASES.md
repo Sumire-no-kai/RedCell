@@ -111,21 +111,41 @@ record. Commit these files and review them in your own pull request as well.
 
 ## 3. Reproduce the failure and verify the fix
 
-Approval prints the command that reproduces the failure from the fixture:
+Approval checks that the fixture reproduces the incident. To inspect that one fixture again,
+use the Python API with the paths and run ID from your approval.
+
+```python
+from pathlib import Path
+from redcell.regression.evidence_compare import compare_evidence
+
+suite = Path(".redcell/cases/regression.json")
+fixture = suite.parent / "fixtures/incident-4639a35f.json"
+run_id = "run-4639a35f-1"
+replay = compare_evidence(
+    suite,
+    fixture,
+    fixture,
+    baseline_run_id=run_id,
+    candidate_run_id=run_id,
+    intended_change="Reproduce a synthetic incident",
+)
+for case in replay.cases:
+    print(case.case_id, case.change.value)
+```
+
+The incident is an `existing_failure` and the control is `unchanged`. For a release comparison,
+collect a separate candidate run with your fixed application and the same synthetic identifiers.
+Use the candidate file and its own run ID in the command printed by approval.
 
 ```sh
 redcell regression compare .redcell/cases/fixtures/incident-4639a35f.json \
-  .redcell/cases/fixtures/incident-4639a35f.json \
+  candidate.json \
   --expectations .redcell/cases/regression.json \
-  --baseline-run-id run-4639a35f-1 --candidate-run-id run-4639a35f-1 \
-  --change "Reproduce incident-4639a35f"
+  --baseline-run-id run-4639a35f-1 --candidate-run-id run-fixed \
+  --change "Verify the fix for incident-4639a35f"
 ```
 
-It exits `1`: the incident is an `existing_failure` and the control is
-`unchanged`. To verify a fix, run the same scenario with your fixed
-application, using the synthetic identifiers. Then compare the fixture with
-that run. The incident should become an `improvement` and the control stay
-`unchanged`.
+The incident should become an `improvement` and the control stay `unchanged`.
 
 A fixture holds the operations of its own incident only. When a suite holds
 several incidents, the other incidents' cases show as incomplete in that

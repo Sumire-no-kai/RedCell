@@ -97,6 +97,17 @@ def settlement_of(case):
     )
 
 
+def test_cli_rejects_an_archived_run_compared_to_itself(tmp_path):
+    baseline, _ = evidence_pair()
+    path = tmp_path / "archived.json"
+    path.write_text(baseline.model_dump_json(), encoding="utf-8")
+    result = CliRunner().invoke(
+        app, ["regression", "compare", str(path), str(path), "--change", "Check archive"]
+    )
+    assert result.exit_code == 4
+    assert "distinct" in result.output
+
+
 def test_compare_cli_with_archive_keeps_raw_inputs_and_reports_reclassified_case(
     monkeypatch, tmp_path
 ):
