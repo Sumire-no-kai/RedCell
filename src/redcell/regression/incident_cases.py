@@ -34,6 +34,7 @@ from redcell.regression.evidence_compare import (
     IncomparableEvidenceError,
     canonical_expectations,
 )
+from redcell.replay_checkpoint import ReplayPersistenceError, replay_lock
 
 DRAFT_VERSION = "redcell-case-draft-v1"
 APPROVALS_VERSION = "redcell-case-approvals-v1"
@@ -405,7 +406,7 @@ def approve_case(
     no_control: bool = False,
     now: datetime | None = None,
 ) -> Approved:
-    """Add a reviewed draft to the suite at ``into``. Nothing is written when a check fails."""
+    """Add a reviewed draft to the suite at ``into`` under its directory's approval lock."""
     tree, draft_sha = _read(draft_path, "draft")
     try:
         draft = Draft.model_validate(tree)
@@ -436,8 +437,25 @@ def approve_case(
         )
     _reproduce(draft.cases, draft.fixture, draft.source.judgment)
 
+    approvals_path = into.parent / "approvals.json"
+    lock = into.parent / "approvals.json.lock"
+    if into.name.casefold() in (approvals_path.name, lock.name):
+        raise CaseDraftError("--into must differ from the approval record and its lock")
     if into.is_dir():
         raise CaseDraftError(f"--into must name a file: {into}")
+    if lock.is_symlink() or (lock.exists() and (not lock.is_file() or lock.stat().st_nlink > 1)):
+        raise CaseDraftError("Invalid approval lock file")
+    # Different suites in the same directory share the record and fixture namespace.
+    try:
+        with replay_lock(approvals_path):
+            return _publish(draft, draft_sha, name, into, approvals_path, now)
+    except ReplayPersistenceError as exc:
+        raise CaseDraftError("Cannot lock the approval directory. Please retry later") from exc
+
+
+def _publish(
+    draft: Draft, draft_sha: str, name: str, into: Path, approvals_path: Path, now: datetime | None
+) -> Approved:
     case_ids = [case["case_id"] for case in draft.cases]
     expected_ids = [draft.incident_case_id]
     if draft.control_case_id is not None:
@@ -476,7 +494,6 @@ def approve_case(
     fixture_path = into.parent / "fixtures" / f"{draft.incident_case_id}.json"
     if fixture_path.exists():
         raise CaseDraftError(f"The fixture already exists: {fixture_path}")
-    approvals_path = into.parent / "approvals.json"
     if approvals_path.exists():
         existing, _ = _read(approvals_path, "approval record")
         try:
@@ -500,9 +517,10 @@ def approve_case(
     )
     previous = into.read_bytes() if into.exists() else None
     fixture_path.parent.mkdir(parents=True, exist_ok=True)
-    with fixture_path.open("x", encoding="utf-8", newline="\n") as handle:
-        handle.write(_dump(draft.fixture))
+    fixture = fixture_path.open("x", encoding="utf-8", newline="\n")
     try:
+        with fixture:
+            fixture.write(_dump(draft.fixture))
         _write(into, _dump(suite))
         try:
             _write(approvals_path, approvals.model_dump_json(indent=2) + "\n")

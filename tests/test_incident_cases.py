@@ -324,6 +324,25 @@ def test_the_draft_path_is_never_replaced(incident):
     assert incident["draft"].read_bytes() == first
 
 
+@pytest.mark.parametrize("filename", ["approvals.json", "approvals.json.lock"])
+def test_suite_must_not_replace_its_approval_record_or_lock(incident, filename):
+    assert draft(incident).exit_code == 0
+    suite = incident["suite"].with_name(filename)
+    assert approve({**incident, "suite": suite}).exit_code == 4
+    assert not suite.exists()
+    assert not (suite.parent / "fixtures").exists()
+
+
+def test_approval_lock_cannot_alias_another_file(incident):
+    assert draft(incident).exit_code == 0
+    other = incident["suite"].with_name("other")
+    other.touch()
+    incident["suite"].with_name("approvals.json.lock").hardlink_to(other)
+    assert approve(incident).exit_code == 4
+    assert other.read_bytes() == b""
+    assert not incident["suite"].exists()
+
+
 @pytest.mark.parametrize("key", ["incident_case_id", "control_case_id"])
 def test_approval_binds_the_draft_ids_to_the_reproduced_cases(incident, key):
     assert draft(incident).exit_code == 0
@@ -335,6 +354,44 @@ def test_approval_binds_the_draft_ids_to_the_reproduced_cases(incident, key):
     assert approve(incident).exit_code == 4
     assert not incident["suite"].exists()
     assert not (incident["suite"].parent / "fixtures").exists()
+
+
+@pytest.mark.parametrize("other_suite", [False, True])
+def test_concurrent_approvals_share_a_lock_and_can_retry(incident, monkeypatch, other_suite):
+    from redcell.regression import incident_cases
+
+    assert draft(incident).exit_code == 0
+    second = {**incident, "draft": incident["draft"].with_name("second.json")}
+    if other_suite:
+        second["suite"] = incident["suite"].with_name("second-suite.json")
+    report = json.loads(incident["report"].read_bytes())
+    report["intended_change"] = "Another incident"
+    incident["report"].write_text(json.dumps(report))
+    assert draft(second).exit_code == 0
+
+    original = incident_cases._write
+    folder = incident["suite"].parent
+
+    def overlap(path, text):
+        monkeypatch.setattr(incident_cases, "_write", original)
+        blocked = approve(second)
+        assert blocked.exit_code == 4 and "retry" in blocked.output
+        assert not second["suite"].exists()
+        assert len(list((folder / "fixtures").glob("*.json"))) == 1
+        separate = {**second, "suite": folder / "other" / "suite.json"}
+        assert approve(separate).exit_code == 0
+        original(path, text)
+
+    monkeypatch.setattr(incident_cases, "_write", overlap)
+    result = approve(incident)
+    assert result.exit_code == 0, result.exception
+    assert approve(second).exit_code == 0
+    approvals = json.loads((folder / "approvals.json").read_bytes())["approvals"]
+    assert len(approvals) == 2
+    for entry in approvals:
+        assert (folder / entry["fixture"]).is_file()
+        suite = json.loads((folder / entry["suite"]).read_bytes())
+        assert set(entry["case_ids"]) <= {row["case_id"] for row in suite["cases"]}
 
 
 def test_a_failed_write_rolls_back_the_suite_and_fixture(incident, monkeypatch):
@@ -352,6 +409,8 @@ def test_a_failed_write_rolls_back_the_suite_and_fixture(incident, monkeypatch):
     assert approve(incident).exit_code == 3
     assert not incident["suite"].exists()
     assert not any((incident["suite"].parent / "fixtures").glob("*.json"))
+    monkeypatch.setattr(incident_cases, "_write", real)
+    assert approve(incident).exit_code == 0
 
 
 def test_approval_time_is_recorded_in_utc(incident):
