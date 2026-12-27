@@ -133,6 +133,27 @@ def test_comparison_scope_reads_raw_records_only_from_matching_files(runs):
         open_compare(report, baseline_observations=runs["cand-1"])
 
 
+@pytest.mark.parametrize("pointer", ["/operations/999", "/operations/-1", "/operations/1"])
+def test_comparison_rejects_unrelated_operation_pointers(runs, tmp_path, pointer):
+    report = json.loads(runs["comparison"].read_bytes())
+    finding = report["cases"][0]["baseline"]
+    assert finding["observation_refs"][0] == "/operations/0"
+    finding["observation_refs"][0] = pointer
+    path = tmp_path / "comparison.json"
+    path.write_text(json.dumps(report))
+    with pytest.raises(ScopeError, match="operation"):
+        open_compare(path, baseline_observations=runs["base-1"])
+
+
+def test_comparison_rejects_a_finding_from_another_case(runs, tmp_path):
+    report = json.loads(runs["comparison"].read_bytes())
+    report["cases"][0]["candidate"]["case_id"] = report["cases"][1]["case_id"]
+    path = tmp_path / "comparison.json"
+    path.write_text(json.dumps(report))
+    with pytest.raises(ScopeError, match="finding"):
+        open_compare(path)
+
+
 def test_legacy_refund_report_exposes_only_report_fields(runs):
     scope = open_compare(runs["legacy"])
     assert scope.summary["report"] == "refund-comparison"

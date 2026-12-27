@@ -106,8 +106,15 @@ When every check passes, approval writes three files next to the suite,
 | `fixtures/<incident case>.json` | The fixture run |
 | `approvals.json` | `redcell-case-approvals-v1`: the case IDs, reviewer, UTC time, the draft's digests, the source digests and the fixture path |
 
-A failed write leaves no case in the suite without its fixture and approval
-record. Commit these files and review them in your own pull request as well.
+All suites in a directory share one approval record. Approval holds an OS lock
+from the first suite read through publication or rollback. A concurrent approval
+in that directory exits with `4`. Retry after the first writer finishes.
+The OS releases the lock when the process exits. Leave `approvals.json.lock`
+in place and keep it out of version control.
+
+If writing the approval record fails, the command tries to restore the suite
+and remove the new fixture. A crash between writes can still leave an incomplete
+set. Check all three files together before committing them for review.
 
 ## 3. Reproduce the failure and verify the fix
 
