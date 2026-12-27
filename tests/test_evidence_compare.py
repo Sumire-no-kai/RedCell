@@ -308,6 +308,38 @@ def test_cli_exit_codes(tmp_path, before, after, code):
     assert json.loads(result.stdout)["schema_version"] == "evidence-comparison-v1"
 
 
+def test_cli_requires_distinct_run_ids_even_for_passing_evidence(tmp_path):
+    plan = plan_file(tmp_path)
+    base = write(tmp_path, "base.json", facts("pass", "run-1"))
+    copy = write(tmp_path, "copy.json", base.read_bytes())
+    out = tmp_path / "comparison.json"
+    html = tmp_path / "comparison.html"
+    result = CliRunner().invoke(
+        app,
+        [
+            "regression",
+            "compare",
+            str(base),
+            str(copy),
+            "--expectations",
+            str(plan),
+            "--baseline-run-id",
+            "run-1",
+            "--candidate-run-id",
+            "run-1",
+            "--change",
+            "Compare host runs",
+            "--out",
+            str(out),
+            "--html",
+            str(html),
+        ],
+    )
+    assert result.exit_code == 4
+    assert "distinct" in result.output
+    assert not out.exists() and not html.exists()
+
+
 def test_cli_writes_the_report_and_protects_inputs(tmp_path):
     out = tmp_path / "report.json"
     result = cli(tmp_path, "pass", "policy", "--out", str(out))

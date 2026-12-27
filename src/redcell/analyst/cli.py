@@ -25,6 +25,7 @@ from redcell.analyst.offline import FixedLookup, Replay, ReplayError
 from redcell.analyst.scope import Scope, ScopeError, open_compare, open_run
 from redcell.analyst.tools import Session
 from redcell.config import AnalystSettings, ProviderConfigError, role_settings
+from redcell.console import check_output_paths
 from redcell.llm.base import LLMProvider
 from redcell.replay_checkpoint import ReplayPersistenceError, save_replay_json
 from redcell.shop_review import InvalidEvidenceError
@@ -153,6 +154,7 @@ def _investigate(
     out: Path | None,
     max_cost: float | None,
 ) -> None:
+    check_output_paths([*files.values(), replay], out)
     provider, model, tool_choice = _provider(mode, replay, allow_send)
     limits = Limits(max_cost_usd=max_cost)
     session = Session(scope)

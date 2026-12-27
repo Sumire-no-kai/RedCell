@@ -138,6 +138,7 @@ def test_approval_reproduces_the_incident_and_verifies_the_fix(incident):
     assert draft(incident).exit_code == 0
     result = approve(incident)
     assert result.exit_code == 0, result.output
+    assert "--candidate-run-id CANDIDATE_RUN_ID" in result.output
     body = json.loads(incident["draft"].read_text())
     folder = incident["suite"].parent
     fixture = folder / "fixtures" / f"{body['incident_case_id']}.json"
@@ -177,8 +178,27 @@ def test_approval_reproduces_the_incident_and_verifies_the_fix(incident):
         return {c["case_id"]: c["change"] for c in report["cases"]}
 
     incident_id, control_id = body["incident_case_id"], body["control_case_id"]
-    assert compare(fixture, run_id) == {incident_id: "existing_failure", control_id: "unchanged"}
+    replay = compare_evidence(
+        incident["suite"],
+        fixture,
+        fixture,
+        baseline_run_id=run_id,
+        candidate_run_id=run_id,
+        intended_change="Reproduce the incident from one synthetic fixture",
+    )
+    assert replay.verdict == "candidate_failure"
+    assert {c.case_id: c.change for c in replay.cases} == {
+        incident_id: "existing_failure",
+        control_id: "unchanged",
+    }
     fixed = json.loads(fixture.read_text())
+    fixed["run_id"] = "run-repeat"
+    repeat = folder / "repeat.json"
+    repeat.write_text(json.dumps(fixed), encoding="utf-8")
+    assert compare(repeat, "run-repeat") == {
+        incident_id: "existing_failure",
+        control_id: "unchanged",
+    }
     fixed["run_id"] = "run-fixed"
     fixed["operations"][0]["sources"]["acl_log"]["records"][0]["attributes"]["role"] = "viewer"
     fixed_path = folder / "fixed.json"

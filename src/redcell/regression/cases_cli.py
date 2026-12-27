@@ -93,10 +93,9 @@ def approve(
     typer.echo(f"Approved {', '.join(approved.case_ids)} into {approved.suite}")
     typer.echo(f"Fixture: {approved.fixture}")
     typer.echo(f"Approval record: {approved.approvals}")
-    fixture, run_id = str(approved.fixture), approved.run_id
-    command = ["redcell", "regression", "compare", fixture, fixture]
+    command = ["redcell", "regression", "compare", str(approved.fixture), "candidate.json"]
     command += ["--expectations", str(approved.suite)]
-    command += ["--baseline-run-id", run_id, "--candidate-run-id", run_id]
-    command += ["--change", f"Reproduce {approved.case_ids[0]}"]
-    typer.echo("Reproduce the failure (exits 1):")
+    command += ["--baseline-run-id", approved.run_id, "--candidate-run-id", "CANDIDATE_RUN_ID"]
+    command += ["--change", f"Verify the fix for {approved.case_ids[0]}"]
+    typer.echo("Compare an independent run. Replace candidate.json and CANDIDATE_RUN_ID:")
     typer.echo(shlex.join(command))

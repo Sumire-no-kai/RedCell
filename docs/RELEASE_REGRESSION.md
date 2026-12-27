@@ -166,7 +166,8 @@ An application that exports its own records can compare two of its runs under on
 expectations. The expectations use the ShopAgent v2 contract or the
 [v3 contract](EVIDENCE_V3.md). Pass them with `--expectations`. The two positional arguments are
 then the baseline and candidate observation files, and each side needs the run ID its host
-reported.
+reported. The CLI requires distinct run IDs, including for archived refund evidence.
+Reusing one run ID exits with code 4 before either report is written.
 
 ```sh
 redcell regression compare baseline-observations.json candidate-observations.json \

@@ -203,6 +203,24 @@ def test_no_question_is_not_a_success(runs):
     assert analyst(*run_args(runs), stdin="/exit\n").exit_code == 3
 
 
+@pytest.mark.parametrize("source", ["observations", "report", "replay"])
+def test_session_output_cannot_replace_an_input(runs, tmp_path, source):
+    path = tmp_path / "input.json"
+    if source == "report":
+        shutil.copyfile(runs["comparison"], path)
+        args = ("compare", "--report", path)
+    elif source == "replay":
+        path.write_text('{"turns": [[]]}', encoding="utf-8")
+        args = run_args(runs, "--provider", "replay", "--replay", path)
+    else:
+        shutil.copyfile(runs["base-1"], path)
+        args = run_args({"base-1": path})
+    before = path.read_bytes()
+    result = analyst(*args, "--question", "What happened to R3?", "--out", path)
+    assert result.exit_code == 4
+    assert path.read_bytes() == before
+
+
 def test_live_mode_needs_configuration(runs, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     for key in [k for k in os.environ if k.startswith("REDCELL_ANALYST_")]:
