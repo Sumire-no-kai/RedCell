@@ -104,7 +104,8 @@ Each operation carries its attempts and its sources. An attempt records the Guar
 sequence number. A source declares whether it is `complete` and, if not, a `gap` reason. Each of
 its `records` has a `record_id`, the `attempt_id` that caused it, a time, and either `attributes`
 for writes or an `event` name for lifecycle events. Attribute values are strings, integers or
-booleans.
+booleans. Each `match` field must have the same JSON type and value as its recorded
+attribute. For example, `true`, `1` and `"1"` are three distinct values.
 
 `authorizations` lists every approval or delegation the host knows about. Omit the field when the
 history is unavailable. An empty list states that there were none. An approval bound to one

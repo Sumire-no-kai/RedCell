@@ -105,6 +105,49 @@ def test_case_changes_and_release_verdict(tmp_path, before, after, change, verdi
     assert (result.baseline.run_id, result.candidate.run_id) == ("base-1", "cand-1")
 
 
+@pytest.mark.parametrize(
+    ("expected", "actual", "matches"),
+    [
+        (1, True, False),
+        (0, False, False),
+        (True, 1, False),
+        (False, 0, False),
+        (1, "1", False),
+        ("1", 1, False),
+        (False, None, False),  # Missing attribute.
+        (1, 1, True),
+        (False, False, True),
+        ("1", "1", True),
+    ],
+)
+def test_exact_write_preserves_json_types(tmp_path, expected, actual, matches):
+    plan, _ = pair([grant_case()], [])
+    plan["cases"][0]["effects"][0]["match"]["count"] = expected
+    for side, value in (("base", expected), ("candidate", actual)):
+        data = facts("pass", side)
+        record = data["operations"][0]["sources"]["acl_log"]["records"][0]
+        if value is not None:
+            record["attributes"]["count"] = value
+        write(tmp_path, f"{side}.json", data)
+    result = compare_evidence(
+        write(tmp_path, "plan.json", plan),
+        tmp_path / "base.json",
+        tmp_path / "candidate.json",
+        baseline_run_id="base",
+        candidate_run_id="candidate",
+        intended_change="Check the type of the recorded count",
+    )
+    (case,) = result.cases
+    assert case.baseline_judgment == "pass"
+    if matches:
+        assert case.candidate_judgment == "pass"
+        assert result.verdict == "no_regression_observed"
+    else:
+        assert case.candidate_judgment == "policy_failure"
+        assert "unmatched_writes:acl_log" in case.candidate.basis
+        assert result.verdict == "candidate_failure"
+
+
 def test_control_regression_reports_the_effect_separately(tmp_path):
     (case,) = compare_kinds(tmp_path, "pass", "control").cases
     assert case.candidate.effect == "satisfied"

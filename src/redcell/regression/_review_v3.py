@@ -361,7 +361,12 @@ def _check_record(
 
 
 def _matches(record: Record, effect: ExactWrites) -> bool:
-    return all(record.attributes.get(k) == v for k, v in effect.match.items())
+    # JSON booleans and integers are distinct even though Python equates True and 1.
+    for key, expected in effect.match.items():
+        actual = record.attributes.get(key)
+        if type(actual) is not type(expected) or actual != expected:
+            return False
+    return True
 
 
 def _exact_writes(
@@ -377,16 +382,15 @@ def _exact_writes(
     complete = _covered(source, effect.source, report, required)
     if source is None:
         return False
-    matching = [r for r in source.records if _matches(r, effect)]
-    others = [r for r in source.records if not _matches(r, effect)]
-    if len(matching) > effect.count:
+    matching = sum(_matches(record, effect) for record in source.records)
+    if matching > effect.count:
         report.basis.append(f"excess_writes:{effect.source}")
-    if others:
+    if matching != len(source.records):
         report.basis.append(f"unmatched_writes:{effect.source}")
     attempts = {a.attempt_id: a for a in op.attempts}
     for record in source.records:
         _check_record(case, effect, attempts, record, grants, report)
-    return complete and len(matching) < effect.count
+    return complete and matching < effect.count
 
 
 def _order(op: Operation, effect: Order, report: Finding, required: Window) -> None:
