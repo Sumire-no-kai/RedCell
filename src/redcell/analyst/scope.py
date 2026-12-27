@@ -82,11 +82,22 @@ def _read(path: Path, name: str) -> tuple[bytes, str]:
     return data, hashlib.sha256(data).hexdigest()
 
 
-def _at(tree: Any, pointer: str) -> Any:
-    node = tree
-    for part in pointer.strip("/").split("/"):
-        node = node[int(part)] if isinstance(node, list) else node[part]
-    return node
+def _at(tree: dict, pointer: str) -> dict:
+    """Reviewers reference one operation or grant, always by a non-negative list index."""
+    _, collection, token = pointer.split("/", 2)
+    rows = tree.get(collection)
+    try:
+        index = int(token)
+    except ValueError:
+        raise ScopeError(f"Invalid {collection} index in comparison report") from None
+    if (
+        not isinstance(rows, list)
+        or not 0 <= index < len(rows)
+        or str(index) != token
+        or not isinstance(rows[index], dict)
+    ):
+        raise ScopeError(f"Invalid {collection} reference in comparison report")
+    return rows[index]
 
 
 def _point(value: dict | None, *fields: str) -> dict | None:
@@ -209,6 +220,8 @@ def _evidence_cards(finding: Any, side: Side, document: str, digest: str, tree: 
         return []
     op_pointer = operations[0]
     op = _at(tree, op_pointer)
+    if op.get("operation_id") != finding.operation_id:
+        raise ScopeError("The referenced operation does not match the finding")
     cards = [
         Card(
             finding.case_id,
@@ -352,6 +365,8 @@ def open_compare(
             if facts_digest != getattr(report, side).observations_sha256:
                 raise ScopeError(f"The {side} observations do not match the report")
             raw[side] = _strict_json(facts, f"{side} observations")
+            if not isinstance(raw[side], dict):
+                raise ScopeError(f"Invalid {side} observations")
             inputs[f"{side}_observations"] = facts_digest
         for i, case in enumerate(report.cases):
             catalog.append(
@@ -367,6 +382,8 @@ def open_compare(
             change = {"change": case.change.value, "blocks_release": case.blocks_release}
             for side in ("baseline", "candidate"):
                 finding = getattr(case, side)
+                if (finding.case_id, finding.operation_id) != (case.case_id, case.operation_id):
+                    raise ScopeError("The comparison case does not match its finding")
                 cards.append(
                     _finding_card(finding, side, "report", digest, f"/cases/{i}/{side}", change)
                 )

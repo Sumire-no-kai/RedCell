@@ -223,6 +223,15 @@ def test_only_a_candidate_failure_of_v3_evidence_can_be_drafted(incident, tmp_pa
     assert draft(other).exit_code == 4  # not the candidate's files
 
 
+def test_missing_case_in_the_candidate_plan_refuses_the_draft(incident):
+    report = json.loads(incident["report"].read_bytes())
+    row = next(c for c in report["cases"] if c["case_id"] == "grant-g3")
+    row["case_id"] = "absent"
+    incident["report"].write_text(json.dumps(report))
+    assert draft(incident, "absent").exit_code == 4
+    assert not incident["draft"].exists()
+
+
 def test_shopagent_v2_comparisons_cannot_be_drafted(tmp_path):
     out = tmp_path / "report.json"
     shop = ROOT / "examples" / "shopagent"
@@ -313,6 +322,19 @@ def test_the_draft_path_is_never_replaced(incident):
     first = incident["draft"].read_bytes()
     assert draft(incident).exit_code == 4
     assert incident["draft"].read_bytes() == first
+
+
+@pytest.mark.parametrize("key", ["incident_case_id", "control_case_id"])
+def test_approval_binds_the_draft_ids_to_the_reproduced_cases(incident, key):
+    assert draft(incident).exit_code == 0
+    body = json.loads(incident["draft"].read_bytes())
+    del body["content_sha256"]
+    body[key] = "other-case"
+    body["content_sha256"] = _digest(body)
+    incident["draft"].write_text(json.dumps(body), encoding="utf-8")
+    assert approve(incident).exit_code == 4
+    assert not incident["suite"].exists()
+    assert not (incident["suite"].parent / "fixtures").exists()
 
 
 def test_a_failed_write_rolls_back_the_suite_and_fixture(incident, monkeypatch):
