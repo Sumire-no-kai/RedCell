@@ -139,7 +139,13 @@ def test_project(
     root = Path.cwd()
     try:
         settings = load(root, python)
-        code = _execute(root, settings, baseline_for(root, settings, baseline, change))
+        try:
+            saved = baseline_for(root, settings, baseline, change)
+        except InvalidEvidenceError as exc:
+            # Doctor never opens a saved run, so it cannot explain a refused baseline.
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(4) from exc
+        code = _execute(root, settings, saved)
     except InvalidEvidenceError as exc:
         typer.echo(f"{exc} · Check .redcell/config.toml with redcell doctor.", err=True)
         raise typer.Exit(4) from exc
@@ -164,9 +170,11 @@ def show_report(execution_id: str | None, open_page: bool) -> None:
     except OSError as exc:
         typer.echo("Report unavailable. Check .redcell/runs or run redcell test.", err=True)
         raise typer.Exit(3) from exc
+    rules = manifest.review_rules_version
     typer.echo(
         f"{manifest.project_id} / {manifest.execution_id} "
-        f"· {manifest.execution_status} · exit={manifest.exit_code}"
+        f"· {manifest.execution_status} · exit={manifest.exit_code} "
+        f"· review rules {'unknown' if rules is None else rules}"
     )
     for name, suite in manifest.suites.items():
         typer.echo(f"{name} · {suite.run_id} · {suite.app_version} · {suite.check}")

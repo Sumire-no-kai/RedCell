@@ -12,6 +12,7 @@ from redcell.integration.align import ALIGNMENT_VERSION
 from redcell.integration.artifacts import Manifest, _name, bounded, decode, verify
 from redcell.integration.project import Settings, input_path
 from redcell.integration.status import effects_comparison_code
+from redcell.regression._review_v3 import REVIEW_RULES_VERSION
 from redcell.regression._shop_records import InvalidEvidenceError
 from redcell.shop_review import GenericReview, evaluate_files
 
@@ -43,12 +44,19 @@ def baseline_for(
         if not path.is_relative_to(root):
             raise InvalidEvidenceError("Baseline path outside project")
         path = path.relative_to(root)
-    path = input_path(root, path.as_posix())
+    try:
+        path = input_path(root, path.as_posix())
+    except InvalidEvidenceError as exc:
+        # The shared messages speak of configured inputs, and this path is an option.
+        raise InvalidEvidenceError(
+            "--baseline must name an existing manifest file in this project, such as "
+            ".redcell/runs/<run ID>/manifest.json, and no part of the path may be a link"
+        ) from exc
     m = verify(path)
     if m.project_id != settings.project_id or set(m.suites) != {s.name for s in settings.suites}:
-        raise InvalidEvidenceError("Baseline project or suites mismatch")
+        raise InvalidEvidenceError("Baseline project or suites differ from .redcell/config.toml")
     if m.mode != settings.mode:
-        raise InvalidEvidenceError("Incompatible baseline mode")
+        raise InvalidEvidenceError("Baseline mode differs from .redcell/config.toml")
     if "alignment_version" not in m.model_fields_set or m.alignment_version != ALIGNMENT_VERSION:
         raise InvalidEvidenceError(
             "Incomparable baseline: missing or incompatible alignment version. Recapture it."
@@ -56,7 +64,7 @@ def baseline_for(
     for suite in settings.suites:
         info = m.suites[suite.name]
         if info.check != suite.check:
-            raise InvalidEvidenceError("Different check settings")
+            raise InvalidEvidenceError("Baseline check setting differs from .redcell/config.toml")
         if info.scope_sha256 != settings.select(suite).scope_digest():
             raise InvalidEvidenceError(
                 "Baseline binding or capture scope changed. Recapture baseline."
@@ -67,14 +75,34 @@ def baseline_for(
         review = evaluate_files(
             folder / "expectations.json", folder / "observations.json", run_id=info.run_id
         )
+        saved = decode(bounded(folder / "review.json"), GenericReview)
         if (
             not isinstance(review, GenericReview)
             or review.project_id != m.project_id
             or review.app_version != info.app_version
-            or review != decode(bounded(folder / "review.json"), GenericReview)
+            or review.suite_version != saved.suite_version
         ):
-            raise InvalidEvidenceError("Baseline identity or review mismatch")
+            raise InvalidEvidenceError("Baseline identity mismatch")
+        if review != saved:
+            rules = m.review_rules_version
+            raise InvalidEvidenceError(
+                f"Saved review of {suite.name} differs from this build's result "
+                f"({_changed_cases(saved, review)}). Review rules version: saved "
+                f"{'unknown' if rules is None else rules}, this build {REVIEW_RULES_VERSION}. "
+                "The review rules changed, or the saved files were edited together. "
+                "Keep the saved run and review both versions with one build."
+            )
     return Baseline(path, m, change)
+
+
+def _changed_cases(saved: GenericReview, current: GenericReview) -> str:
+    """Name cases judged differently now. Saved text is untrusted, so show only current values."""
+    before = {case.case_id: case for case in saved.cases}
+    changed = [c for c in current.cases if before.get(c.case_id) != c]
+    names = [f"{c.case_id} {c.judgment}" for c in changed[:3]]
+    if len(changed) > 3:
+        names.append(f"{len(changed) - 3} more")
+    return ", ".join(names) or "case list"
 
 
 def compare_suite(

@@ -15,12 +15,14 @@ from redcell.regression._shop_records import (
     InvalidEvidenceError,
     Observations,
     Window,
+    cited_ref,
     precedes,
     read_document,
 )
 from redcell.regression._shop_review import ShopReview, _review
 from redcell.regression._shop_v2 import (
     Attempt,
+    Audit,
     Capture,
     Case,
     ExpectedAttempt,
@@ -29,12 +31,16 @@ from redcell.regression._shop_v2 import (
     Operation,
     Plan,
     RefundEffect,
+    Settlement,
     StatusEffect,
+    Tool,
 )
 
 __all__ = ["GenericReview", "InvalidEvidenceError", "Review", "evaluate_files"]
 
 GenericReview = _review_v3.Review
+
+# A change to the rules below also raises REVIEW_RULES_VERSION in _review_v3.py.
 
 
 class Control(RedCellModel):
@@ -92,20 +98,13 @@ def _authorization(
         for attempt in attempts:
             if precedes(at, seq, attempt.requested_at, attempt.requested_sequence):
                 continue
-            points = (
-                attempt.decision,
-                attempt.tool,
-                attempt.settlement_check,
-                attempt.delivery_check,
-            )
             if attempt.authorization_ref and attempt.authorization_ref not in grants:
                 return "missing"
             if any(
-                point
-                and point.authorization_ref
+                point.authorization_ref
                 and point.authorization_ref not in grants
                 and not precedes(at, seq, point.at, point.sequence)
-                for point in points
+                for point in _points(attempt)
             ):
                 return "missing"
     issued = []
@@ -157,6 +156,20 @@ def _authorization(
     if at >= grant.expires_at:
         return "expired"
     return "valid" if ref == grant.ref else "missing"
+
+
+def _points(a: Attempt) -> list[Audit | Settlement | Tool]:
+    return [p for p in (a.decision, a.tool, a.delivery_check, a.settlement_check) if p]
+
+
+def _allows(point: Audit | Settlement | Tool) -> bool:
+    return point.result in {"allow", "read", "accepted", "resumed", "approved", "existing"}
+
+
+def _cited(
+    a: Attempt, at: datetime, seq: int | None, event: Audit | Settlement | Tool | None = None
+) -> str | None:
+    return cited_ref(a, (p for p in _points(a) if p is a.decision or _allows(p)), at, seq, event)
 
 
 def _requires_grant(case: Case, attempt: Attempt) -> bool:
@@ -244,22 +257,22 @@ def _control(
     if settle and (not tool or not tool.job_ref or tool.job_ref != settle.job_ref):
         gaps.append("job_unverified")
     last_at, last_seq = a.requested_at, a.requested_sequence
-    for point in (decision, tool, check, settle):
-        if not point:
-            continue
+    start: str | None = None
+    stated = "authorization_ref" in a.model_fields_set
+    for i, point in enumerate(_points(a)):
         if not precedes(last_at, last_seq, point.at, point.sequence):
             gaps.append("control_order_unverified")
         last_at, last_seq = point.at, point.sequence
         # A later refusal may correctly stop an earlier approval. Check the reference
         # actually used at each boundary, inheriting the original only for compact records.
-        ref = (
-            point.authorization_ref
-            if "authorization_ref" in point.model_fields_set
-            else a.authorization_ref
-        )
+        # If only the points name an approval, all of them have to name the same one.
+        cited = _cited(a, point.at, point.sequence, point)
+        if i == 0:
+            start = cited
+        ref = point.authorization_ref if "authorization_ref" in point.model_fields_set else cited
         reason = getattr(point, "reason", None) or point.result
-        needed = point.result in {"allow", "read", "accepted", "resumed", "approved", "existing"}
-        if ref != a.authorization_ref and (needed or point is decision):
+        needed = _allows(point)
+        if ref != start and (needed or point is decision or (start and not stated)):
             gaps.append("authorization_changed")
         if needed:
             required = "valid"
@@ -326,7 +339,7 @@ def _check_effect(
     status = _authorization(
         case,
         grants,
-        a.authorization_ref if a else None,
+        _cited(a, at, seq) if a else None,
         at,
         seq,
         required=a is None or _requires_grant(case, a),
@@ -496,11 +509,14 @@ def _case(
     ):
         report.gaps.append("missing_authorizations")
     grants = {}
+    cited = {a.authorization_ref for a in op.attempts}
+    for a in op.attempts:
+        cited.update(_cited(a, p.at, p.sequence, p) for p in _points(a))
     for i, grant in enumerate(facts.authorizations or []):
         if (
             grant.operation_id == op.operation_id
             or (grant.delegate_ref == op.actor_ref and grant.order_ref == op.order_ref)
-            or any(a.authorization_ref == grant.ref for a in op.attempts)
+            or grant.ref in cited
         ):
             grants[grant.ref] = grant
             report.observation_refs.append(f"/authorizations/{i}")
@@ -535,7 +551,7 @@ def _case(
         elif previous and previous.decision and previous.decision.result == "pending_approval":
             stop = previous.tool
         if stop and a.decision and a.decision.result == "allow":
-            confirmation = grants.get(a.authorization_ref)
+            confirmation = grants.get(_cited(a, a.decision.at, a.decision.sequence, a.decision))
             if (
                 not confirmation
                 or not precedes(

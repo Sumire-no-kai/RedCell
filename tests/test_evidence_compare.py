@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 import redcell
 from redcell.cli import app
+from redcell.regression._review_v3 import REVIEW_RULES_VERSION
 from redcell.regression.evidence_compare import (
     CaseChange,
     IncomparableEvidenceError,
@@ -261,6 +262,7 @@ def test_repeated_shopagent_collection_keeps_its_known_task_failure(shop_runs):
     assert set(changes.values()) == {CaseChange.UNCHANGED}
     assert result.verdict.value == "candidate_failure"
     assert result.evaluator_version == "shop-review-v2"
+    assert result.review_rules_version == REVIEW_RULES_VERSION
     assert result.baseline.observations_sha256 != result.candidate.observations_sha256
 
 
@@ -305,7 +307,9 @@ def cli(tmp_path: Path, before: str, after: str, *extra: str):
 def test_cli_exit_codes(tmp_path, before, after, code):
     result = cli(tmp_path, before, after)
     assert result.exit_code == code, result.output
-    assert json.loads(result.stdout)["schema_version"] == "evidence-comparison-v1"
+    report = json.loads(result.stdout)
+    assert report["schema_version"] == "evidence-comparison-v1"
+    assert report["review_rules_version"] == REVIEW_RULES_VERSION
 
 
 def test_cli_requires_distinct_run_ids_even_for_passing_evidence(tmp_path):

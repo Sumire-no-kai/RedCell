@@ -575,7 +575,9 @@ a completed manifest.
 
 If the application already exports v3 observations, replace the pytest
 configuration with this file. Keep both inputs under the project root.
-The run ID must identify the business run in the observations.
+The run ID must identify the business run in the observations. RedCell does not
+filter imported authorizations. Follow
+[Which authorizations to export](EVIDENCE_V3.md#which-authorizations-to-export).
 
 ```toml
 schema_version = 1
@@ -620,6 +622,69 @@ the read (0 success, 3 unavailable, 4 inconsistent), even if the original
 test failed. Use the exit code from `test` in CI. Digests detect inconsistent
 files, but do not authenticate the publisher. Only open trusted local reports.
 
+### Reports saved before a rule correction
+
+A saved report keeps the verdict of the RedCell build that wrote it. The
+review rules can be corrected later, so the same records may be judged
+differently today.
+
+The run manifest and the comparison report record `review_rules_version`, the
+version of the rules that judged them. It goes up with every correction that
+can change the verdict or reasons for the same records. `redcell show`, the
+run's `report.html` (判定规则版本) and the comparison page display it. Files
+saved before RedCell recorded it show `unknown`.
+
+| Version | Correction |
+| --- | --- |
+| 1 | The first recorded version |
+| 2 | An attempt without an `authorization_ref` field cites the one its steps agree on. See [Which authorizations to export](EVIDENCE_V3.md#which-authorizations-to-export). Reports whose attempts have the field, even as `null`, are not affected. |
+
+| Action | What happens after a rule correction |
+| --- | --- |
+| `redcell show` | Checks the digests and shows the recorded verdict and rules version. Nothing is judged again. |
+| `redcell test --baseline` | Judges the saved records with the installed build. If any case differs from the saved review, it exits 4 before running a test, names up to three cases and states both rules versions. |
+
+The version explains a difference but never decides one. A baseline saved
+under another version stays valid if this build reaches the same result. One
+with the same version is still refused if the result differs.
+
+For example, a rule expects `"settled": true` and the ledger exports `1`.
+Builds before the exact type check accepted that record, so the old report
+says `pass`. The current build finds an unmatched write. `show` still
+prints `exit=0`, and using the report as a baseline exits 4. A run whose
+ledger exports `true` gets the same result from both builds and remains a
+valid baseline.
+
+An exit of 4 with this message can also mean that the review and its digest
+were edited together. A file changed on its own reports a digest mismatch.
+
+Keep the saved run as it is. To judge both versions with one build:
+
+- **Imported records.** Copy `observations.json` out of the saved suite
+  folder, select the copy with its original `run_id`, and run
+  `redcell test`. Use the new manifest as the baseline.
+- **Pytest runs.** Run the old application again under the current build. If
+  it can no longer run, compare the saved records directly. This judges
+  them again but cannot repeat the capture:
+
+```sh
+redcell regression compare .redcell/runs/BASE_ID/refund/observations.json .redcell/runs/NEW_ID/refund/observations.json --expectations .redcell/runs/BASE_ID/refund/expectations.json --candidate-expectations .redcell/runs/NEW_ID/refund/expectations.json --baseline-run-id BASE_RUN --candidate-run-id NEW_RUN --change "Fix refund amount" --out comparison.json
+```
+
+The report's `evaluator_version` names the evidence format and does not
+change with corrections. `review_rules_version` does, but it does not identify
+the build. Record the exact build next to the comparison. Use `git rev-parse HEAD`
+in the clean checkout used for the review or `python -m pip hash FILE.whl`
+on the wheel you installed.
+
+**Upgrade readers before writers.** New builds can open older manifests and
+comparison reports. Builds that predate `review_rules_version` reject the
+new field. On those builds, `redcell show` and `--baseline` exit 4 with
+`Invalid Manifest document at /? · extra_forbidden`. `regression html`,
+`analyst compare` and `cases draft` exit 4 and call the comparison report
+invalid. Upgrade to the build that saved the files or a later one. Old builds
+can still run `redcell test` without a baseline in the same project.
+
 ## Troubleshooting and removal
 
 | Symptom | Check next |
@@ -630,6 +695,7 @@ files, but do not authenticate the publisher. Only open trusted local reports.
 | Invalid `decisions.result` | Map real decisions to `allow`, `deny` or `pending_approval` in the reader. Revocation belongs in the grant history. |
 | An exported field is unchecked | Add the field to the reviewed `match` if it matters. A listed recipient or currency is only checked when the rule uses it. |
 | `unknown` or no manifest | Inspect the terminal for missing readers, test phases or an unclosed window. Fix the source or input. `show` can still point to an earlier complete run. |
+| `Saved review of … differs from this build's result` | Follow [Reports saved before a rule correction](#reports-saved-before-a-rule-correction). `doctor` cannot resolve this. |
 | Incomparable baseline | Keep the old folder. Recapture both versions with the same plan, scope, mode and alignment version. Never edit a saved manifest. |
 
 To disconnect, remove the opt-in test wrapper, plugin options and fixture
