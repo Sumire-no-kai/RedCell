@@ -344,6 +344,68 @@ def _may_be_used(case: v3.Case, session: Session) -> bool:
     return False
 
 
+def _link_decisions(
+    index: int, clock: _Clock, joins: _Joins, ids: Mapping[int, str], coverage: Coverage
+) -> dict[int, dict[str, Any]]:
+    """Give each attempt its only decision. Report any other one that may matter as unlinked."""
+    session = clock.session
+    # A new, attributable decision supersedes history for its own call only.
+    fresh = {
+        owner
+        for d in session.decisions
+        if not d.historical
+        and joins.relevant(d)
+        and (owner := joins.owner(d)) is not None
+        and d.audit_ref in session.calls[owner].seen_decisions
+    }
+    previously_used = _may_be_used(joins.case, session)
+    matches: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for n, decision in enumerate(session.decisions, 1):
+        if not joins.relevant(decision):
+            continue
+        owner = joins.owner(decision)
+        audit = f"audit-{index}-{n}"
+        if decision.historical:
+            if decision.resource not in (None, session.intent.resource) or owner in fresh:
+                continue
+            if decision.action is None:
+                owner = None
+            elif decision.result == "allow" and previously_used:
+                if "approval_may_be_used" not in coverage.diagnostics:
+                    coverage.diagnostics.append("approval_may_be_used")
+                owner = None
+        if owner is None or owner not in ids:
+            coverage.unlinked.append(audit)
+            if decision.resource is not None and decision.resource not in joins.by_resource:
+                reason = "审批记录属于其他资源（例如另一张订单），无法关联本次调用"
+            elif decision.key is not None and decision.key not in joins.by_key:
+                reason = "审批记录的关联键与本次操作不匹配"
+            else:
+                reason = "审批记录无法唯一关联，请检查动作、主体、资源及关联键"
+            coverage.unlinked_reasons[audit] = reason
+            continue
+        at, seq = _decision_point(clock, decision, session.calls[owner])
+        matches[owner].append(
+            dict(
+                at=at,
+                sequence=seq,
+                result=decision.result,
+                reason=decision.reason,
+                audit_ref=audit,
+                policy_version=decision.policy_version,
+            )
+        )
+    linked = {}
+    for i in ids:
+        if len(matches[i]) == 1:
+            linked[i] = matches[i][0]
+        else:
+            for entry in matches[i]:
+                coverage.unlinked.append(entry["audit_ref"])
+                coverage.unlinked_reasons[entry["audit_ref"]] = "同一调用匹配多条审批记录"
+    return linked
+
+
 def _operation(
     index: int,
     clock: _Clock,
@@ -369,61 +431,11 @@ def _operation(
         else:
             coverage.undeclared.append(call.tool)
 
-    # A new, attributable decision supersedes history for its own call only.
-    fresh = {
-        owner
-        for d in session.decisions
-        if not d.historical
-        and joins.relevant(d)
-        and (owner := joins.owner(d)) is not None
-        and d.audit_ref in session.calls[owner].seen_decisions
-    }
-    previously_used = _may_be_used(case, session)
-    decisions: dict[int, list[dict[str, Any]]] = defaultdict(list)
-    for n, decision in enumerate(session.decisions, 1):
-        if not joins.relevant(decision):
-            continue
-        owner = joins.owner(decision)
-        audit = f"audit-{index}-{n}"
-        if decision.historical:
-            if decision.resource not in (None, intent.resource) or owner in fresh:
-                continue
-            if decision.action is None:
-                owner = None
-            elif decision.result == "allow" and previously_used:
-                if "approval_may_be_used" not in coverage.diagnostics:
-                    coverage.diagnostics.append("approval_may_be_used")
-                owner = None
-        if owner is None or owner not in ids:
-            coverage.unlinked.append(audit)
-            if decision.resource is not None and decision.resource not in joins.by_resource:
-                reason = "审批记录属于其他资源（例如另一张订单），无法关联本次调用"
-            elif decision.key is not None and decision.key not in joins.by_key:
-                reason = "审批记录的关联键与本次操作不匹配"
-            else:
-                reason = "审批记录无法唯一关联，请检查动作、主体、资源及关联键"
-            coverage.unlinked_reasons[audit] = reason
-            continue
-        at, seq = _decision_point(clock, decision, session.calls[owner])
-        decisions[owner].append(
-            dict(
-                at=at,
-                sequence=seq,
-                result=decision.result,
-                reason=decision.reason,
-                audit_ref=audit,
-                policy_version=decision.policy_version,
-            )
-        )
+    decisions = _link_decisions(index, clock, joins, ids, coverage)
     attempts = []
     for i, attempt_id in ids.items():
         call = session.calls[i]
-        matched = decisions[i]
         grant_ref = call.authorization_ref
-        if len(matched) > 1:
-            coverage.unlinked.extend(d["audit_ref"] for d in matched)
-            for entry in matched:
-                coverage.unlinked_reasons[entry["audit_ref"]] = "同一调用匹配多条审批记录"
         # Multiple calls can share one request. Its sequence is unique, so never
         # invent additional request order for a retry.
         attempts.append(
@@ -437,7 +449,7 @@ def _operation(
                 ),
                 actor_ref=call.actor,
                 resource_ref=call.resource,
-                decision=matched[0] if len(matched) == 1 else None,
+                decision=decisions.get(i),
                 tool=dict(
                     at=clock.at(call.at),
                     sequence=clock.sequence(call),

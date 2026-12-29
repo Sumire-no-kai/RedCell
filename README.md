@@ -32,15 +32,16 @@ three v0.1 milestones and the [acceptance criteria](docs/PRODUCT_ROADMAP.md#v01-
 ## Quick start
 
 Use Python 3.11+ and Git. **The PyPI name `redcell` belongs to another
-project.** Install this project from its GitHub repository. The command
-below pins the revision used for the offline checks.
+project.** Use a fresh environment for the pinned development build.
+Several revisions share the package version `0.0.1`. Upgrade report readers
+before writers to support [review rules version 2](docs/PROJECT_TESTING.md#reports-saved-before-a-rule-correction).
 
 ```bash
 python -m venv .venv
 # macOS or Linux
 source .venv/bin/activate
 # Windows PowerShell: .venv/Scripts/Activate.ps1
-python -m pip install "git+https://github.com/Sumire-no-kai/RedCell.git@2a5980a09d9a6848b47f2de594266fdd714438af"
+python -m pip install "git+https://github.com/Sumire-no-kai/RedCell.git@f7fb2993f4e65f4bb3fd7f0b84fda16f3533520d"
 redcell init
 ```
 

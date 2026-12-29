@@ -2,9 +2,9 @@
 
 **RedCell 检查调用业务工具的 Agent 有没有按授权完成任务。** 比如客服说“退款已受理”，你能从独立账本查到那笔退款吗？客服在查单后失去委托，结果有没有送到不该收到的人手里？把两个版本放在同一套业务要求下比较，就能看出本次改动引入了什么问题。
 
-本指南使用主线 [`2a5980a`](https://github.com/Sumire-no-kai/RedCell/tree/2a5980a09d9a6848b47f2de594266fdd714438af) 的开发包 `0.0.1`。交付物是本机命令行、Python SDK、示例和证据模板。可以用浏览器打开静态报告。离线流程不需要账号、模型或 API 密钥。
+本指南使用 [`f7fb299`](https://github.com/Sumire-no-kai/RedCell/tree/f7fb2993f4e65f4bb3fd7f0b84fda16f3533520d) 的开发包 `0.0.1`。交付物是本机命令行、Python SDK、示例和证据模板。可以用浏览器打开静态报告。离线流程不需要账号、模型或 API 密钥。
 
-已有 pytest 项目请直接看[第 4 节](#4-换成自己的应用)，使用[支持声明式接线的开发包](M3_8_ACCEPTANCE.md)。
+已有 pytest 项目请直接看[第 4 节](#4-换成自己的应用)。[M3.8 验收记录](M3_8_ACCEPTANCE.md)列出了当时实测的构建和覆盖范围。
 
 ## 先选你要验证的对象
 
@@ -29,7 +29,7 @@ mkdir redcell-trial
 cd redcell-trial
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install "git+https://github.com/Sumire-no-kai/RedCell.git@2a5980a09d9a6848b47f2de594266fdd714438af"
+python -m pip install "git+https://github.com/Sumire-no-kai/RedCell.git@f7fb2993f4e65f4bb3fd7f0b84fda16f3533520d"
 redcell --help
 redcell init --example all
 ```
@@ -110,7 +110,9 @@ Q1 先获准读取，交付前委托撤销，交付检查拒绝，全体收件�
 
 ### 已有 pytest 测试，直接接入一个业务动作
 
-本节使用[通过接线验收的 M3.8 开发包](M3_8_ACCEPTANCE.md)。第 1 节的安装命令已包含声明式接线。宿主环境需装 pytest 8.0 或更高版本。用 `redcell init --help` 确认有 `--setup`。同为 `0.0.1` 的旧包可能会拒绝新配置。
+第 1 节的安装命令已包含声明式接线。宿主环境需装 pytest 8.0 或更高版本。用 `redcell init --help` 确认有 `--setup`。
+
+多个开发包都叫 `0.0.1`，请用新环境安装指定提交。先升级读取报告的工具和 CI 作业，再用新版生成报告。新版可查看旧报告，缺少[判定规则版本](PROJECT_TESTING.md#reports-saved-before-a-rule-correction)时显示 `unknown`。旧版读取带 `review_rules_version` 的新清单或比较报告时会退出 4。
 
 先在隔离的模拟后台跑通原测试。以下用 τ²-bench 零售项目的取消订单用例演示。在宿主项目根目录执行。
 

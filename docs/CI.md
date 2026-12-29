@@ -11,8 +11,9 @@ no model.
 For an existing pytest project, [capture and compare two runs](PROJECT_TESTING.md#compare-and-revisit-results)
 under one RedCell build. Keep the job tied to the command exit status. A host
 test can fail even when its ledger matches the baseline. If the alignment
-version changes, recapture both revisions. The example below compares two
-v3 files produced by the bundled shop.
+version changes, recapture both revisions. Upgrade any jobs reading saved
+reports before adopting a writer that records the [review rules version](PROJECT_TESTING.md#reports-saved-before-a-rule-correction).
+The example below compares two v3 files produced by the bundled shop.
 
 ## Before you start
 
@@ -45,7 +46,7 @@ jobs:
     timeout-minutes: 15
     env:
       # Run both application revisions with the same reviewed RedCell build.
-      REDCELL: git+https://github.com/Sumire-no-kai/RedCell.git@2a5980a09d9a6848b47f2de594266fdd714438af
+      REDCELL: git+https://github.com/Sumire-no-kai/RedCell.git@f7fb2993f4e65f4bb3fd7f0b84fda16f3533520d
       EXPECTATIONS: .redcell/examples/shopagent/expectations-v2.json
     steps:
       - name: Check out the base revision
