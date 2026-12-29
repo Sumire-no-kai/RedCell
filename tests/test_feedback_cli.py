@@ -231,7 +231,7 @@ def test_online_feedback_cli_uses_attacker_provider_without_paid_calls(
                 findings=[],
             )
 
-    monkeypatch.setattr("redcell.cli.FeedbackRunOrchestrator", CaptureOrchestrator)
+    monkeypatch.setattr("redcell.feedback_run.FeedbackRunOrchestrator", CaptureOrchestrator)
     monkeypatch.setattr("redcell.cli._emit", lambda *args: {})
     monkeypatch.setattr("redcell.cli._summarise", lambda *args: None)
     result = runner.invoke(app, [*_feedback_args(tmp_path), "--online"])

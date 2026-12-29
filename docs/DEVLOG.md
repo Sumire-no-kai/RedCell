@@ -5,6 +5,32 @@
 
 ***
 
+## 2026-12-29 14:21 AEDT · Step 05 · Fresh-process CLI measurements · #187
+
+- Compared `08e4af0` to the deferred imports on macOS arm64, Python 3.13.5 and Typer 0.29.3. Used `python -m redcell.cli` with each source tree and the installed `redcell` command in separate environments. The doctor input was the access import example from installation acceptance.
+- One warm-up pair and 20 measured pairs per row, alternating which build ran first. Each invocation launched a new process. Wall time includes startup and shutdown, p95 is the 19th sorted observation, and memory is median peak RSS. Other local jobs ran during the sample. Compare builds within each row.
+
+  | Entry | Command | Median ms | p95 ms | Median CPU ms | Peak MiB |
+  | --- | --- | ---: | ---: | ---: | ---: |
+  | Source | `--help` | 414 → 288 | 619 → 436 | 410 → 286 | 84.7 → 62.1 |
+  | Source | `doctor` | 423 → 299 | 524 → 412 | 419 → 297 | 85.3 → 62.9 |
+  | Source | `run --help` | 366 → 257 | 488 → 336 | 363 → 254 | 85.3 → 62.7 |
+  | Wheel | `--help` | 344 → 244 | 392 → 289 | 341 → 241 | 84.6 → 62.2 |
+  | Wheel | `doctor` | 382 → 304 | 725 → 459 | 379 → 299 | 85.2 → 63.0 |
+  | Wheel | `run --help` | 537 → 367 | 793 → 558 | 534 → 362 | 85.3 → 62.8 |
+
+- Importing `redcell.cli` in the wheels loaded 119 → 100 RedCell modules and 730 → 586 modules in total. HTTPX remained loaded. SQLAlchemy was deferred. All 31 commands and groups had identical registered parameters, help, unknown-option errors, exits and Typer completion items for seven prefixes. Both builds disable completion installation and rejected the Bash completion environment request.
+- 14:22 AEDT · Offline installation acceptance passed all 24 checks with the candidate wheel, including the access import and pytest capture examples.
+
+---
+
+## 2026-12-29 14:19 AEDT · Step 04 · Defer research imports in the CLI · #187
+
+- The new import check failed on the original CLI, which loaded the run store, SQLAlchemy and the Gate modules during command registration. Move those imports to the start of each relevant command, before any long operation. Keep the database default in configuration and export it through storage as before.
+- All 89 CLI, feedback and public import checks passed. Built and installed separate baseline and candidate wheels offline for fresh-process measurements.
+
+---
+
 ## 2026-12-29 14:21 AEDT · Step 04 · 规则版本 2 和跨版本读取 · #181
 
 - v2 和 v3 都允许把授权引用写在步骤上。尝试本身没有引用字段时，写入只能采用先前决策与放行步骤一致的引用。明确的空值、拒绝步骤的不同引用和先后不明的步骤各有独立测试。证据缺口保留，已查明的违规仍优先。

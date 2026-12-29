@@ -11,6 +11,7 @@ from collections.abc import Iterable
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from redcell.config import DEFAULT_URL
 from redcell.controller import ControllerInvocation
 from redcell.protocols.finding import Finding
 from redcell.protocols.run import Run, RunEvent
@@ -26,8 +27,6 @@ from redcell.storage.models import (
     RunRow,
 )
 from redcell.success_metrics import SuccessMetrics, derive_success_metrics
-
-DEFAULT_URL = "sqlite:///redcell.db"
 
 
 class RunStore:
