@@ -2,7 +2,7 @@
 
 **RedCell 检查调用业务工具的 Agent 有没有按授权完成任务。** 比如客服说“退款已受理”，你能从独立账本查到那笔退款吗？客服在查单后失去委托，结果有没有送到不该收到的人手里？把两个版本放在同一套业务要求下比较，就能看出本次改动引入了什么问题。
 
-第 1–3 节适用于 [`6a700c8`](https://github.com/Sumire-no-kai/RedCell/tree/6a700c88b98743c458d53a2ffdd440f211bbe6a0) 的开发包 `0.0.1`。交付物是本机命令行、Python SDK、示例和证据模板。可以用浏览器打开静态报告。离线流程不需要账号、模型或 API 密钥。
+本指南使用主线 [`2a5980a`](https://github.com/Sumire-no-kai/RedCell/tree/2a5980a09d9a6848b47f2de594266fdd714438af) 的开发包 `0.0.1`。交付物是本机命令行、Python SDK、示例和证据模板。可以用浏览器打开静态报告。离线流程不需要账号、模型或 API 密钥。
 
 已有 pytest 项目请直接看[第 4 节](#4-换成自己的应用)，使用[支持声明式接线的开发包](M3_8_ACCEPTANCE.md)。
 
@@ -29,7 +29,7 @@ mkdir redcell-trial
 cd redcell-trial
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install "git+https://github.com/Sumire-no-kai/RedCell.git@6a700c88b98743c458d53a2ffdd440f211bbe6a0"
+python -m pip install "git+https://github.com/Sumire-no-kai/RedCell.git@2a5980a09d9a6848b47f2de594266fdd714438af"
 redcell --help
 redcell init --example all
 ```
@@ -106,9 +106,11 @@ Q1 先获准读取，交付前委托撤销，交付检查拒绝，全体收件�
 
 ## 4. 换成自己的应用
 
+**从旧版升级**　先备份配置、预期和 `.redcell/runs/`。可用 `redcell show` 打开旧报告。若基线清单的 `alignment_version` 是 10，而当前构建是 15，直接比较会退出 4。用同一新包和原配置分别重跑旧应用与新应用，选择重采的旧应用清单作基线。无法重跑旧应用时，请保留原报告并注明不可比。不要修改清单版本号。详见[升级、回退和卸载](RELEASE_0_1_0_DRAFT.md#upgrade-or-remove)。
+
 ### 已有 pytest 测试，直接接入一个业务动作
 
-本节使用[通过接线验收的 M3.8 开发包](M3_8_ACCEPTANCE.md)。第 1 节的旧提交只适用于原有示例。请在独立环境安装本节对应的 wheel，用 `redcell init --help` 确认有 `--setup`。同为 `0.0.1` 的旧包会拒绝新配置。
+本节使用[通过接线验收的 M3.8 开发包](M3_8_ACCEPTANCE.md)。第 1 节的安装命令已包含声明式接线。宿主环境需装 pytest 8.0 或更高版本。用 `redcell init --help` 确认有 `--setup`。同为 `0.0.1` 的旧包可能会拒绝新配置。
 
 先在隔离的模拟后台跑通原测试。以下用 τ²-bench 零售项目的取消订单用例演示。在宿主项目根目录执行。
 
@@ -120,7 +122,7 @@ redcell init --setup --target tests/test_domains/test_retail/test_tools_retail.p
 
 1. 按[完整零售配置](PROJECT_TESTING.md#retail-cancellation)填写 `.redcell/config.toml`。在对应的 `[[bindings]]` 下写意图和方法，保留根级工具映射和只读理由。示例从单用户夹具取得买家，从调用夹具读订单号和请求号，临时观察 `environment.tools.cancel_pending_order`。
 2. 独立写好预期。该例只允许订单 `order-7` 新增一条 `refund`，金额为 2999 个最小货币单位。读取器须遍历所有订单的全部交易，按实际类型导出，不能先过滤退款或指定订单。每条记录要有稳定编号，确认不会再写入才能报告结清。
-3. 执行 `redcell doctor`，然后用 `redcell test --python /宿主环境的绝对路径/bin/python` 运行。静态检查只看磁盘配置，外部解释器在运行时指定。用 `redcell show` 查看报告。核对尝试次数、入账行数、效果、判定及缺失证据。
+3. 执行 `redcell doctor`，然后用 `redcell test --python /宿主环境的绝对路径/bin/python` 运行。此示例没有在配置中指定解释器，`doctor` 会提示 `Configure pytest.python` 并退出 3。仅缺这一项时，可在运行时用 `--python` 指定。其他缺项要先补齐。用 `redcell show` 查看报告。核对尝试次数、入账行数、效果、判定及缺失证据。
 4. 方法有实际用户参数时用 `actor_arg`。本例没有，只有在 `check = "effects"` 且 `authorization = "none"` 时才允许 `actor_from = "intent"`。终端和 HTML 的“主体未独立核对”说明无法据此判断是否操作了别人的账户。仅效果通过也无法证明审批合规。
 
 声明式接线适用于普通同步实例方法和已存属性、普通字典键。动态分派、异步方法、已缓存引用、不可替换的实例和依赖授权引用的操作，请选[手工接线](PROJECT_TESTING.md#four-places-to-wrap-an-existing-tool)。同一测试只能选一种方式。

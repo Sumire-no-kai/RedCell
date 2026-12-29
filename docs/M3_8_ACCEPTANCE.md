@@ -5,6 +5,17 @@ same result in **six of six paired runs**. A second test exposed a limit.
 Both paths saw two attempts but could not establish their order. A project
 with this requirement still needs more evidence.
 
+## Main branch recheck · 26 December 2026
+
+One wheel from [2a5980a](https://github.com/Sumire-no-kai/RedCell/tree/2a5980a09d9a6848b47f2de594266fdd714438af)
+had the same SHA-256 as the earlier wheel below. All 14 frozen retail inputs
+matched their recorded hashes before and after replay. The 19 original tests
+and the direct checks passed. Each integration passed the first case and
+returned 3 for the pair (`attempt_order_unverified` on the second case).
+This recheck covers the two healthy scenarios. The fault matrix below belongs
+to the earlier run. See the [release draft](RELEASE_0_1_0_DRAFT.md) for the
+separate upgrade and removal checks.
+
 ## Artifact and procedure
 
 - Development wheel built from [8d7c653](https://github.com/Sumire-no-kai/RedCell/tree/8d7c653fcd9d337bb4f250a517a3d09f88f91e5f),

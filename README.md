@@ -8,10 +8,11 @@
 [![Status](https://img.shields.io/badge/status-v0.1%20in%20development-orange.svg)](#current-status)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](#quick-start)
 
-RedCell helps developers verify what a tool-using agent actually did after a
-change. Its first workflow compares two versions of a simulated support agent.
-Did an authorized refund reach the ledger exactly once? Did a rejected request
-leave the ledger untouched?
+RedCell helps teams test agents that change business state. Run an existing
+pytest scenario against a disposable backend, or import observations from
+another stack. Match tool calls and any approval records against an
+independent ledger. Did an authorized refund settle exactly once? Did a
+rejected request leave the ledger untouched?
 
 [中文上手指南 · 运行示例、接入应用与阅读报告](docs/GETTING_STARTED.zh-CN.md)
 
@@ -20,7 +21,8 @@ leave the ledger untouched?
 | Stage | Scope |
 | --- | --- |
 | **Available today** | Install from GitHub and run `redcell init` for a runnable example. Route tool calls through [Guard](docs/SHOPAGENT_GUARD.md), describe expected outcomes in the [v3 evidence contract](docs/EVIDENCE_V3.md), [compare two runs](docs/RELEASE_REGRESSION.md#compare-two-host-runs) as JSON and an offline HTML page, run that comparison [in CI](docs/CI.md), ask [Analyst](docs/ANALYST.md) why a case failed, and turn a confirmed failure into a [reviewed regression case](docs/INCIDENT_CASES.md). Everything runs offline by default. |
-| **Next for v0.1** | [Offline checks](docs/M3_6_ACCEPTANCE.md) passed on a development build. The [project guide](docs/PROJECT_TESTING.md) covers pytest and v3 import. First-time user trials, distribution and final 0.1.0 acceptance remain open. |
+| **Existing projects** | [Declare a fixture method](docs/PROJECT_TESTING.md#connect-a-fixture-method-without-editing-the-test), wrap it manually or import v3 files. [Retail checks](docs/M3_8_ACCEPTANCE.md) show what each path observed and where evidence was missing. |
+| **Next for v0.1** | [Offline checks](docs/M3_6_ACCEPTANCE.md) passed on a development build. The [release draft](docs/RELEASE_0_1_0_DRAFT.md) covers upgrades and rollback. First-time user trials, distribution and final 0.1.0 acceptance remain open. |
 | **Planned after v0.1** | Pilot [AI-driven resilience testing](docs/PRODUCT_ROADMAP.md#ai-driven-resilience-testing) in local ShopAgent simulations. Check whether approvals and business results remain correct across retries, interruptions and recovery. |
 | **Under consideration** | A self-hosted gateway, web console, investigation workspace and security control plane. Onboarding results from v0.1 will guide the decision to build the gateway. |
 
@@ -38,7 +40,7 @@ python -m venv .venv
 # macOS or Linux
 source .venv/bin/activate
 # Windows PowerShell: .venv/Scripts/Activate.ps1
-python -m pip install "git+https://github.com/Sumire-no-kai/RedCell.git@6a700c88b98743c458d53a2ffdd440f211bbe6a0"
+python -m pip install "git+https://github.com/Sumire-no-kai/RedCell.git@2a5980a09d9a6848b47f2de594266fdd714438af"
 redcell init
 ```
 
@@ -48,8 +50,30 @@ changed. Follow `.redcell/README.md` to run the shop twice, compare the two
 runs and ask why a case failed. The comparison exits with `1` on purpose: the
 example contains one refund that is accepted but never posted.
 
-For an existing project, [bind a pytest test](docs/PROJECT_TESTING.md) and run
-`redcell doctor` before `redcell test`.
+### Check an existing agent
+
+Start with one passing test in a Python 3.11+ host with pytest 8+.
+Use a test database and disable external actions and billing. The host runs
+its own code. A URL, repository or chat transcript alone cannot prove a write.
+
+1. From the host root run `redcell init --setup --target tests/test_orders.py::test_refund`,
+   replacing the example node. This prints suggestions without running the
+   test or writing files.
+2. Follow the [worked example](docs/PROJECT_TESTING.md#retail-cancellation)
+   to save the configuration and expected effect. Provide a reader for all
+   relevant ledger rows. For a synchronous fixture method this can leave
+   the original test and business code untouched.
+3. Run `redcell doctor`, then `redcell test` and `redcell show`.
+   Open the printed local `report.html`. Check attempts, ledger entries,
+   approval coverage and missing evidence. An effects-only pass cannot
+   establish who approved the operation.
+
+Exit 0 means the selected checks passed, 1 signals a failure, 3 leaves
+evidence incomplete and 4 flags invalid or incompatible inputs. For a
+[version comparison](docs/PROJECT_TESTING.md#compare-and-revisit-results),
+save the first manifest and run both revisions with the same rules.
+[Recollect older baselines](docs/RELEASE_0_1_0_DRAFT.md#upgrade-or-remove)
+if their alignment version differs.
 
 `redcell --help` lists `init`, `doctor`, `test`, `show`, `regression`, `analyst` and `cases`. The research
 commands still work but are hidden. Supported Python imports are

@@ -59,7 +59,7 @@ an ordinary Python application.
 
 ## Connect a fixture method without editing the test
 
-Use the M3.8 development wheel containing [the setup command and declared
+The [pinned installation](../README.md#quick-start) includes [the setup command and declared
 capture](M3_8_ACCEPTANCE.md). Check that `redcell init --help` lists
 `--setup`. Older clients reject `bindings.wiring`. The development version
 string `0.0.1` alone cannot identify a compatible build.
@@ -199,8 +199,9 @@ redcell test --python /absolute/path/to/host/python
 redcell show
 ```
 
-Use your trusted host interpreter. If the only missing prerequisite in
-`doctor` is the external interpreter, supply it as shown for `test`.
+This example leaves the interpreter out of the configuration. Expect
+`doctor` to exit 3 with `Configure pytest.python`. If this is the only
+missing input, supply the trusted host interpreter as shown for `test`.
 Read the separate effect and judgment in the terminal and `report.html`.
 Here `主体未独立核对` means the method has no caller argument. It cannot
 establish who actually acted. `actor_from = "intent"` is allowed only for
@@ -607,7 +608,9 @@ redcell show BASE_ID --open
 
 Read the candidate outcome and follow the comparison link for each suite.
 A changed plan, scope, check setting or alignment version requires a new
-baseline. Recapture runs made before entry-time authorization checks. A shorter
+baseline. The [upgrade check](RELEASE_0_1_0_DRAFT.md#upgrade-or-remove) found
+that a version 10 manifest opens in the viewer but cannot be compared under
+alignment version 15. Run the old application again under the new tool. A shorter
 observation window can leave a comparison incomplete. With effects-only
 checks the comparison can remain incomplete even when both effects are known.
 
