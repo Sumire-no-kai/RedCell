@@ -346,7 +346,9 @@ class RunArtifacts:
             )
             from redcell.regression.comparison_html import render_comparison_html
 
-            page = render_comparison_html(comparison, report_name="comparison.json")
+            page = render_comparison_html(
+                comparison, report_name="comparison.json", run_exit=exit_code
+            )
             page_hash = self._write(folder / "comparison.html", page.encode())
         self._suites[suite] = Suite(
             comparison_sha256=pair_hash,
