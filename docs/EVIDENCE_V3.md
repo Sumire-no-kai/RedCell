@@ -191,6 +191,26 @@ v3 files itself has to follow these rules:
 - Write the reference in the attempt's `authorization_ref`. The attempt's decision, tool call and
   checkpoints inherit it.
 
+If the attempt has no `authorization_ref` field, the reviewer reads the field on its decision, tool
+call and checkpoints instead:
+
+- A step without the field, or a write, cites the reference that the decision and the allowed
+  steps before it agree on. If they name different references, or a reference and `null`, it cites
+  nothing. Later steps never count. A step whose order is unknown cannot establish an earlier
+  citation. If it conflicts with a known earlier step, the citation remains unresolved.
+- The first recorded step, normally the decision, has to name the reference. An allowed step that
+  names one after a step that did not gets `authorization_changed`.
+- Every other step with the field has to name the same reference, even one that refused or came
+  after the write. Otherwise the result has `authorization_changed`. A refusal may only name
+  another one when the attempt itself has the field.
+- A reference that only a refusal names says nothing about what went ahead before it.
+
+A conflict leaves the result `unknown`, never `pass`. A violation that does not depend on the
+citation, such as an expired approval, is still reported.
+
+`"authorization_ref": null` on the attempt is a statement that it cited nothing. References on its
+steps do not replace it.
+
 ### Judgments and codes
 
 | Judgment | Meaning |

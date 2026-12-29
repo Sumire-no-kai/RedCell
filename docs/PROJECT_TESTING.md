@@ -619,6 +619,11 @@ can change the verdict or reasons for the same records. `redcell show`, the
 run's `report.html` (判定规则版本) and the comparison page display it. Files
 saved before RedCell recorded it show `unknown`.
 
+| Version | Correction |
+| --- | --- |
+| 1 | The first recorded version |
+| 2 | An attempt without an `authorization_ref` field cites the one its steps agree on. See [Which authorizations to export](EVIDENCE_V3.md#which-authorizations-to-export). Reports whose attempts have the field, even as `null`, are not affected. |
+
 | Action | What happens after a rule correction |
 | --- | --- |
 | `redcell show` | Checks the digests and shows the recorded verdict and rules version. Nothing is judged again. |

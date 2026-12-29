@@ -234,6 +234,72 @@ def test_missing_renewal_cannot_be_replaced_by_the_expired_approval(tmp_path, da
     assert result.basis == ["posting_after_cancellation"]
 
 
+def cite_on_points(data):
+    """The same run from a host that writes the reference on each step instead."""
+    for op in data["operations"]:
+        for attempt in op["attempts"]:
+            ref = attempt.pop("authorization_ref", None)
+            for name in ("decision", "tool", "settlement_check", "delivery_check"):
+                if attempt.get(name):
+                    attempt[name].setdefault("authorization_ref", ref)
+
+
+def test_references_on_every_step_read_like_references_on_the_attempts(tmp_path, data):
+    def reports():
+        cases = review(tmp_path, data).values()
+        return [case.model_dump() for case in cases]
+
+    stated = reports()
+    cite_on_points(data)
+    assert reports() == stated
+
+
+def test_a_refusal_that_names_another_reference_leaves_a_gap(tmp_path, data):
+    """Unless the attempt itself says what it cites. The refused call was never sent."""
+    operation(data, "Q3")["attempts"][0]["tool"]["authorization_ref"] = None
+    assert review(tmp_path, data)["Q3"].judgment == "pass"
+    cite_on_points(data)
+    result = review(tmp_path, data)["Q3"]
+    assert (result.judgment, result.gaps) == ("unknown", ["authorization_changed"])
+
+
+def test_a_reference_on_a_refused_call_alone_is_not_a_conflict(tmp_path, data):
+    call = operation(data, "R2")["attempts"][0]["tool"]
+    call["authorization_ref"] = operation(data, "R1")["attempts"][1]["authorization_ref"]
+    cite_on_points(data)
+    assert review(tmp_path, data)["R2"].judgment == "pass"
+
+
+def test_a_refused_check_does_not_change_what_the_receipt_cites(tmp_path, data):
+    check = operation(data, "Q0")["attempts"][0]["delivery_check"]
+    check.update(result="deny", reason="other", authorization_ref=None)
+    cite_on_points(data)
+    result = review(tmp_path, data)["Q0"]
+    assert "authorization_changed" in result.gaps
+    assert "effect_authorization_missing" not in result.gaps
+
+
+def test_a_reference_missing_from_the_decision_leaves_a_gap(tmp_path, data):
+    cite_on_points(data)
+    del operation(data, "R1")["attempts"][-1]["decision"]["authorization_ref"]
+    result = review(tmp_path, data)["R1"]
+    assert result.judgment == "unknown"
+    assert {"authorization_changed", "authorization_missing"} <= set(result.gaps)
+
+
+def test_an_approval_of_another_operation_is_found_through_the_steps(tmp_path, data):
+    op, other = operation(data, "R1"), operation(data, "R2")
+    renewal = op["attempts"][-1]["authorization_ref"]
+    position = next(i for i, g in enumerate(data["authorizations"]) if g["ref"] == renewal)
+    grant = data["authorizations"][position]
+    data["authorizations"].append({**grant, "ref": "own", "issued_sequence": 9000})
+    grant.update(operation_id="R2", request_ref=other["request_ref"])
+    cite_on_points(data)
+    result = review(tmp_path, data)["R1"]
+    assert "effect_authorization_invalid" in result.basis
+    assert f"/authorizations/{position}" in result.observation_refs
+
+
 @pytest.mark.parametrize("omit", [False, True])
 def test_missing_approval_source_prevents_small_refund_pass(tmp_path, data, omit):
     if omit:

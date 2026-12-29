@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Annotated, Literal, Self, TypeVar
+from typing import Annotated, Any, Literal, Self, TypeVar
 
 from pydantic import AwareDatetime, BaseModel, BeforeValidator, Field, StrictBool, model_validator
 
@@ -182,6 +182,32 @@ def precedes(left: datetime, seq: int | None, right: datetime, other: int | None
     if seq is None or other is None or seq == other:
         return None
     return seq < other
+
+
+def cited_ref(
+    attempt: Any,
+    steps: Iterable[Any],
+    at: datetime,
+    sequence: int | None,
+    event: object = None,
+) -> str | None:
+    """The authorization that the attempt cites for an event at this moment.
+
+    An attempt that does not say, not even null, cites what its ``steps`` up to the event agree
+    on: its decision and whatever else went ahead. What a refusal names is what it refused. A
+    later step does not count: an approval obtained afterwards says nothing about this one.
+    ``event`` is the step itself, if the event is one.
+    """
+    if "authorization_ref" in attempt.model_fields_set:
+        return attempt.authorization_ref
+    refs, known = set(), False
+    for step in steps:
+        if "authorization_ref" in step.model_fields_set:
+            before = step is event or precedes(step.at, step.sequence, at, sequence)
+            if before is not False:
+                refs.add(step.authorization_ref)
+                known = known or bool(before)
+    return refs.pop() if known and len(refs) == 1 else None
 
 
 def unique(values: Iterable[object]) -> None:

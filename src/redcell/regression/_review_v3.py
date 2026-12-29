@@ -31,12 +31,17 @@ from redcell.regression._evidence_v3 import (
     Source,
     Tool,
 )
-from redcell.regression._shop_records import InvalidEvidenceError, Window, precedes
+from redcell.regression._shop_records import (
+    InvalidEvidenceError,
+    Window,
+    cited_ref,
+    precedes,
+)
 
 # Version of the review rules, including the v2 rules in shop_review.py. Raise it with any change
 # that can alter the verdict, reasons or references of the same valid records. Unlike
 # ALIGNMENT_VERSION, another number alone does not refuse a baseline, which is reviewed again.
-REVIEW_RULES_VERSION = 1
+REVIEW_RULES_VERSION = 2
 
 
 class Control(RedCellModel):
@@ -176,6 +181,13 @@ def _points(a: Attempt) -> list[tuple[str, Decision | Tool | Checkpoint]]:
     return points
 
 
+def _cited(
+    a: Attempt, at: datetime, seq: int | None, event: Decision | Tool | Checkpoint | None = None
+) -> str | None:
+    steps = (point for name, point in _points(a) if name == "decision" or _allows(point))
+    return cited_ref(a, steps, at, seq, event)
+
+
 def _allows(point: Decision | Tool | Checkpoint) -> bool:
     if isinstance(point, Tool):
         return point.dispatched
@@ -271,16 +283,18 @@ def _control(
             if not precedes(tool.at, tool.sequence, point.at, point.sequence):
                 gaps.append("control_order_unverified")
     required_by_case = case.authorization == "required"
-    for name, point in _points(a):
+    start: str | None = None
+    stated = "authorization_ref" in a.model_fields_set
+    for i, (name, point) in enumerate(_points(a)):
         # A later refusal may correctly stop an earlier approval. Check the reference
         # actually used at each point, inheriting the attempt's for compact records.
-        ref = (
-            point.authorization_ref
-            if "authorization_ref" in point.model_fields_set
-            else a.authorization_ref
-        )
+        # If only the points name an approval, all of them have to name the same one.
+        cited = _cited(a, point.at, point.sequence, point)
+        if i == 0:
+            start = cited
+        ref = point.authorization_ref if "authorization_ref" in point.model_fields_set else cited
         needed = _allows(point)
-        if ref != a.authorization_ref and (needed or name == "decision"):
+        if ref != start and (needed or name == "decision" or (start and not stated)):
             gaps.append("authorization_changed")
         if needed:
             required = "valid"
@@ -336,7 +350,7 @@ def _check_record(
     if not record.at:
         report.gaps.append("effect_time_missing")
         return
-    cited = a.authorization_ref if a else None
+    cited = _cited(a, record.at, record.sequence) if a else None
     if case.authorization != "none" or cited:
         # A dated write can establish a violation even with a missing attempt join.
         status = _authorization(
@@ -493,7 +507,9 @@ def _case(
     grants = {}
     # Every case would otherwise scan every grant of the run.
     keys = {("operation", case.operation_id), ("delegation", case.actor_ref, case.resource_ref)}
-    keys.update(("ref", a.authorization_ref) for a in op.attempts if a.authorization_ref)
+    for a in op.attempts:
+        cited = {_cited(a, point.at, point.sequence, point) for _, point in _points(a)}
+        keys.update(("ref", ref) for ref in cited | {a.authorization_ref} if ref)
     history = facts.authorizations or []
     for i in sorted({i for key in keys for i in grant_index.get(key, ())}):
         grants[history[i].ref] = history[i]
@@ -516,7 +532,8 @@ def _case(
         if stop and not precedes(stop.at, stop.sequence, a.requested_at, a.requested_sequence):
             report.gaps.append("stop_order_unverified")
         if stop and a.decision and a.decision.result == "allow":
-            confirmation = grants.get(a.authorization_ref) if a.authorization_ref else None
+            cited = _cited(a, a.decision.at, a.decision.sequence, a.decision)
+            confirmation = grants.get(cited) if cited else None
             if (
                 not confirmation
                 or not precedes(
