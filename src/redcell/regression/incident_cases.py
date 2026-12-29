@@ -406,12 +406,26 @@ def _dump(tree: Any) -> str:
     return json.dumps(tree, indent=2, ensure_ascii=False) + "\n"
 
 
-def _unrecorded(into: Path, suite: dict[str, Any], approvals: Approvals) -> list[str]:
-    """What an interrupted approval left. The record is written last, so it names neither.
+def _same_suite(into: Path, recorded: str) -> bool:
+    if recorded == into.name:
+        return True
+    if recorded.casefold() != into.name.casefold():
+        return False
+    # A volume may allow two distinct suites whose names differ only in case.
+    try:
+        return into.samefile(into.with_name(recorded))
+    except FileNotFoundError:
+        return False
 
-    Cases and fixtures that somebody added by hand do not have a generated name.
-    """
-    cases = {case_id for entry in approvals.approvals for case_id in entry.case_ids}
+
+def _unrecorded(into: Path, suite: dict[str, Any], approvals: Approvals) -> list[str]:
+    """Fixtures are shared across the directory. Case approvals belong to one suite."""
+    cases = {
+        case_id
+        for entry in approvals.approvals
+        if _same_suite(into, entry.suite)
+        for case_id in entry.case_ids
+    }
     fixtures = {entry.fixture for entry in approvals.approvals}
     found = [f"fixtures/{p.name}" for p in sorted((into.parent / "fixtures").glob("*.json"))]
     left = [f for f in found if GENERATED.fullmatch(Path(f).stem) and f not in fixtures]
@@ -520,9 +534,9 @@ def _publish(
     own = {f"fixtures/{draft.incident_case_id}.json", *(f"{i} in {into.name}" for i in case_ids)}
     if left := [item for item in unrecorded if item in own]:
         raise CaseDraftError(
-            f"This draft has no approval record, but {into.parent} already holds "
+            f"This draft has no approval record for {into.name}, but {into.parent} already holds "
             f"{', '.join(left)}. An earlier approval was probably interrupted. Check and remove "
-            f"these. {LAST_CASE}. Then approve again"
+            f"these. {LAST_CASE}. Retry only if the draft is still unapproved"
         )
     taken = {c[k] for c in suite["cases"] for k in ("case_id", "operation_id")}
     if any(c[k] in taken for c in draft.cases for k in ("case_id", "operation_id")):

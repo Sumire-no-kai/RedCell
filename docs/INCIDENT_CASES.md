@@ -122,8 +122,10 @@ put back either, the message names the cases that are still in it.
 
 A process that stops between writes can leave a fixture, possibly empty, and
 cases in the suite. The next approval checks generated fixtures in that
-directory and generated case IDs in the selected suite. Use the original
-`--into` path to check both.
+directory and generated case IDs in the selected suite. An approval for a
+different suite can account for a shared fixture. Only a record for the
+selected suite can account for its cases. Use the original `--into` path
+to check both.
 
 - **The same draft again** is refused with exit `4`. Nothing is written, and the
   message names the fixture and the cases without a record.
@@ -136,14 +138,15 @@ RedCell never removes these files itself. To recover:
 2. Compare the named items with `approvals.json`. If the record was lost or
    edited by hand, restore it from version control instead. If this was the
    first approval in the directory, there is no record yet.
-3. After confirming which entries belong to the interrupted draft, delete
-   its fixture and remove only those cases from the suite. Preserve any
+3. Remove only the named cases from the affected suite. Delete a fixture
+   only if it is listed as unrecorded and no approval references it. Preserve any
    later approvals, even if they have yet to be committed. If
    no other case is left, delete the suite file. A suite needs at least one
    case, and the next approval creates the file again.
 4. Delete a leftover `.regression.json.<number>.tmp` or
    `.approvals.json.<number>.tmp`, if there is one.
-5. Approve the same draft again.
+5. If the draft was approved in another suite, keep that approval and its
+   fixture. Otherwise, approve the same draft again.
 
 The check recognizes generated names by their pattern. Check the origin of
 any matching names you created by hand. `regression compare` reads the suite and does
