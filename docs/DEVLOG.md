@@ -39,6 +39,23 @@
 
 ---
 
+## 2026-12-29 14:16 AEDT · Step 01 · Run recovery (#185)
+
+- Began `refactor/run-resume-boundary` at `08e4af0`. Characterize run recovery and measure database activity before moving recovery out of the main loop. Preserve the store transactions and retry decisions.
+- 14:20 AEDT · The 28 new offline cases passed on the baseline. Each controller runs without interruption and then with an interruption after each nonterminal write, including a saved request without a reply and a saved reply without a decision.
+- 14:22 AEDT · Separated new-run setup from resume, with a shared single-use claim and execution loop. On recovery, pending controller requests and successful replies without a decision keep their distinct failure codes and accounting. The 171 related tests passed, as did Ruff lint, Ruff format and Black on the changed Python files.
+- 14:22 AEDT · Step 02 · Compared all 28 cases on macOS with Python 3.13 and temporary SQLite files. The event order and SQL counts matched across six pairs (1,220 SELECT, 497 INSERT, 289 UPDATE and 426 transaction commits per suite including setup and checks). Median wall times in fresh processes were 0.877 s before and 1.092 s after. With both implementations in one process, alternating their order for eight pairs after warmup, medians were 0.954 s and 1.001 s. The timings varied substantially between runs.
+
+---
+
+## 2026-12-29 14:16 AEDT · Step 01 · Feedback attempt settlement (#186)
+
+- Began `refactor/feedback-attempt-settlement` at `08e4af0`. Record the outcome of each attempt before moving the common settlement steps. Keep event creation and persistence with the existing state owner.
+- 14:17 AEDT · All 30 new cases passed on the baseline, including cancellation and a failed write at each step. The feedback run owns its active attempt and uses a synchronous store. The other orchestrator owns selection retry and recovery, so the two event writers stay separate.
+- 14:18 AEDT · Consolidated failed-decision event writes and closure of an open attempt at normal run completion. Retained the previous cancellation result, cost calculation, and write order. Feedback and budget tests passed (120 tests). Ruff lint, Ruff format and Black passed on both changed Python files.
+
+---
+
 ## 2026-12-29 14:16 AEDT · Step 01 · v3 授权查找与事件顺序 · #184
 
 - 在 `refactor/evidence-order-and-uniqueness` 上以 `08e4af0` 为基线，分别增加记录、匹配事件、用例和授权数量，核对整份报告及开销。

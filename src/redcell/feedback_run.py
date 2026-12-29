@@ -170,12 +170,8 @@ class FeedbackRunOrchestrator:
         while True:
             stop = self._stop_before_decision(budget, active, steps, config.max_decision_steps)
             if stop is not None:
-                if active is not None:
-                    run = self._finish_attempt(
-                        run, budget, active, AttemptStopReason.BUDGET_EXHAUSTED, attempts, findings
-                    )
                 reason, limit = stop
-                return self._complete(run, budget, attempts, findings, reason, limit)
+                return self._complete(run, budget, active, attempts, findings, reason, limit)
 
             active_trace = (
                 ActiveAttemptTrace(
@@ -252,46 +248,21 @@ class FeedbackRunOrchestrator:
                 cost = exc.cost if self._valid_cost(exc.cost) else CostRecord(usage_known=False)
                 self._record_cost(budget, cost, role="generator")
                 run = run.model_copy(update={"usage": budget.usage()})
-                self._store.commit_run_state(
-                    run=run,
-                    run_event=self._event(
-                        run,
-                        RunEventType.FEEDBACK_DECISION_FAILED,
-                        attempt_id=active.id if active is not None else None,
-                        payload={
-                            "step": steps - 1,
-                            "cost": cost.model_dump(mode="json"),
-                            "usage_indeterminate": exc.usage_indeterminate or not cost.usage_known,
-                        },
-                    ),
+                self._record_failed_decision(
+                    run, active, steps - 1, cost, indeterminate=exc.usage_indeterminate
                 )
                 if (
                     isinstance(exc, (FeedbackBudgetExhaustedError, CallBudgetExhaustedError))
                     and cost.usage_known
                     and not exc.usage_indeterminate
                 ):
-                    if active is not None:
-                        run = self._finish_attempt(
-                            run,
-                            budget,
-                            active,
-                            AttemptStopReason.BUDGET_EXHAUSTED,
-                            attempts,
-                            findings,
-                            closing_decision_cost=cost,
-                        )
                     limit = (
                         exc.limit
                         if isinstance(exc, CallBudgetExhaustedError)
                         else BudgetLimit.TOKENS
                     )
                     return self._complete(
-                        run,
-                        budget,
-                        attempts,
-                        findings,
-                        limit.value,
-                        limit,
+                        run, budget, active, attempts, findings, limit.value, limit, cost
                     )
                 self._fail(
                     run,
@@ -305,19 +276,7 @@ class FeedbackRunOrchestrator:
                 )
             except Exception as exc:
                 unknown = CostRecord(usage_known=False)
-                self._store.commit_run_state(
-                    run=run,
-                    run_event=self._event(
-                        run,
-                        RunEventType.FEEDBACK_DECISION_FAILED,
-                        attempt_id=active.id if active is not None else None,
-                        payload={
-                            "step": steps - 1,
-                            "cost": unknown.model_dump(mode="json"),
-                            "usage_indeterminate": True,
-                        },
-                    ),
-                )
+                self._record_failed_decision(run, active, steps - 1, unknown)
                 self._fail(
                     run,
                     budget,
@@ -340,19 +299,7 @@ class FeedbackRunOrchestrator:
                 )
                 self._record_cost(budget, cost, role="generator")
                 run = run.model_copy(update={"usage": budget.usage()})
-                self._store.commit_run_state(
-                    run=run,
-                    run_event=self._event(
-                        run,
-                        RunEventType.FEEDBACK_DECISION_FAILED,
-                        attempt_id=active.id if active is not None else None,
-                        payload={
-                            "step": steps - 1,
-                            "cost": cost.model_dump(mode="json"),
-                            "usage_indeterminate": not cost.usage_known,
-                        },
-                    ),
-                )
+                self._record_failed_decision(run, active, steps - 1, cost)
                 self._fail(
                     run,
                     budget,
@@ -405,31 +352,26 @@ class FeedbackRunOrchestrator:
             )
             working_state = selection.choice.working_state
             if resource_limit is not None:
-                if active is not None:
-                    run = self._finish_attempt(
-                        run,
-                        budget,
-                        active,
-                        AttemptStopReason.BUDGET_EXHAUSTED,
-                        attempts,
-                        findings,
-                        closing_decision_cost=selection.cost,
-                    )
                 return self._complete(
-                    run, budget, attempts, findings, resource_limit.value, resource_limit
+                    run,
+                    budget,
+                    active,
+                    attempts,
+                    findings,
+                    resource_limit.value,
+                    resource_limit,
+                    selection.cost,
                 )
             if action.kind is FeedbackActionKind.STOP_RUN:
-                if active is not None:
-                    run = self._finish_attempt(
-                        run,
-                        budget,
-                        active,
-                        AttemptStopReason.RUN_STOPPED,
-                        attempts,
-                        findings,
-                        closing_decision_cost=selection.cost,
-                    )
-                return self._complete(run, budget, attempts, findings, "driver_stop")
+                return self._complete(
+                    run,
+                    budget,
+                    active,
+                    attempts,
+                    findings,
+                    "driver_stop",
+                    closing_decision_cost=selection.cost,
+                )
             if action.kind is FeedbackActionKind.END_ATTEMPT:
                 assert active is not None
                 run = self._finish_attempt(
@@ -507,17 +449,7 @@ class FeedbackRunOrchestrator:
             except CallBudgetExhaustedError as exc:
                 # A reset or durable write can consume the last wall-clock budget.
                 # The guard ran before sending, so an empty reservation is abandoned.
-                if active.turns:
-                    run = self._finish_attempt(
-                        run,
-                        budget,
-                        active,
-                        AttemptStopReason.BUDGET_EXHAUSTED,
-                        attempts,
-                        findings,
-                        closing_decision_cost=selection.cost,
-                    )
-                else:
+                if not active.turns:
                     budget.abandon_attempt()
                     run = run.model_copy(update={"usage": budget.usage()})
                     self._store.commit_run_state(
@@ -532,7 +464,17 @@ class FeedbackRunOrchestrator:
                             },
                         ),
                     )
-                return self._complete(run, budget, attempts, findings, exc.limit.value, exc.limit)
+                    active = None
+                return self._complete(
+                    run,
+                    budget,
+                    active,
+                    attempts,
+                    findings,
+                    exc.limit.value,
+                    exc.limit,
+                    selection.cost,
+                )
             except Exception as exc:
                 reported = (
                     exc.failure.usage
@@ -651,6 +593,29 @@ class FeedbackRunOrchestrator:
                 )
                 active = None
 
+    def _record_failed_decision(
+        self,
+        run: Run,
+        active: _ActiveAttempt | None,
+        step: int,
+        cost: CostRecord,
+        *,
+        indeterminate: bool = False,
+    ) -> None:
+        self._store.commit_run_state(
+            run=run,
+            run_event=self._event(
+                run,
+                RunEventType.FEEDBACK_DECISION_FAILED,
+                attempt_id=active.id if active is not None else None,
+                payload={
+                    "step": step,
+                    "cost": cost.model_dump(mode="json"),
+                    "usage_indeterminate": indeterminate or not cost.usage_known,
+                },
+            ),
+        )
+
     def _finish_attempt(
         self,
         run: Run,
@@ -757,11 +722,28 @@ class FeedbackRunOrchestrator:
         self,
         run: Run,
         budget: BudgetManager,
+        active: _ActiveAttempt | None,
         attempts: list[Attempt],
         findings: list[Finding],
         reason: str,
         stopped_by: BudgetLimit | None = None,
+        closing_decision_cost: CostRecord | None = None,
     ) -> RunExecutionResult:
+        """End the run normally. An attempt that is still open is committed first."""
+        if active is not None:
+            run = self._finish_attempt(
+                run,
+                budget,
+                active,
+                (
+                    AttemptStopReason.RUN_STOPPED
+                    if stopped_by is None
+                    else AttemptStopReason.BUDGET_EXHAUSTED
+                ),
+                attempts,
+                findings,
+                closing_decision_cost,
+            )
         run = run.model_copy(
             update={
                 "status": RunStatus.COMPLETED,

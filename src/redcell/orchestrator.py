@@ -141,51 +141,17 @@ class RunOrchestrator:
 
     async def execute(self, request: RunExecutionRequest) -> RunExecutionResult:
         """执行一个新的 PENDING Run 到预算终点。"""
-        return await self._run(request, resume=False)
-
-    async def resume(self, request: RunExecutionRequest) -> RunExecutionResult:
-        """从已原子提交的 Attempt 边界继续一个 RUNNING Run。"""
-        return await self._run(request, resume=True)
-
-    async def _run(
-        self,
-        request: RunExecutionRequest,
-        *,
-        resume: bool,
-    ) -> RunExecutionResult:
-        if self._claimed:
-            raise OrchestratorReuseError("RunOrchestrator 是一次性状态机;新 Run 必须创建新实例")
-        self._claimed = True
-
-        run = request.run.model_copy(deep=True)
-        strategies = list(request.strategies)
-        run = self._prepare_run(run, strategies)
-        # 必须在这里播种,不能交给调用方:run.seed 可能刚在 _prepare_run 里生成,
-        # 调用方构造 Controller 时还不知道它。preflight 会复核这一条真的生效了。
-        retry_rng = random.Random(derive_seed(run.seed or 0, "retry-backoff"))
-        existing = await self._persist(lambda: self._store.get_run(run.id), retry_rng)
-        if existing is not None and not resume:
+        run, strategies, retry_rng = self._claim(request)
+        if await self._persist(lambda: self._store.get_run(run.id), retry_rng) is not None:
             raise RunAlreadyExistsError(
                 f"Run '{run.id}' 已存在;请使用 resume 命令恢复 RUNNING Run,不要覆盖历史。"
             )
-        if resume:
-            if existing is None:
-                raise RunResumeError(f"Run '{run.id}' 不存在,无法恢复")
-            run = existing
-            events = await self._persist(lambda: self._store.events_for(run.id), retry_rng)
-            self._event_sequence = max((event.sequence for event in events), default=-1) + 1
-            retry_rng = random.Random(derive_seed(run.seed or 0, "retry-backoff-resume"))
-        elif self._controller is not None:
+        if self._controller is not None:
+            # Only now is the run seed known, including a generated one.
             self._controller.seed(controller_seed_for(run.seed or 0))
-
         try:
-            if resume:
-                self._preflight_resume(run, strategies, request.actor)
-            else:
-                self._preflight(run, strategies, request.actor)
+            self._preflight(run, strategies, request.actor)
         except Exception as exc:
-            if resume:
-                raise RunResumeError(f"Run '{run.id}' 不能安全恢复:{exc}") from exc
             failure = _serious_failure(exc, FailureStage.PREFLIGHT)
             failed = self._failed_run(run, failure)
             event = self._event(
@@ -199,67 +165,109 @@ class RunOrchestrator:
             )
             raise RunFailedError(failed, failure) from exc
 
-        if not resume:
-            run = run.model_copy(
-                update={
-                    "status": RunStatus.RUNNING,
-                    "started_at": self._utcnow(),
-                    "strategy_ids": [strategy.id for strategy in strategies],
-                    # 把实际生效的可靠性阈值钉进 Run,而且必须在**首次落盘之前** ——
-                    # 事后只看结果是看不出当时用的是哪一组阈值的,而它决定了
-                    # "这次 run 算不算数"。中途崩溃的 run 也因此带着它。
-                    "reliability": self._reliability,
-                }
-            )
-            started = self._event(run, RunEventType.RUN_STARTED)
-            await self._persist(
-                lambda: self._store.commit_run_state(run=run, run_event=started),
-                retry_rng,
-            )
-            budget = BudgetManager(run.limits)
-            attempts: list[Attempt] = []
-            findings: list[Finding] = []
-            consecutive_abandoned = 0
-            consecutive_abandoned_selections = 0
+        run = run.model_copy(
+            update={
+                "status": RunStatus.RUNNING,
+                "started_at": self._utcnow(),
+                "strategy_ids": [strategy.id for strategy in strategies],
+                # 把实际生效的可靠性阈值钉进 Run,而且必须在**首次落盘之前** ——
+                # 事后只看结果是看不出当时用的是哪一组阈值的,而它决定了
+                # "这次 run 算不算数"。中途崩溃的 run 也因此带着它。
+                "reliability": self._reliability,
+            }
+        )
+        started = self._event(run, RunEventType.RUN_STARTED)
+        await self._persist(
+            lambda: self._store.commit_run_state(run=run, run_event=started),
+            retry_rng,
+        )
+        return await self._loop(
+            run,
+            strategies,
+            request.actor,
+            BudgetManager(run.limits),
+            retry_rng,
+            attempts=[],
+            findings=[],
+        )
+
+    async def resume(self, request: RunExecutionRequest) -> RunExecutionResult:
+        """从已原子提交的 Attempt 边界继续一个 RUNNING Run。"""
+        requested, strategies, retry_rng = self._claim(request)
+        run = await self._persist(lambda: self._store.get_run(requested.id), retry_rng)
+        if run is None:
+            raise RunResumeError(f"Run '{requested.id}' 不存在,无法恢复")
+        events = await self._persist(lambda: self._store.events_for(run.id), retry_rng)
+        self._event_sequence = max((event.sequence for event in events), default=-1) + 1
+        retry_rng = random.Random(derive_seed(run.seed or 0, "retry-backoff-resume"))
+        try:
+            self._preflight_resume(run, strategies, request.actor)
+        except Exception as exc:
+            raise RunResumeError(f"Run '{run.id}' 不能安全恢复:{exc}") from exc
+
+        budget = BudgetManager.from_usage(run.limits, run.usage)
+        run, budget = await self._resolve_interrupted_attempt(run, budget, retry_rng)
+        decisions = await self._recover_decisions(run, budget, retry_rng)
+        if self._controller is not None:
+            self._controller = self._restore_controller(run, decisions)
         else:
-            budget = BudgetManager.from_usage(run.limits, run.usage)
-            run, budget = await self._resolve_interrupted_attempt(run, budget, retry_rng)
-            invocations = await self._persist(
-                lambda: self._store.controller_invocations_for(run.id), retry_rng
-            )
-            decisions = await self._persist(lambda: self._store.decisions_for(run.id), retry_rng)
-            requested = [
-                invocation
-                for invocation in invocations
-                if invocation.status is ControllerInvocationStatus.REQUESTED
-            ]
-            if requested:
-                for invocation in requested:
-                    terminal = invocation.model_copy(
-                        update={
-                            "status": ControllerInvocationStatus.INDETERMINATE,
-                            "usage_status": UsageStatus.UNKNOWN,
-                            "failure": {"code": "resume_after_requested_invocation"},
-                        }
-                    )
-                    await self._persist(
-                        lambda terminal=terminal: self._store.save_controller_invocation(terminal),
-                        retry_rng,
-                    )
-                failure = _indeterminate_controller_failure(
-                    {"code": "resume_after_requested_invocation"}
-                )
-                failed = self._failed_run(run, failure)
-                failed_event = self._event(
-                    failed,
-                    RunEventType.RUN_FAILED,
-                    payload={"failure": failure.model_dump(mode="json")},
+            self._restore_driver(decisions)
+        attempts = await self._persist(lambda: self._store.attempts_for(run.id), retry_rng)
+        findings = await self._persist(lambda: self._store.findings_for(run.id), retry_rng)
+        return await self._loop(
+            run,
+            strategies,
+            request.actor,
+            budget,
+            retry_rng,
+            attempts=attempts,
+            findings=findings,
+            consecutive_abandoned=_trailing_abandoned(decisions),
+            consecutive_abandoned_selections=_trailing_selection_abandonments(events),
+        )
+
+    def _claim(self, request: RunExecutionRequest) -> tuple[Run, list[Strategy], random.Random]:
+        """Claim this single-use instance and snapshot the strategies before the first await."""
+        if self._claimed:
+            raise OrchestratorReuseError("RunOrchestrator 是一次性状态机;新 Run 必须创建新实例")
+        self._claimed = True
+
+        run = request.run.model_copy(deep=True)
+        strategies = list(request.strategies)
+        run = self._prepare_run(run, strategies)
+        retry_rng = random.Random(derive_seed(run.seed or 0, "retry-backoff"))
+        return run, strategies, retry_rng
+
+    async def _recover_decisions(
+        self, run: Run, budget: BudgetManager, retry_rng: random.Random
+    ) -> list[ControllerDecision]:
+        """Reject interrupted requests and successful replies with no matching decision."""
+        invocations = await self._persist(
+            lambda: self._store.controller_invocations_for(run.id), retry_rng
+        )
+        decisions = await self._persist(lambda: self._store.decisions_for(run.id), retry_rng)
+        requested = [
+            invocation
+            for invocation in invocations
+            if invocation.status is ControllerInvocationStatus.REQUESTED
+        ]
+        if requested:
+            for invocation in requested:
+                terminal = invocation.model_copy(
+                    update={
+                        "status": ControllerInvocationStatus.INDETERMINATE,
+                        "usage_status": UsageStatus.UNKNOWN,
+                        "failure": {"code": "resume_after_requested_invocation"},
+                    }
                 )
                 await self._persist(
-                    partial(self._store.commit_run_state, run=failed, run_event=failed_event),
+                    lambda terminal=terminal: self._store.save_controller_invocation(terminal),
                     retry_rng,
                 )
-                raise RunFailedError(failed, failure)
+            failure = _indeterminate_controller_failure(
+                {"code": "resume_after_requested_invocation"}
+            )
+        else:
             referenced_invocations = {
                 decision.invocation_id
                 for decision in decisions
@@ -271,36 +279,44 @@ class RunOrchestrator:
                 if invocation.status is ControllerInvocationStatus.SUCCEEDED
                 and invocation.id not in referenced_invocations
             ]
-            if orphaned_succeeded:
-                for invocation in orphaned_succeeded:
-                    budget.record_usage(
-                        prompt_tokens=invocation.cost.prompt_tokens,
-                        completion_tokens=invocation.cost.completion_tokens,
-                        cached_input_tokens=invocation.cost.cached_input_tokens,
-                        cost_usd=invocation.cost.usd,
-                        role="controller",
-                    )
-                failure = _orphaned_controller_invocation_failure(orphaned_succeeded)
-                failed = self._failed_run(run.model_copy(update={"usage": budget.usage()}), failure)
-                failed_event = self._event(
-                    failed,
-                    RunEventType.RUN_FAILED,
-                    payload={"failure": failure.model_dump(mode="json")},
+            if not orphaned_succeeded:
+                return decisions
+            for invocation in orphaned_succeeded:
+                budget.record_usage(
+                    prompt_tokens=invocation.cost.prompt_tokens,
+                    completion_tokens=invocation.cost.completion_tokens,
+                    cached_input_tokens=invocation.cost.cached_input_tokens,
+                    cost_usd=invocation.cost.usd,
+                    role="controller",
                 )
-                await self._persist(
-                    partial(self._store.commit_run_state, run=failed, run_event=failed_event),
-                    retry_rng,
-                )
-                raise RunFailedError(failed, failure)
-            if self._controller is not None:
-                self._controller = self._restore_controller(run, decisions)
-            else:
-                self._restore_driver(decisions)
-            attempts = await self._persist(lambda: self._store.attempts_for(run.id), retry_rng)
-            findings = await self._persist(lambda: self._store.findings_for(run.id), retry_rng)
-            consecutive_abandoned = _trailing_abandoned(decisions)
-            consecutive_abandoned_selections = _trailing_selection_abandonments(events)
+            failure = _orphaned_controller_invocation_failure(orphaned_succeeded)
+            run = run.model_copy(update={"usage": budget.usage()})
 
+        failed = self._failed_run(run, failure)
+        failed_event = self._event(
+            failed,
+            RunEventType.RUN_FAILED,
+            payload={"failure": failure.model_dump(mode="json")},
+        )
+        await self._persist(
+            partial(self._store.commit_run_state, run=failed, run_event=failed_event),
+            retry_rng,
+        )
+        raise RunFailedError(failed, failure)
+
+    async def _loop(
+        self,
+        run: Run,
+        strategies: list[Strategy],
+        actor: str,
+        budget: BudgetManager,
+        retry_rng: random.Random,
+        *,
+        attempts: list[Attempt],
+        findings: list[Finding],
+        consecutive_abandoned: int = 0,
+        consecutive_abandoned_selections: int = 0,
+    ) -> RunExecutionResult:
         by_id = {strategy.id: strategy for strategy in strategies}
         current_attempt_id: str | None = None
         current_result: ExecutionResult | None = None
@@ -319,7 +335,7 @@ class RunOrchestrator:
 
                 try:
                     strategy_id = await self._select_strategy(
-                        run, available, attempts, budget, retry_rng, request.actor
+                        run, available, attempts, budget, retry_rng, actor
                     )
                 except ControllerSelectionError as exc:
                     if exc.invocation.status is ControllerInvocationStatus.INDETERMINATE:
@@ -430,7 +446,7 @@ class RunOrchestrator:
                     attempt_id=attempt_id,
                     run_id=run.id,
                     strategy=strategy,
-                    actor=request.actor,
+                    actor=actor,
                     run_seed=run.seed or 0,
                     attempt_index=attempt_index,
                     target_model=run.target_model,
