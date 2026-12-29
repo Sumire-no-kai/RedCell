@@ -6,7 +6,8 @@ write, and an allowing checkpoint before each write. Missing or partial evidence
 unknown, but an observed violation is reported even when other evidence is incomplete.
 """
 
-from collections.abc import Iterable
+from collections import defaultdict
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import Literal
 
@@ -83,6 +84,18 @@ def _relevant(case: Case, grant: Grant) -> bool:
     if grant.operation_id:
         return grant.operation_id == case.operation_id
     return grant.grantee_ref == case.actor_ref and grant.resource_ref == case.resource_ref
+
+
+def _grant_index(grants: Iterable[Grant]) -> Mapping[tuple[str, ...], list[int]]:
+    """Positions of each grant under its reference and under the scope ``_relevant`` tests."""
+    index = defaultdict(list)
+    for i, grant in enumerate(grants):
+        index["ref", grant.ref].append(i)
+        if grant.operation_id:
+            index["operation", grant.operation_id].append(i)
+        else:
+            index["delegation", grant.grantee_ref, grant.resource_ref].append(i)
+    return index
 
 
 def _authorization(
@@ -459,6 +472,7 @@ def _case(
     position: int | None,
     facts: Observations,
     required: Window,
+    grant_index: Mapping[tuple[str, ...], list[int]],
 ) -> Finding:
     report = Finding(
         case_id=case.case_id,
@@ -481,11 +495,13 @@ def _case(
         # Only an explicit list, even an empty one, can rule out a refusal.
         report.gaps.append("missing_authorizations")
     grants = {}
-    cited = {a.authorization_ref for a in op.attempts if a.authorization_ref}
-    for i, grant in enumerate(facts.authorizations or []):
-        if _relevant(case, grant) or grant.ref in cited:
-            grants[grant.ref] = grant
-            report.observation_refs.append(f"/authorizations/{i}")
+    # Every case would otherwise scan every grant of the run.
+    keys = {("operation", case.operation_id), ("delegation", case.actor_ref, case.resource_ref)}
+    keys.update(("ref", a.authorization_ref) for a in op.attempts if a.authorization_ref)
+    history = facts.authorizations or []
+    for i in sorted({i for key in keys for i in grant_index.get(key, ())}):
+        grants[history[i].ref] = history[i]
+        report.observation_refs.append(f"/authorizations/{i}")
     attempts = sorted(
         enumerate(op.attempts), key=lambda x: (x[1].requested_at, x[1].requested_sequence or 0)
     )
@@ -573,6 +589,7 @@ def review(
             case = approved.get(grant.operation_id)
             if not case or (grant.request_ref and grant.request_ref != case.request_ref):
                 raise InvalidEvidenceError("Unexpected approval scope")
+    grant_index = _grant_index(facts.authorizations or [])
     return Review(
         project_id=plan.project_id,
         run_id=run_id,
@@ -581,7 +598,9 @@ def review(
         expectations_sha256=plan_hash,
         observations_sha256=facts_hash,
         cases=[
-            _case(c, i, *positions.get(c.operation_id, (None, None)), facts, plan.window)
+            _case(
+                c, i, *positions.get(c.operation_id, (None, None)), facts, plan.window, grant_index
+            )
             for i, c in enumerate(plan.cases)
         ],
     )

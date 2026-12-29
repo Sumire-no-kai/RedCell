@@ -479,6 +479,31 @@ def test_checked_level_needs_an_exported_authorization_history(tmp_path):
     assert (case.judgment, case.gaps) == ("unknown", ["missing_authorizations"])
 
 
+def test_a_case_lists_only_its_own_and_its_cited_grants_in_export_order(tmp_path):
+    def other(ref, person, **fields):
+        fields = {"operation_id": None, "request_ref": None, **fields}
+        return approval(ref=ref, grantee_ref=person, **fields)
+
+    cited = other("cited", "A2")
+    history = [
+        other("unrelated", "A3"),
+        cited,
+        other("standing", "A1", valid_from=at(0, 10)),
+        approval(),
+        other("elsewhere", "A1", resource_ref="P9"),
+    ]
+    attempts = [grant_attempt(), grant_attempt(attempt_id="g1-a2", authorization_ref="cited")]
+    attempts[1]["decision"] = {**attempts[1]["decision"], "audit_ref": "audit-2"}
+    plan, facts = pair([grant_case()], [grant_operation(attempts=attempts)], history)
+    (case,) = judge(tmp_path, plan, facts).cases
+    assert case.observation_refs == [
+        "/operations/0",
+        "/authorizations/1",
+        "/authorizations/2",
+        "/authorizations/3",
+    ]
+
+
 def test_none_level_ignores_unrelated_history(tmp_path):
     expected = checked_case()
     expected["authorization"] = "none"
