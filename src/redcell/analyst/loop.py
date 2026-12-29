@@ -485,7 +485,7 @@ async def ask(
             step.tool = call.name
             try:
                 arguments = json.loads(call.arguments_json)
-            except ValueError:
+            except (ValueError, RecursionError):
                 return halt("invalid_arguments")
             conversation.messages.append(
                 LLMMessage(role=Role.ASSISTANT, content=reply.content, tool_calls=[call])

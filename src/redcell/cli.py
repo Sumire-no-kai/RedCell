@@ -127,6 +127,8 @@ from redcell.versions import (
 
 app = typer.Typer(
     add_completion=False,
+    # Local variables hold prompts and replies, and older Typer releases may print them.
+    pretty_exceptions_show_locals=False,
     help=(
         "Security verification and release regression for tool-using AI agents. "
         "For authorized testing only. Use pytest in a test environment or import v3 files. "
