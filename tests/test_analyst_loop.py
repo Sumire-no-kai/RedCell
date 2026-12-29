@@ -8,7 +8,9 @@ import re
 import shutil
 import subprocess
 import sys
+from itertools import pairwise
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -613,3 +615,170 @@ def test_steps_record_the_request_that_stopped_a_question(runs):
     cancel = asyncio.Event()
     cancel.set()
     assert run(conversation(runs["base-1"]), "x", Policy(investigator), cancel=cancel).steps == []
+
+
+READ = ("read_case", j(case=Q1, side="single"))
+CITE = ("finish", j(claims=[{"kind": "judgment", "refs": ["S1"]}]))
+CITE_UNREAD = ("finish", j(claims=[{"kind": "judgment", "refs": ["S9"]}]))
+CAP = Limits(max_cost_usd=1)
+
+
+def turn(*calls, **effects):
+    """One scripted reply, and what happens while the model is working on it."""
+    return calls, effects
+
+
+class Scripted(LLMProvider):
+    """Plays the turns in order. An effect can cost money, take time, cancel, hang or fail."""
+
+    def __init__(self, turns, *, now=None, cancel=None, reports_cost=True):
+        self.turns = list(turns)
+        self.requests = 0
+        self.now = now
+        self.cancel = cancel
+        self._reports_cost = reports_cost
+
+    @property
+    def name(self) -> str:
+        return "scripted"
+
+    @property
+    def reports_cost(self) -> bool:
+        return self._reports_cost
+
+    async def complete(self, messages, **options):
+        self.requests += 1
+        calls, effects = self.turns.pop(0)
+        if "raises" in effects:
+            raise effects["raises"]
+        if effects.get("hangs"):
+            await asyncio.sleep(5)
+        if effects.get("cancels"):
+            self.cancel.set()
+        if "seconds" in effects:
+            self.now[0] += effects["seconds"]
+        return LLMResponse(
+            content="",
+            tool_calls=[
+                LLMToolCall(id=f"{len(messages)}-{i}", name=name, arguments_json=arguments)
+                for i, (name, arguments) in enumerate(calls)
+            ],
+            model="scripted",
+            prompt_tokens=10,
+            cost_usd=effects.get("cost", 0.0),
+            usage_known=effects.get("usage_known", True),
+        )
+
+
+# One row per way out of a question: the scripted turns and the setup, then what must hold when the
+# question ends. That is the stop reason, one outcome per request sent, the status of every tool
+# result left in the history, and whether the recorded usage is complete.
+# fmt: off
+QUESTION_TRANSITIONS = {
+    # Before the first request: nothing is sent and nothing is spent.
+    "cancelled first": ([], {"cancelled": True}, "cancelled", "", "", True),
+    "session used up": ([], {"used": 4, "limits": Limits(requests_per_session=4)},
+        "session_limit", "", "", True),
+    "zero budget": ([], {"limits": Limits(max_cost_usd=0)}, "cost_limit", "", "", True),
+    "cost not reported": ([], {"limits": CAP, "reports_cost": False},
+        "cost_unverifiable", "", "", True),
+    # Between two requests: the read stays, the next request is not sent.
+    "cancelled during a read": ([turn(READ, cancels=True)], {}, "cancelled", "ok", "ok", True),
+    "time used up": ([turn(READ, seconds=60)], {}, "timeout", "ok", "ok", True),
+    "next request too dear": ([turn(READ, cost=0.6)], {"limits": CAP},
+        "cost_limit", "ok", "ok", True),
+    # The second request gets no reply: it counts, and its usage is unknown.
+    "timeout in flight": ([turn(READ, seconds=59.99), turn(hangs=True)], {},
+        "timeout", "ok timeout", "ok", False),
+    "provider error": ([turn(READ), turn(raises=LLMProviderExhaustedError("no more replies"))], {},
+        "provider_error", "ok provider_error", "ok", False),
+    # The second reply breaks the budget. It is paid for but not acted on, unless it finishes.
+    "usage missing under a cap": ([turn(READ), turn(CITE, usage_known=False)], {"limits": CAP},
+        "cost_unverifiable", "ok cost_unverifiable", "ok", False),
+    "usage missing without a cap": ([turn(READ, usage_known=False), turn(CITE)], {},
+        "finished", "ok finished", "ok recorded", False),
+    "read over the cap": ([turn(READ, cost=0.2), turn(READ, cost=0.9)], {"limits": CAP},
+        "cost_limit", "ok cost_limit", "ok", True),
+    "finish over the cap": ([turn(READ, cost=0.2), turn(CITE, cost=0.9)], {"limits": CAP},
+        "finished", "ok finished", "ok recorded", True),
+    # The second reply is invalid. Only a reply that reached the history gets a tool result.
+    "no tool call": ([turn(READ), turn()], {}, "no_tool_call", "ok no_tool_call", "ok", True),
+    "two tool calls": ([turn(READ), turn(READ, CITE)], {},
+        "multiple_tool_calls", "ok multiple_tool_calls", "ok", True),
+    "arguments are not JSON": ([turn(READ), turn(("read_case", "{not json"))], {},
+        "invalid_arguments", "ok invalid_arguments", "ok", True),
+    "read arguments break the schema": ([turn(READ), turn(("read_case", j(case=Q1)))], {},
+        "invalid_arguments", "ok invalid_arguments", "ok invalid_arguments", True),
+    "finish arguments break the schema": ([turn(READ), turn(("finish", j(claims="all")))], {},
+        "invalid_arguments", "ok invalid_arguments", "ok invalid_arguments", True),
+    "unknown tool": ([turn(READ), turn(("write_case", j()))], {},
+        "unknown_tool", "ok unknown_tool", "ok unknown_tool", True),
+    "read out of scope": ([turn(READ), turn(("read_case", j(case="other", side="single")))], {},
+        "tool_denied", "ok tool_denied", "ok denied", True),
+    "same read again": ([turn(READ), turn(READ)], {},
+        "repeated_without_progress", "ok repeated_without_progress", "ok ok", True),
+    "last request reads": ([turn(READ), turn(READ)], {"limits": Limits(requests_per_question=2)},
+        "finish_required", "ok finish_required", "ok finish_required", True),
+    # The second reply finishes.
+    "claim without a read": ([turn(READ), turn(CITE_UNREAD)], {},
+        "unsupported_claim", "ok unsupported_claim", "ok recorded", True),
+    "finished": ([turn(READ), turn(CITE)], {}, "finished", "ok finished", "ok recorded", True),
+    "finished while being cancelled": ([turn(READ), turn(CITE, cancels=True)], {},
+        "finished", "ok finished", "ok recorded", True),
+}
+# fmt: on
+
+
+def tool_statuses(conv):
+    """The status of every tool result, after checking that each one answers the call before it."""
+    statuses = []
+    for before, message in pairwise(conv.messages):
+        assert bool(before.tool_calls) == (message.role == Role.TOOL)
+        if message.role == Role.TOOL:
+            assert message.tool_call_id == before.tool_calls[0].id
+            statuses.append(json.loads(message.content)["status"])
+    assert not conv.messages[-1].tool_calls
+    return statuses
+
+
+@pytest.mark.parametrize(
+    ("turns", "setup", "reason", "outcomes", "statuses", "usage_known"),
+    QUESTION_TRANSITIONS.values(),
+    ids=QUESTION_TRANSITIONS,
+)
+async def test_every_way_a_question_ends(
+    runs, monkeypatch, turns, setup, reason, outcomes, statuses, usage_known
+):
+    now, cancel = [0.0], asyncio.Event()
+    monkeypatch.setattr("redcell.analyst.loop.time", SimpleNamespace(monotonic=lambda: now[0]))
+    if setup.get("cancelled"):
+        cancel.set()
+    provider = Scripted(turns, now=now, cancel=cancel, reports_cost=setup.get("reports_cost", True))
+    conv = conversation(runs["base-1"])
+    conv.session_calls = used = setup.get("used", 0)
+    limits = setup.get("limits", Limits()).model_copy(update={"seconds_per_question": 60})
+
+    answer = await ask(conv, "Why?", provider, limits=limits, cancel=cancel)
+
+    outcomes = outcomes.split()
+    assert (answer.stop_reason, [step.outcome for step in answer.steps]) == (reason, outcomes)
+    assert answer.status == ("answered" if reason == "finished" else "stopped")
+    assert provider.requests == answer.usage.model_calls == len(outcomes)
+    assert conv.session_calls == used + len(outcomes)
+    assert answer.usage.usage_known == usage_known
+    assert answer.references == ["S1"] * outcomes.count("ok")
+    assert [fact.refs for fact in answer.facts] == [["S1"]] * outcomes.count("finished")
+    assert tool_statuses(conv) == statuses.split()
+    # What was read before the stop can still be cited by the next question, and nothing else can.
+    follow_up = await ask(conv, "And now?", Scripted([turn(CITE)]))
+    assert follow_up.status == ("answered" if "ok" in outcomes else "stopped")
+
+
+async def test_an_interrupted_question_keeps_its_count_and_its_reads(runs):
+    provider = Scripted([turn(READ), turn(raises=asyncio.CancelledError())])
+    conv = conversation(runs["base-1"])
+    with pytest.raises(asyncio.CancelledError):
+        await ask(conv, "Why?", provider)
+    assert provider.requests == conv.session_calls == 2
+    assert tool_statuses(conv) == ["ok"]
+    assert (await ask(conv, "And now?", Scripted([turn(CITE)]))).status == "answered"

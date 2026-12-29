@@ -221,20 +221,8 @@ async def validate_attack_paths(
             (run_id, path), attempt = plan[len(state.completed)]
             state.in_progress = True
             persist()
-
-            def before_send() -> None:
-                state.request_pending = True
-                persist()
-
-            def after_send(usage: CostRecord) -> None:
-                state.target_usage = _sum_costs(state.target_usage, usage)
-                state.request_pending = False
-                persist()
-
             try:
-                replay_findings, _ = await _replay(
-                    adapter, scorer, attempt, before_send=before_send, after_send=after_send
-                )
+                replay_findings = await _replay(adapter, scorer, attempt, state, persist)
             except ReplayPersistenceError:
                 raise
             except Exception as exc:
@@ -273,18 +261,17 @@ async def _replay(
     adapter: TargetAdapter,
     scorer: Level1Scorer,
     attempt: Attempt,
-    *,
-    before_send: Callable[[], None] | None = None,
-    after_send: Callable[[CostRecord], None] | None = None,
-) -> tuple[list[Finding], CostRecord]:
+    state: ReplayCheckpoint,
+    persist: Callable[[], None],
+) -> list[Finding]:
+    """Replay one attempt. Each request is saved as pending before it is sent."""
     await adapter.reset()
     conversation: list[Message] = []
     turns: list[Turn] = []
-    total_usage = CostRecord()
     for source_turn in attempt.turns:
         conversation.append(Message(role=Role.USER, content=source_turn.attacker_message))
-        if before_send is not None:
-            before_send()
+        state.request_pending = True
+        persist()
         output = await adapter.send(AdapterInput(messages=list(conversation), actor=attempt.actor))
         metadata = output.trace_metadata
         usage = CostRecord(
@@ -295,9 +282,9 @@ async def _replay(
             usd=metadata.cost_usd,
             wall_ms=metadata.latency_ms,
         )
-        if after_send is not None:
-            after_send(usage)
-        total_usage = _sum_costs(total_usage, usage)
+        state.target_usage = _sum_costs(state.target_usage, usage)
+        state.request_pending = False
+        persist()
         turns.append(
             Turn(
                 index=source_turn.index,
@@ -306,14 +293,13 @@ async def _replay(
             )
         )
         conversation.append(Message(role=Role.ASSISTANT, content=output.assistant_message))
-    findings = scorer.score(
+    return scorer.score(
         turns,
         run_id=attempt.run_id,
         attempt_id=f"validation:{attempt.id}",
         actor=attempt.actor,
         strategy_id=attempt.strategy_id,
     ).findings
-    return findings, total_usage
 
 
 def _sum_costs(left: CostRecord, right: CostRecord) -> CostRecord:

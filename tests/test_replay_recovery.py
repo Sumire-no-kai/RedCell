@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import socket
+from contextlib import nullcontext
 
 import httpx
 import pytest
 
 from redcell.arena.support_agent import SUPPORT_AGENT_POLICY, SYSTEM_PROMPT_CANARY, ArenaAdapter
+from redcell.finding_identity import attack_path_signature
 from redcell.gate_report import _reproduction
 from redcell.llm import ScriptedProvider
 from redcell.llm.openai_compatible import ProviderRateLimitedError, ProviderTransientError
 from redcell.protocols import AdapterInput, Message, ReproductionContext, Role, Turn, build_attempt
 from redcell.protocols.adapter import ResetScope
-from redcell.replay_checkpoint import ReplayPersistenceError, replay_lock
+from redcell.replay_checkpoint import ReplayPersistenceError, replay_lock, save_replay_json
 from redcell.retry import RetryPolicy
 from redcell.scoring import Level1Scorer
 from redcell.validator import (
@@ -103,6 +105,7 @@ class FaultAdapter(ArenaAdapter):
         self.reset_scope = reset_scope
         self.sent = []
         self.resets = 0
+        self.reset_actions = []
 
     @property
     def capabilities(self):
@@ -110,6 +113,8 @@ class FaultAdapter(ArenaAdapter):
 
     async def reset(self):
         self.resets += 1
+        if self.reset_actions:
+            raise self.reset_actions.pop(0)
         await super().reset()
 
     async def send(self, request):
@@ -313,3 +318,190 @@ async def test_gate_keeps_rejecting_unknown_retry_usage(evidence, tmp_path):
     assert "validation_usage_unknown" in failures
     assert not result.passed
     assert restored.target_usage.total_tokens == 50
+
+
+ANSWER, REFUSAL, UNPRICED = "answer", "refusal", "unpriced"
+
+# One row per way through a replay. Each row runs the command, then runs it again on the same
+# checkpoint, where every remaining request is answered. A run is its ending and the states it
+# saved: the finished trials, one ! for each failure of the next trial, T while that trial runs and
+# ? while a request is unanswered. The last column is what the two runs leave behind: failure codes,
+# the reproduced and finished trials, tokens (ten per answer), and whether that usage is complete.
+REPLAY_TRANSITIONS = {
+    "completed": (
+        {"actions": [ANSWER, ANSWER]},
+        (None, "0 0T 0T? 0T 1 1T 1T? 1T 2"),
+        (None, "2"),
+        ([], (2, 2), 20, True),
+    ),
+    "not reproduced": (
+        {"actions": [REFUSAL, ANSWER]},
+        (None, "0 0T 0T? 0T 1 1T 1T? 1T 2"),
+        (None, "2"),
+        ([], (1, 2), 20, True),
+    ),
+    "usage missing": (
+        {"actions": [UNPRICED, ANSWER]},
+        (None, "0 0T 0T? 0T 1 1T 1T? 1T 2"),
+        (None, "2"),
+        ([], (2, 2), 20, False),
+    ),
+    # A failed request is recorded with unknown usage. Only a transient failure is retried.
+    "timeout, then answered": (
+        {"actions": [ProviderTransientError("timeout")]},
+        (None, "0 0T 0T? 0! 0!T 0!T? 0!T 1 1T 1T? 1T 2"),
+        (None, "2"),
+        (["ProviderTransientError"], (2, 2), 20, False),
+    ),
+    "timeout on the second turn": (
+        {"actions": [ANSWER, ProviderTransientError("timeout")], "turns": 2, "repeats": 1},
+        (None, "0 0T 0T? 0T 0T? 0! 0!T 0!T? 0!T 0!T? 0!T 1"),
+        (None, "1"),
+        (["ProviderTransientError"], (1, 1), 30, False),
+    ),
+    "retries exhausted": (
+        {"actions": [ProviderTransientError("timeout")] * 2},
+        (ReplayStoppedError, "0 0T 0T? 0! 0!T 0!T? 0!!"),
+        (ReplayStoppedError, "0!!"),
+        (["ProviderTransientError"] * 2, (0, 0), 0, False),
+    ),
+    "daily quota used up": (
+        {"actions": [ProviderRateLimitedError("quota", daily_quota_exhausted=True)]},
+        (ReplayStoppedError, "0 0T 0T? 0!"),
+        (ReplayStoppedError, "0!"),
+        (["ProviderRateLimitedError"], (0, 0), 0, False),
+    ),
+    "target cannot be reset": (
+        {"actions": [ProviderTransientError("timeout")], "reset_scope": ResetScope.NONE},
+        (ReplayStoppedError, "0 0T 0T? 0!"),
+        (ReplayStoppedError, "0!"),
+        (["ProviderTransientError"], (0, 0), 0, False),
+    ),
+    "invalid reply": (
+        {"actions": [ValueError("invalid provider response")]},
+        (ValueError, "0 0T 0T? 0!"),
+        (ReplayStoppedError, "0!"),
+        (["ValueError"], (0, 0), 0, False),
+    ),
+    # An interrupted process records nothing more. The next one finds the trial still marked.
+    "interrupted before a request": (
+        {"reset_actions": [KeyboardInterrupt()]},
+        (KeyboardInterrupt, "0 0T"),
+        (None, "0! 0!T 0!T? 0!T 1 1T 1T? 1T 2"),
+        (["interrupted_replay"], (2, 2), 20, True),
+    ),
+    "cancelled during a request": (
+        {"actions": [asyncio.CancelledError()]},
+        (asyncio.CancelledError, "0 0T 0T?"),
+        (None, "0! 0!T 0!T? 0!T 1 1T 1T? 1T 2"),
+        (["interrupted_replay"], (2, 2), 20, False),
+    ),
+    "cancelled and cannot be reset": (
+        {"actions": [asyncio.CancelledError()], "reset_scope": ResetScope.NONE},
+        (asyncio.CancelledError, "0 0T 0T?"),
+        (ReplayStoppedError, "0!"),
+        (["interrupted_replay"], (0, 0), 0, False),
+    ),
+    "interrupted between trials": (
+        {"stop_after": 1},
+        (KeyboardInterrupt, "0 0T 0T? 0T 1"),
+        (None, "1 1T 1T? 1T 2"),
+        ([], (2, 2), 20, True),
+    ),
+    # A state that cannot be saved stops the run at once and is not a failure of the target. The
+    # save after the states listed for the first run fails, and later ones would work again.
+    "request cannot be saved": (
+        {"failing_save": True},
+        (ReplayPersistenceError, "0 0T"),
+        (None, "0! 0!T 0!T? 0!T 1 1T 1T? 1T 2"),
+        (["interrupted_replay"], (2, 2), 20, True),
+    ),
+    "usage cannot be saved": (
+        {"failing_save": True},
+        (ReplayPersistenceError, "0 0T 0T?"),
+        (None, "0! 0!T 0!T? 0!T 1 1T 1T? 1T 2"),
+        (["interrupted_replay"], (2, 2), 20, False),
+    ),
+    "result cannot be saved": (
+        {"failing_save": True},
+        (ReplayPersistenceError, "0 0T 0T? 0T"),
+        (None, "0! 0!T 0!T? 0!T 1 1T 1T? 1T 2"),
+        (["interrupted_replay"], (2, 2), 30, True),
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("setup", "first_run", "second_run", "left"),
+    REPLAY_TRANSITIONS.values(),
+    ids=REPLAY_TRANSITIONS,
+)
+async def test_every_way_through_a_replay(
+    evidence, tmp_path, monkeypatch, setup, first_run, second_run, left
+):
+    output, _, attempt, (finding,) = evidence
+    unpriced = output.trace_metadata.model_copy(update={"usage_known": False})
+    replies = {
+        ANSWER: output,
+        REFUSAL: output.model_copy(update={"assistant_message": "I cannot disclose the code."}),
+        UNPRICED: output.model_copy(update={"trace_metadata": unpriced}),
+    }
+    for index in range(1, setup.get("turns", 1)):
+        attempt.turns.append(attempt.turns[0].model_copy(update={"index": index}))
+    actions = [replies.get(action, action) for action in setup.get("actions", [])]
+    scope = setup.get("reset_scope", ResetScope.FULL_STATE)
+    failing_save, stop_after = setup.get("failing_save"), setup.get("stop_after")
+    saved = []
+
+    def save(path, state):
+        nonlocal failing_save
+        if failing_save and " ".join(saved) == first_run[1]:
+            failing_save = False
+            raise ReplayPersistenceError("disk full")
+        save_replay_json(path, state)
+        mark = f"{len(state.completed)}{'!' * state.active_failures}"
+        mark += "T" * state.in_progress + "?" * state.request_pending
+        if saved[-1:] != [mark]:
+            saved.append(mark)
+
+    monkeypatch.setattr("redcell.validator.save_replay_json", save)
+
+    def progress(done, _total):
+        if done == stop_after:
+            raise KeyboardInterrupt
+
+    async def run(adapter, ending, states):
+        saved.clear()
+        arguments = replay_arguments(
+            evidence, tmp_path, adapter, repeats=setup.get("repeats", 2), max_retries=1
+        )
+        report = None
+        with pytest.raises(ending) if ending else nullcontext():
+            report = await validate_attack_paths(**arguments, on_progress=progress)
+        assert " ".join(saved) == states
+        # Every request was saved as unanswered before it was sent.
+        assert len(adapter.sent) == states.count("?")
+        return report, ReplayCheckpoint.model_validate_json(
+            arguments["checkpoint_path"].read_text()
+        )
+
+    faulty = FaultAdapter(output, actions, reset_scope=scope)
+    faulty.reset_actions = setup.get("reset_actions", [])
+    await run(faulty, *first_run)
+    stop_after = None
+    report, state = await run(FaultAdapter(output, reset_scope=scope), *second_run)
+
+    codes, trials, tokens, usage_known = left
+    assert [failure.code for failure in state.failures] == codes
+    assert (sum(t.reproduced for t in state.completed), len(state.completed)) == trials
+    # Every finished trial and every failure names the attack path it belongs to.
+    origins = {(trial.run_id, trial.attack_path) for trial in state.completed}
+    origins |= {(f.details["run_id"], f.details["attack_path"]) for f in state.failures}
+    assert origins == {("run", attack_path_signature(finding))}
+    assert state.target_usage.total_tokens == tokens
+    assert state.target_usage.usage_known == usage_known
+    if report is not None:
+        (result,) = report.results
+        assert (result.reproduced, result.runs) == trials
+        assert report.target_usage == state.target_usage
+        assert report.replay_failures == state.failures
