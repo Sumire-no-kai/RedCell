@@ -543,7 +543,7 @@ def test_a_first_approval_that_was_interrupted_can_be_recovered(incident, moment
     assert not list(folder.glob(".*.tmp"))
 
 
-def test_a_first_suite_that_cannot_be_removed_again_says_how_to_recover(incident, monkeypatch):
+def fail_first_approval_and_rollback(incident, monkeypatch):
     assert draft(incident).exit_code == 0
     real = Path.unlink
 
@@ -557,10 +557,44 @@ def test_a_first_suite_that_cannot_be_removed_again_says_how_to_recover(incident
     result = approve(incident)
     monkeypatch.undo()
     assert failed and result.exit_code == 3
+    return result
+
+
+def test_a_first_suite_that_cannot_be_removed_again_says_how_to_recover(incident, monkeypatch):
+    result = fail_first_approval_and_rollback(incident, monkeypatch)
     assert ids(incident)[0] in result.output
     assert "without cases, delete the suite file" in result.output
     incident["suite"].unlink()
     assert approve(incident).exit_code == 0
+
+
+def test_approval_in_another_suite_cannot_hide_an_interrupted_one(incident, monkeypatch):
+    fail_first_approval_and_rollback(incident, monkeypatch)
+    folder = incident["suite"].parent
+    other = {**incident, "suite": folder / "second.json"}
+    assert approve(other).exit_code == 0
+    fixture = folder / "fixtures" / f"{ids(incident)[0]}.json"
+    before = fixture.read_bytes()
+
+    retry = approve(incident)
+    assert retry.exit_code == 4 and "no approval record" in retry.output
+    assert fixture.name not in retry.output
+    result = approve(second_draft(incident))
+    assert result.exit_code == 0 and "no approval record" in result.output
+    assert all(f"{case} in regression.json" in result.output for case in ids(incident))
+    assert fixture.name not in result.output and fixture.read_bytes() == before
+    assert "no approval record" not in approve(other).output
+
+
+def test_suite_name_casing_follows_the_filesystem(incident):
+    assert draft(incident).exit_code == 0
+    assert approve(incident).exit_code == 0
+    alternate = incident["suite"].with_name("REGRESSION.JSON")
+    if not alternate.exists():
+        shutil.copyfile(incident["suite"], alternate)
+    result = approve({**incident, "suite": alternate})
+    assert result.exit_code == 4
+    assert ("no approval record" in result.output) == (not alternate.samefile(incident["suite"]))
 
 
 def test_an_approval_that_was_recorded_is_complete_even_if_the_command_was_killed(incident):

@@ -13,6 +13,14 @@
 
 ---
 
+## 2026-12-29 14:28 AEDT · 共享目录里的套件归属 · #180
+
+- 首次审批写记录失败、套件回滚也失败后，同一草稿可以在另一个套件获批。复现时重试原套件只收到重复提示，残留用例被另一份记录遮住。新增两项检查，原实现一项失败，当前卷上的文件名大小写检查通过。
+- 只用目标套件的记录核对用例，样例文件仍在目录范围内核对。大小写不同的名称由文件系统确认是否指向同一文件。恢复说明强调保留仍被引用的样例文件。
+- 14:29 AEDT · 审批测试 36 项通过，相关代码 Ruff、格式检查和 Black 通过。
+
+---
+
 ## 2026-12-29 14:25 AEDT · Step 06 · Offline validation · #187 and #188
 
 - The first suite run passed 2,594 tests. Seven tests could not open the loopback port for the local HTTP fixture. The two affected files passed all 12 tests with local socket access.
