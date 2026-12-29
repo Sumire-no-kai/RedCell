@@ -2,6 +2,8 @@
 
 import json
 import shutil
+import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -411,6 +413,246 @@ def test_a_failed_write_rolls_back_the_suite_and_fixture(incident, monkeypatch):
     assert not any((incident["suite"].parent / "fixtures").glob("*.json"))
     monkeypatch.setattr(incident_cases, "_write", real)
     assert approve(incident).exit_code == 0
+
+
+# Runs one command in its own process and ends it at a chosen write, without any cleanup.
+KILLED = """
+import os, sys
+from redcell.cli import app
+from redcell.regression import incident_cases
+
+moment, dump, replace = sys.argv.pop(1), incident_cases._dump, os.replace
+
+def stop_in_fixture(tree):
+    if moment == "fixture empty" and "operations" in tree:
+        os._exit(9)
+    return dump(tree)
+
+def stop_at_replace(source, target):
+    name = os.path.basename(target)
+    if moment == f"before {name}":
+        os._exit(9)
+    replace(source, target)
+    if moment == f"after {name}":
+        os._exit(9)
+
+incident_cases._dump, os.replace = stop_in_fixture, stop_at_replace
+app()
+"""
+
+
+def killed_approval(files, moment):
+    options = ["--reviewer", "R", "--into", files["suite"]]
+    options += ["--expectations", files["expectations"], "--observations", files["observations"]]
+    command = [sys.executable, "-c", KILLED, moment, "cases", "approve", files["draft"], *options]
+    done = subprocess.run([str(a) for a in command], cwd=ROOT, capture_output=True, timeout=60)
+    assert done.returncode == 9, done.stderr
+
+
+def second_draft(incident) -> dict[str, Path]:
+    """Another incident for the same suite."""
+    files = {k: v.with_name(f"second-{v.name}") for k, v in incident.items() if k != "suite"}
+    for name in ("expectations", "observations"):
+        shutil.copyfile(incident[name], files[name])
+    report = json.loads(incident["report"].read_bytes())
+    report["intended_change"] = "Another incident"
+    files["report"].write_text(json.dumps(report))
+    files["suite"] = incident["suite"]
+    assert draft(files).exit_code == 0
+    return files
+
+
+def ids(files) -> list[str]:
+    return [case["case_id"] for case in json.loads(files["draft"].read_bytes())["cases"]]
+
+
+@pytest.mark.parametrize(
+    "moment",
+    ["fixture empty", "before regression.json", "after regression.json", "before approvals.json"],
+)
+def test_an_interrupted_approval_is_reported_and_can_be_recovered(incident, moment):
+    assert draft(incident).exit_code == 0
+    first = second_draft(incident)
+    assert approve(first).exit_code == 0
+    folder = incident["suite"].parent
+    record, suite = (folder / "approvals.json").read_bytes(), incident["suite"].read_bytes()
+    killed_approval(incident, moment)
+
+    # The earlier approval is untouched and nothing claims that this one was recorded.
+    assert (folder / "approvals.json").read_bytes() == record
+    left = [f"fixtures/{ids(incident)[0]}.json"]
+    if moment in ("after regression.json", "before approvals.json"):
+        left += [f"{case} in regression.json" for case in ids(incident)]
+    else:
+        assert incident["suite"].read_bytes() == suite
+    before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+    refused = approve(incident)
+    assert refused.exit_code == 4
+    assert "no approval record" in refused.output
+    assert all(item in refused.output for item in left)
+    assert {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()} == before
+
+    # Removing what the message names is enough to approve the same draft again.
+    (folder / left[0]).unlink()
+    tree = json.loads(incident["suite"].read_bytes())
+    tree["cases"] = [case for case in tree["cases"] if case["case_id"] not in ids(incident)]
+    incident["suite"].write_text(json.dumps(tree), encoding="utf-8")
+    result = approve(incident)
+    assert result.exit_code == 0, result.output
+    assert "no approval record" not in result.output
+    recorded = json.loads((folder / "approvals.json").read_bytes())["approvals"]
+    assert [entry["case_ids"] for entry in recorded] == [ids(first), ids(incident)]
+
+
+@pytest.mark.parametrize(
+    "moment",
+    ["fixture empty", "before regression.json", "after regression.json", "before approvals.json"],
+)
+def test_a_first_approval_that_was_interrupted_can_be_recovered(incident, moment):
+    """Follow the steps of "Recover an interrupted approval" in docs/INCIDENT_CASES.md."""
+    assert draft(incident).exit_code == 0
+    killed_approval(incident, moment)
+    folder, suite = incident["suite"].parent, incident["suite"]
+    refused = approve(incident)
+    assert refused.exit_code == 4 and "no approval record" in refused.output
+    assert "without cases, delete the suite file" in refused.output
+
+    # Step 2: the record is written last, so a first approval has none to compare with.
+    assert not (folder / "approvals.json").exists()
+    # Step 3: an emptied suite is refused, so the file has to go with its last case.
+    (folder / "fixtures" / f"{ids(incident)[0]}.json").unlink()
+    assert suite.exists() == (moment in ("after regression.json", "before approvals.json"))
+    if suite.exists():
+        tree = json.loads(suite.read_bytes())
+        tree["cases"] = [case for case in tree["cases"] if case["case_id"] not in ids(incident)]
+        assert tree["cases"] == []
+        suite.write_text(json.dumps(tree), encoding="utf-8")
+        emptied = approve(incident)
+        assert emptied.exit_code == 4 and "at least one case" in emptied.output
+        suite.unlink()
+    # Step 4.
+    for leftover in folder.glob(".*.tmp"):
+        leftover.unlink()
+    # Step 5.
+    result = approve(incident)
+    assert result.exit_code == 0, result.output
+    assert "no approval record" not in result.output
+    assert [case["case_id"] for case in json.loads(suite.read_bytes())["cases"]] == ids(incident)
+    recorded = json.loads((folder / "approvals.json").read_bytes())["approvals"]
+    assert [entry["case_ids"] for entry in recorded] == [ids(incident)]
+    assert not list(folder.glob(".*.tmp"))
+
+
+def test_a_first_suite_that_cannot_be_removed_again_says_how_to_recover(incident, monkeypatch):
+    assert draft(incident).exit_code == 0
+    real = Path.unlink
+
+    def refuse(path, *args, **kwargs):
+        if path == incident["suite"]:
+            raise OSError(5, "Input/output error")
+        real(path, *args, **kwargs)
+
+    failed = fill_disk(monkeypatch, "approvals.json")
+    monkeypatch.setattr(Path, "unlink", refuse)
+    result = approve(incident)
+    monkeypatch.undo()
+    assert failed and result.exit_code == 3
+    assert ids(incident)[0] in result.output
+    assert "without cases, delete the suite file" in result.output
+    incident["suite"].unlink()
+    assert approve(incident).exit_code == 0
+
+
+def test_an_approval_that_was_recorded_is_complete_even_if_the_command_was_killed(incident):
+    assert draft(incident).exit_code == 0
+    killed_approval(incident, "after approvals.json")
+    refused = approve(incident)
+    assert refused.exit_code == 4 and "already" in refused.output
+    assert "no approval record" not in refused.output
+
+
+def test_the_next_approval_warns_about_an_interrupted_one(incident):
+    assert draft(incident).exit_code == 0
+    killed_approval(incident, "after regression.json")
+    result = approve(second_draft(incident))
+    assert result.exit_code == 0, result.output
+    assert "no approval record" in result.output
+    for item in [f"fixtures/{ids(incident)[0]}.json", f"{ids(incident)[1]} in regression.json"]:
+        assert item in result.output
+
+
+def test_cases_and_fixtures_the_command_did_not_make_are_not_reported(incident):
+    assert draft(incident).exit_code == 0
+    first = second_draft(incident)
+    assert approve(first).exit_code == 0
+    tree = json.loads(incident["suite"].read_bytes())
+    tree["cases"][0]["case_id"] = "written-by-hand"
+    incident["suite"].write_text(json.dumps(tree), encoding="utf-8")
+    (incident["suite"].parent / "fixtures" / "candidate.json").write_text("{}")
+    result = approve(incident)
+    assert result.exit_code == 0 and "no approval record" not in result.output
+
+
+class Full:
+    """An open file on a full disk. Opening it has already emptied or created it."""
+
+    def __init__(self, handle):
+        self.handle = handle
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.handle.close()
+
+    def write(self, _data):
+        raise OSError(28, "No space left on device")
+
+
+def fill_disk(monkeypatch, name, *, stays_full=False) -> list[Path]:
+    """The first file for ``name`` cannot be written, and with ``stays_full`` no later one."""
+    real, failed = Path.open, []
+
+    def opened(path, mode="r", *args, **kwargs):
+        handle = real(path, mode, *args, **kwargs)
+        if not {"w", "x"} & set(mode) or not ((failed and stays_full) or name in path.name):
+            return handle
+        failed.append(path)
+        return Full(handle)
+
+    monkeypatch.setattr(Path, "open", opened)
+    return failed
+
+
+@pytest.mark.parametrize("target", ["incident-", "regression.json", "approvals.json"])
+def test_a_write_error_keeps_the_earlier_approval_and_leaves_nothing_new(
+    incident, monkeypatch, target
+):
+    assert draft(incident).exit_code == 0
+    assert approve(second_draft(incident)).exit_code == 0
+    folder = incident["suite"].parent
+    before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+    failed = fill_disk(monkeypatch, target)
+    result = approve(incident)
+    monkeypatch.undo()
+    assert failed and result.exit_code == 3
+    assert "No space left on device" in result.output
+    assert {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()} == before
+    assert approve(incident).exit_code == 0
+
+
+def test_a_disk_that_stays_full_never_costs_the_earlier_cases(incident, monkeypatch):
+    assert draft(incident).exit_code == 0
+    first = second_draft(incident)
+    assert approve(first).exit_code == 0
+    failed = fill_disk(monkeypatch, "approvals.json", stays_full=True)
+    result = approve(incident)
+    monkeypatch.undo()
+    assert failed and result.exit_code == 3
+    cases = [case["case_id"] for case in json.loads(incident["suite"].read_bytes())["cases"]]
+    # The new cases could not be taken out again, so the message has to say so.
+    assert cases == ids(first) + ids(incident)
+    assert "no approval record" in result.output and ids(incident)[0] in result.output
 
 
 def test_approval_time_is_recorded_in_utc(incident):
