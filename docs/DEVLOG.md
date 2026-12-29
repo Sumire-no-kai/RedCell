@@ -5,6 +5,21 @@
 
 ***
 
+## 2026-12-29 14:32 AEDT · Gate replay averages across Python versions · #188
+
+- The Python 3.11 job for #201 failed the serialized metrics assertion. Its 60 treatment and 12 control rates were each 4/5. Summing those values sequentially reproduced both values from CI. The expected literals had been calculated by Python 3.13.
+- Keep exact equality for the complete metrics object. Compute the two expected averages from the fixed sample sizes and replay counts with the running interpreter. The production calculation and decision thresholds stay unchanged. Integrated the current main branch to run the pytest compatibility matrix as well.
+- 14:33 AEDT · All 74 report and control cases passed locally, followed by Ruff lint, Ruff format and Black on the changed test file. The Python 3.11 check remains pending in CI.
+
+---
+
+## 2026-12-29 14:25 AEDT · Step 06 · Offline validation · #187 and #188
+
+- The first suite run passed 2,594 tests. Seven tests could not open the loopback port for the local HTTP fixture. The two affected files passed all 12 tests with local socket access.
+- 14:29 AEDT · Re-ran the complete suite with loopback access on macOS arm64 and Python 3.13.5. All 2,601 tests passed. Ruff lint, Ruff format and Black also passed.
+
+---
+
 ## 2026-12-29 14:21 AEDT · Step 05 · Fresh-process CLI measurements · #187
 
 - Compared `08e4af0` to the deferred imports on macOS arm64, Python 3.13.5 and Typer 0.29.3. Used `python -m redcell.cli` with each source tree and the installed `redcell` command in separate environments. The doctor input was the access import example from installation acceptance.
