@@ -23,6 +23,13 @@
 
 ---
 
+## 2026-12-29 14:18 AEDT · Step 03 · Build reports from recorded outcomes · #188
+
+- Derive benign task summaries from the recorded attempts and violations. Keep adjudication in the independent input and evaluate completed Gate metrics before assembling the report. Both CLI readers accept omitted evidence and still propagate file and parser errors.
+- All 176 offline output, control and CLI checks passed. Compared all serialized fields in 51 scenarios on Python 3.13 with a fixed hash seed, including changing one metric at its checkpoint and then only at other checkpoints. Every report matched `08e4af0` byte for byte.
+
+---
+
 ## 2026-12-29 14:18 AEDT · Step 02 · v2 和 v3 的时间顺序与唯一性 · #189
 
 - 两版逐条比较时间和序号的函数相同，检查重复编号的函数也相同。先在原实现通过 60 项对照测试，再把两组函数放入已有的共享记录模块。序号不足以区分先后时仍返回未知，两版对重复尝试的不同报错保持原样。

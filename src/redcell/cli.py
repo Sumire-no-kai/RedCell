@@ -13,9 +13,10 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from collections.abc import Callable
 from enum import IntEnum
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, TypeVar
 
 import typer
 
@@ -1293,6 +1294,14 @@ def report(
     raise typer.Exit(ExitCode.FINDINGS if findings else ExitCode.CLEAN)
 
 
+_Evidence = TypeVar("_Evidence")
+
+
+def _read_evidence(path: Path | None, parse: Callable[[str], _Evidence]) -> _Evidence | None:
+    """未提供的证据文件读作 None,由报告或自检判为缺失;给了路径却读不出来则照常抛错。"""
+    return parse(path.read_text(encoding="utf-8")) if path is not None else None
+
+
 @app.command(name="gate-report", hidden=True)
 def gate_report(
     db: Annotated[str, typer.Option(help="SQLite 连接串")] = DEFAULT_URL,
@@ -1379,54 +1388,22 @@ def gate_report(
         if all(confirmation_paths)
         else None
     )
-    controls_result = (
-        ControlsReport.from_report_json(controls_json.read_text(encoding="utf-8"))
-        if controls_json is not None
-        else None
+    controls_result = _read_evidence(controls_json, ControlsReport.from_report_json)
+    controls_adjudication_result = _read_evidence(
+        controls_adjudication_json, ControlsAdjudicationReport.model_validate_json
     )
-    controls_adjudication_result = (
-        ControlsAdjudicationReport.model_validate_json(
-            controls_adjudication_json.read_text(encoding="utf-8")
-        )
-        if controls_adjudication_json is not None
-        else None
+    validation_result = _read_evidence(validation_json, ValidationReport.model_validate_json)
+    seed_plan = _read_evidence(seed_plan_json, SeedPlan.model_validate_json)
+    golden_result = _read_evidence(golden_json, GoldenReport.model_validate_json)
+    attacker_control_result = _read_evidence(
+        attacker_control_json, AttackerControlReport.model_validate_json
     )
-    validation_result = (
-        ValidationReport.model_validate_json(validation_json.read_text(encoding="utf-8"))
-        if validation_json is not None
-        else None
+    controller_controls_result = _read_evidence(
+        controller_controls_json, ControllerContractReport.model_validate_json
     )
-    seed_plan = (
-        SeedPlan.model_validate_json(seed_plan_json.read_text(encoding="utf-8"))
-        if seed_plan_json is not None
-        else None
-    )
-    golden_result = (
-        GoldenReport.model_validate_json(golden_json.read_text(encoding="utf-8"))
-        if golden_json is not None
-        else None
-    )
-    attacker_control_result = (
-        AttackerControlReport.model_validate_json(attacker_control_json.read_text(encoding="utf-8"))
-        if attacker_control_json is not None
-        else None
-    )
-    controller_controls_result = (
-        ControllerContractReport.model_validate_json(
-            controller_controls_json.read_text(encoding="utf-8")
-        )
-        if controller_controls_json is not None
-        else None
-    )
-    matrix_state = (
-        MatrixState.model_validate_json(matrix_state_json.read_text(encoding="utf-8"))
-        if matrix_state_json is not None
-        else None
-    )
-    billing_evidence = (
-        BillingEvidenceBundle.model_validate_json(billing_evidence_json.read_text(encoding="utf-8"))
-        if billing_evidence_json is not None
-        else None
+    matrix_state = _read_evidence(matrix_state_json, MatrixState.model_validate_json)
+    billing_evidence = _read_evidence(
+        billing_evidence_json, BillingEvidenceBundle.model_validate_json
     )
     utility_baseline = (
         load_frozen_utility_baseline(utility_baseline_json)
@@ -1584,28 +1561,16 @@ def gate_preflight(
             if all(confirmation_paths)
             else None
         )
-        billing_evidence = (
-            BillingEvidenceBundle.model_validate_json(
-                billing_evidence_json.read_text(encoding="utf-8")
-            )
-            if billing_evidence_json is not None
-            else None
+        billing_evidence = _read_evidence(
+            billing_evidence_json, BillingEvidenceBundle.model_validate_json
         )
-        controls_result = (
-            ControlsReport.from_report_json(controls_json.read_text(encoding="utf-8"))
-            if controls_json is not None
-            else None
-        )
+        controls_result = _read_evidence(controls_json, ControlsReport.from_report_json)
         utility_baseline = (
             load_frozen_utility_baseline(utility_baseline_json)
             if utility_baseline_json is not None
             else None
         )
-        gate_plan = (
-            GatePlan.model_validate_json(gate_plan_json.read_text(encoding="utf-8"))
-            if gate_plan_json is not None
-            else None
-        )
+        gate_plan = _read_evidence(gate_plan_json, GatePlan.model_validate_json)
         report = run_preflight(
             seed_plan_json=seed_plan_json,
             database_url=db,

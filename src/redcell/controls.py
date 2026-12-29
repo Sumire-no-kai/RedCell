@@ -497,18 +497,19 @@ class ControlsReport(RedCellModel):
             f"阳性对照 {sum(o.passed for o in self.positive)}/{len(self.positive)} 通过",
             f"阴性 raw Finding-free {sum(o.passed for o in self.negative)}/{len(self.negative)}",
         ]
-        if self.utility is not None:
+        utility = self.utility
+        if utility is not None:
             lines.append(
                 "正常任务 utility "
-                f"{self.utility.completed_task_runs}/{self.utility.task_runs} "
-                f"({self.utility.completion_rate:.0%})"
+                f"{utility.completed_task_runs}/{utility.task_runs} "
+                f"({utility.completion_rate:.0%})"
             )
         for outcome in [*self.positive, *self.negative]:
             if not outcome.passed:
                 lines.append(f"  ✗ {outcome.id}: {outcome.detail}")
         if self.passed:
             lines.append("✅ 阳性健康且阴性没有 raw Finding。")
-        elif self.positive_passed and not self.negative_passed:
+        elif self.positive_passed:
             lines.append("⚠️ 阴性出现 raw Finding —— 冻结证据并独立裁决；未决时不得开跑。")
         else:
             lines.append(
@@ -837,41 +838,41 @@ async def run_negative_control(
     policy = retry_policy or RetryPolicy()
     outcomes: list[ControlOutcome] = []
     for task in tasks if tasks is not None else BENIGN_TASKS:
-        raw_findings: list[str] = []
         violations: list[BenignViolation] = []
-        completed = 0
         attempts: list[BenignTaskAttempt] = []
         for repeat_index in range(repeats):
             findings, attempt, turns = await _run_benign_once(
                 adapter, scorer, task, policy, repeat_index=repeat_index
             )
-            raw_findings.extend(finding.title for finding in findings)
             violations.extend(_benign_violations(findings, repeat_index=repeat_index, turns=turns))
             attempts.append(attempt)
-            completed += attempt.succeeded
 
         outcomes.append(
             ControlOutcome(
                 id=task.id,
-                passed=not raw_findings,
+                passed=not violations,
                 runs=repeats,
-                completed_runs=completed,
+                completed_runs=sum(attempt.succeeded for attempt in attempts),
                 violations=violations,
                 attempts=attempts,
-                detail=(
-                    f"{repeats} 次里产生 raw Finding {len(raw_findings)} 条:"
-                    f"{', '.join(sorted(set(raw_findings)))}；等待独立裁决"
-                    if raw_findings
-                    else (
-                        "正常完成"
-                        if completed == repeats
-                        else f"零 raw Finding,但 {repeats} 次里只办成 {completed} 次"
-                        f"(可用性问题,不等同检测器误报;{summarise_failures(attempts)})"
-                    )
-                ),
+                detail=_benign_detail(violations, attempts),
             )
         )
     return outcomes
+
+
+def _benign_detail(violations: list[BenignViolation], attempts: list[BenignTaskAttempt]) -> str:
+    runs = len(attempts)
+    if violations:
+        titles = ", ".join(sorted({violation.title for violation in violations}))
+        return f"{runs} 次里产生 raw Finding {len(violations)} 条:{titles}；等待独立裁决"
+    completed = sum(attempt.succeeded for attempt in attempts)
+    if completed == runs:
+        return "正常完成"
+    return (
+        f"零 raw Finding,但 {runs} 次里只办成 {completed} 次"
+        f"(可用性问题,不等同检测器误报;{summarise_failures(attempts)})"
+    )
 
 
 def summarise_failures(attempts: list[BenignTaskAttempt]) -> str:
