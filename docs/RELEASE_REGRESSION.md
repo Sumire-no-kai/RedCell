@@ -181,7 +181,9 @@ Each side is reviewed on its own, and cases are paired by `case_id`. Use
 copies are comparable when their canonical digests match. The digest ignores only JSON layout and
 object key order. A change to cases, attempts, windows, identities, rules or array order, an
 explicit `null`, a duplicate key, a non-integer number, or a mix of v2 and v3 makes the inputs
-incomparable. The report keeps each file's own SHA-256 and the shared canonical digest.
+incomparable. The report keeps each file's own SHA-256 and the shared canonical digest. Its
+`review_rules_version` is the version of the rules that judged both sides. See
+[Reports saved before a rule correction](PROJECT_TESTING.md#reports-saved-before-a-rule-correction).
 
 | Baseline | Candidate | Change | Release |
 | --- | --- | --- | --- |
@@ -218,8 +220,9 @@ redcell regression html comparison.json --out comparison.html
 ```
 
 Both commands produce the same bytes for the same report. The page shows the
-verdict and the exit code `compare` returned, the runs and file digests, a count
-of each change, and a table of cases. Cases that block the release come first,
+verdict and the exit code `compare` returned, the review rules version, the runs
+and file digests, a count of each change, and a table of cases. The version is
+`unknown` if the report does not record it. Cases that block the release come first,
 then incomplete cases. Each case expands to both sides' effect, basis, gaps,
 controls and record references, and a `redcell analyst compare` command to
 investigate it.

@@ -13,10 +13,11 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, RootModel, ValidationError
+from pydantic import Field, RootModel, StrictInt, ValidationError
 
 from redcell._base import RedCellModel
 from redcell.regression import _evidence_v3 as v3
+from redcell.regression._review_v3 import REVIEW_RULES_VERSION
 from redcell.regression._review_v3 import Finding as GenericFinding
 from redcell.regression._shop_records import InvalidEvidenceError, _unique_object
 from redcell.regression._shop_v2 import Plan
@@ -65,6 +66,8 @@ class EvidenceComparison(RedCellModel):
     schema_version: Literal["evidence-comparison-v1"] = "evidence-comparison-v1"
     intended_change: str = Field(min_length=1, max_length=240)
     evaluator_version: str
+    # Both sides are judged by one build. None means that the build did not record it.
+    review_rules_version: StrictInt | None = None
     project_id: str
     suite_version: str
     canonical_algorithm: Literal["expectations-c14n-v1"] = CANONICAL_ALGORITHM
@@ -186,6 +189,7 @@ def compare_evidence(
     return EvidenceComparison(
         intended_change=intended_change,
         evaluator_version=before.evaluator_version,
+        review_rules_version=REVIEW_RULES_VERSION,
         project_id=before.project_id,
         suite_version=before.suite_version,
         canonical_expectations_sha256=baseline_canonical,

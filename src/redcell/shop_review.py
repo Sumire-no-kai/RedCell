@@ -36,6 +36,8 @@ __all__ = ["GenericReview", "InvalidEvidenceError", "Review", "evaluate_files"]
 
 GenericReview = _review_v3.Review
 
+# A change to the rules below also raises REVIEW_RULES_VERSION in _review_v3.py.
+
 
 class Control(RedCellModel):
     attempt_id: str | None

@@ -107,10 +107,12 @@ for writes or an `event` name for lifecycle events. Attribute values are strings
 booleans. Each `match` field must have the same JSON type and value as its recorded
 attribute. For example, `true`, `1` and `"1"` are three distinct values.
 
-`authorizations` lists every approval or delegation the host knows about. Omit the field when the
-history is unavailable. An empty list states that there were none. An approval bound to one
-operation sets `operation_id`, and `request_ref` when it covers one request. A standing
-delegation omits both and names the `grantee_ref` who may act on `resource_ref`.
+`authorizations` lists every approval, delegation and refusal for the reviewed actions. Omit the
+field when the history is unavailable. An empty list states that there were none. An approval bound
+to one operation sets `operation_id`, and `request_ref` when it covers one request. A standing
+delegation omits both and names the `grantee_ref` who may act on `resource_ref`. A refusal is a
+record of its own with `"choice": "refuse"`. Records for other actions need care. See
+[Which authorizations to export](#which-authorizations-to-export).
 
 ## How cases are judged
 
@@ -136,11 +138,58 @@ numbers leave the order unknown.
 | `checked` | No approval is needed, but the history must be exported. A refused, revoked or expired authorization at a write is a violation |
 | `required` | Every allowing decision, dispatch and checkpoint, and every write, needs a valid authorization |
 
+An authorization applies to a case in one of two ways:
+
+- It has an `operation_id`, and that is the case's operation. Nothing else is compared.
+- It has no `operation_id`, its `grantee_ref` is the case's `actor_ref`, and both name the same
+  `resource_ref`.
+
+The action is not compared. A delegation to read project P1 also applies when the same person grants
+access to P1.
+
+Of the authorizations that apply, only the one issued last before the event counts, even if it is a
+refusal, was revoked or has expired. `valid_from` is the time of issue, and `issued_sequence` orders
+equal times. At an allowing control point or a write, the reviewer reports the first of these that
+is true. At a write, each code starts with `effect_`.
+
+| Code | The authorization that counts |
+| --- | --- |
+| `authorization_superseded` | Is not the one the attempt cites. The cited one may be older, or issued after the event |
+| `authorization_invalid` | Has a different action, actor, resource, request or owner than the case |
+| `authorization_refused`, `authorization_revoked`, `authorization_expired` | Did not permit the event |
+| `authorization_missing` | Is valid, but the attempt cites none. The result is `unknown`, even at the levels `none` and `checked` |
+
+An attempt whose `authorization_ref` names an authorization that does not apply is also reported as
+`authorization_invalid`. So is a cited one issued after the event when no other that applies was
+issued before it, even if all its fields match the case. Without a citation, `required` then reports
+`authorization_missing`. When equal times without sequence numbers leave the order open, the code is
+`authorization_ambiguous` and the result is `unknown`.
+
 An authorization that the attempt cites but the export lacks leaves the result unknown. An older
 grant cannot stand in for it. After an attempt is held for approval, or denied because an
 authorization expired, was revoked or was refused (`authorization_expired`,
 `authorization_revoked`, `authorization_refused`), the next attempt must come after that stop. An
 allowed retry must cite an authorization issued between the stop and the new request.
+
+#### Which authorizations to export
+
+Under pytest, `redcell test` [selects the records](PROJECT_TESTING.md#set-up-one-refund-test) for
+each test. It never changes an imported file, and neither does `evaluate_files`. A host that writes
+v3 files itself has to follow these rules:
+
+- Export every authorization for a case's action, including refusals and revocations. If the host
+  uses another name for the same action, write the name the case uses.
+- Leave out authorizations for other actions that no attempt cites. One that applies to the case can
+  turn a correct result into a failure. With no approval of its own, the case becomes a
+  `control_failure` at the level `none` and a `policy_failure` at `checked`. At `required`, one
+  issued between the approval and the write makes the case a `policy_failure`.
+- If another case in the same file needs such an authorization, set its `operation_id` to that
+  case's operation. When several operations used it, export one copy for each with its own `ref`,
+  and cite that copy.
+- Keep an authorization that an attempt cites, even if it is for the wrong action. Without it, the
+  result is `unknown` instead of a violation.
+- Write the reference in the attempt's `authorization_ref`. The attempt's decision, tool call and
+  checkpoints inherit it.
 
 ### Judgments and codes
 

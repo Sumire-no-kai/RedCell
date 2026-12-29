@@ -3,6 +3,7 @@
 from html import escape
 
 from redcell.integration.runner import Result
+from redcell.regression._review_v3 import REVIEW_RULES_VERSION
 
 
 def summary(result: Result) -> str:
@@ -98,7 +99,7 @@ th,td{padding:.5rem;text-align:left;border-bottom:1px solid #dae6e6}
 </style><main><h1>RedCell · __TITLE__</h1>"""
     parts = [
         header.replace("__TITLE__", title),
-        f"<p>exit={code}</p>",
+        f"<p>exit={code} · 判定规则版本 {REVIEW_RULES_VERSION}</p>",
     ]
     for name, result in results.items():
         parts.append(f"<h2>{escape(name)}</h2>")

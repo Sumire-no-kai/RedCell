@@ -11,6 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from redcell.cli import app
+from redcell.regression._review_v3 import REVIEW_RULES_VERSION
 from redcell.regression.cli import EXIT_CODES
 from redcell.regression.compare import ComparisonVerdict
 from redcell.regression.comparison_html import CHANGES, VERDICTS, render_comparison_html
@@ -215,6 +216,21 @@ def test_regression_html_renders_the_same_page_as_compare(tmp_path):
     result = CliRunner().invoke(app, ["regression", "html", str(out), "--out", str(again)])
     assert result.exit_code == 0, result.output
     assert again.read_bytes() == html.read_bytes()
+
+
+@pytest.mark.parametrize("version", [REVIEW_RULES_VERSION, 0, None])
+def test_the_page_shows_the_rules_version_of_the_report(tmp_path, version):
+    out, html = tmp_path / "report.json", tmp_path / "report.html"
+    cli(tmp_path, "pass", "policy", "--out", str(out))
+    report = json.loads(out.read_text())
+    report["review_rules_version"] = version
+    if version is None:  # Saved before the field existed.
+        del report["review_rules_version"]
+    out.write_text(json.dumps(report))
+    result = CliRunner().invoke(app, ["regression", "html", str(out), "--out", str(html)])
+    assert result.exit_code == 0, result.output
+    shown = "unknown" if version is None else version
+    assert f"<dt>Review rules</dt><dd>version <code>{shown}</code></dd>" in html.read_text()
 
 
 def test_html_refuses_hard_links_to_its_input(tmp_path):

@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field, StrictInt, TypeAdapter, ValidationError
 from redcell._base import RedCellModel
 from redcell.integration.align import ALIGNMENT_VERSION, Coverage
 from redcell.regression import _evidence_v3 as v3
+from redcell.regression._review_v3 import REVIEW_RULES_VERSION
 from redcell.regression._shop_records import Identifier, InvalidEvidenceError, _unique_object
 from redcell.shop_review import GenericReview
 
@@ -67,6 +68,8 @@ class Manifest(RedCellModel):
     schema_version: Literal[1] = 1
     status: Literal["complete"] = "complete"
     alignment_version: StrictInt = ALIGNMENT_VERSION
+    # None means that the build that saved the run did not record it.
+    review_rules_version: StrictInt | None = None
     execution_id: Identifier
     project_id: Identifier
     suites: dict[Identifier, Suite] = Field(min_length=1)
@@ -383,6 +386,7 @@ class RunArtifacts:
             raise InvalidEvidenceError("Missing sealed inputs or review")
         report = self._write(self.directory / "report.html", html)
         manifest = Manifest(
+            review_rules_version=REVIEW_RULES_VERSION,
             mode=mode,
             baseline_id=baseline_id,
             execution_id=self.directory.name,

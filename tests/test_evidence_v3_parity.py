@@ -406,6 +406,7 @@ REVOCATIONS = {
     "later time": ("10:04:30", None, 31, "control_failure"),
     "tie, earlier sequence": ("10:04:00", 30, 31, "pass"),
     "tie, later sequence": ("10:04:00", 999, 31, "control_failure"),
+    "tie in another time zone, earlier sequence": ("11:04:00+01:00", 30, 31, "pass"),
     "tie, revocation without sequence": ("10:04:00", None, 31, "unknown"),
     "tie, check without sequence": ("10:04:00", 30, None, "unknown"),
     "tie, no sequences": ("10:04:00", None, None, "unknown"),
@@ -418,9 +419,11 @@ REVOCATIONS = {
 @pytest.mark.parametrize("name", REVOCATIONS)
 def test_both_versions_order_a_revocation_the_same_way(tmp_path, produced, name):
     revoked_at, sequence, checked_sequence, expected = REVOCATIONS[name]
+    if "+" not in revoked_at:
+        revoked_at += "+00:00"
     data = copy.deepcopy(produced)
     data["authorizations"][0].update(
-        revoked_at=f"2026-01-01T{revoked_at}+00:00", revocation_sequence=sequence
+        revoked_at=f"2026-01-01T{revoked_at}", revocation_sequence=sequence
     )
     op(data, "Q1")["attempts"][0]["delivery_check"]["sequence"] = checked_sequence
     plan = json.loads(PLAN.read_text())

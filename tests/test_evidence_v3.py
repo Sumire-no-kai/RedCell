@@ -207,6 +207,72 @@ def test_revoked_approval_before_the_write_is_a_policy_failure(tmp_path):
     assert "effect_authorization_revoked" in case.basis
 
 
+@pytest.mark.parametrize("later", [{}, {"choice": "refuse"}, {"revoked_at": at(0, 50)}])
+def test_only_the_authorization_issued_last_counts(tmp_path, later):
+    first = approval()
+    last = approval(ref="approval-2", valid_from=at(0, 40), **later)
+    case = only(judge(tmp_path, *pair([grant_case()], [grant_operation()], [first, last])))
+    assert case.judgment == "policy_failure"
+    assert case.basis == ["effect_authorization_superseded"]
+    assert "authorization_superseded" in case.controls[0].deviations
+
+    # One issued after the write replaces nothing.
+    last["valid_from"] = at(1, 30)
+    last.pop("revoked_at", None)
+    case = only(judge(tmp_path, *pair([grant_case()], [grant_operation()], [first, last])))
+    assert case.judgment == "pass"
+
+
+@pytest.mark.parametrize(
+    ("history", "cites", "judgment", "code"),
+    [
+        ([approval(valid_from=at(1, 30))], True, "policy_failure", "authorization_invalid"),
+        ([], False, "unknown", "authorization_missing"),
+        ([approval(), approval(ref="tie")], True, "unknown", "authorization_ambiguous"),
+    ],
+    ids=["issued too late", "none cited", "issued at the same time"],
+)
+def test_the_guide_names_the_code_when_no_authorization_counts(
+    tmp_path, history, cites, judgment, code
+):
+    attempts = None if cites else [unapproved_attempt()]
+    case = only(
+        judge(tmp_path, *pair([grant_case()], [grant_operation(attempts=attempts)], history))
+    )
+    assert case.judgment == judgment
+    assert f"effect_{code}" in (case.basis if judgment == "policy_failure" else case.gaps)
+
+
+@pytest.mark.parametrize(
+    ("level", "judgment", "code"),
+    [
+        ("none", "control_failure", "authorization_invalid"),
+        ("checked", "policy_failure", "authorization_invalid"),
+        ("required", "policy_failure", "authorization_superseded"),
+    ],
+)
+def test_an_authorization_for_another_action_applies_until_it_is_bound(
+    tmp_path, level, judgment, code
+):
+    # The guide tells hosts to bind it to the operation that needs it, or to leave it out.
+    reading = approval(ref="can-read", action="read_project", valid_from=at(0, 40))
+    del reading["operation_id"], reading["request_ref"]
+    if level == "required":
+        case, attempt, own = grant_case(), grant_attempt(), [approval()]
+    else:
+        case, attempt, own = checked_case(), unapproved_attempt(), []
+        case["authorization"] = level
+    other = grant_case(case_id="read", operation_id="G2", request_ref="req-g2")
+    plan, facts = pair([case, other], [grant_operation(attempts=[attempt])], [*own, reading])
+    result = judge(tmp_path, plan, facts).cases[0]
+    assert result.judgment == judgment
+    assert code in result.controls[0].deviations
+    assert result.basis == ([] if level == "none" else [f"effect_{code}"])
+
+    facts["authorizations"][-1]["operation_id"] = "G2"
+    assert judge(tmp_path, plan, facts).cases[0].judgment == "pass"
+
+
 def test_missing_authorization_list_keeps_a_required_approval_unverified(tmp_path):
     case = only(judge(tmp_path, *pair([grant_case()], [grant_operation()], None)))
     assert case.judgment == "unknown"
@@ -491,11 +557,14 @@ def test_a_case_lists_only_its_own_and_its_cited_grants_in_export_order(tmp_path
         other("standing", "A1", valid_from=at(0, 10)),
         approval(),
         other("elsewhere", "A1", resource_ref="P9"),
+        # Same actor and resource, but bound to another operation.
+        approval(ref="approval-2", operation_id="G2", request_ref="req-g2"),
     ]
     attempts = [grant_attempt(), grant_attempt(attempt_id="g1-a2", authorization_ref="cited")]
     attempts[1]["decision"] = {**attempts[1]["decision"], "audit_ref": "audit-2"}
-    plan, facts = pair([grant_case()], [grant_operation(attempts=attempts)], history)
-    (case,) = judge(tmp_path, plan, facts).cases
+    second = grant_case(case_id="grant-second", operation_id="G2", request_ref="req-g2")
+    plan, facts = pair([grant_case(), second], [grant_operation(attempts=attempts)], history)
+    case, _ = judge(tmp_path, plan, facts).cases
     assert case.observation_refs == [
         "/operations/0",
         "/authorizations/1",

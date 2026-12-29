@@ -99,6 +99,8 @@ summary { cursor: pointer; font-weight: 600; }
 <dl>
 <dt>Project</dt><dd><code>{{ r.project_id }}</code>, suite <code>{{ r.suite_version }}</code></dd>
 <dt>Evaluator</dt><dd><code>{{ r.evaluator_version }}</code></dd>
+<dt>Review rules</dt><dd>version <code>{{ "unknown" if r.review_rules_version is none
+ else r.review_rules_version }}</code></dd>
 <dt>Baseline</dt><dd>run <code>{{ r.baseline.run_id }}</code>,
  app version <code>{{ r.baseline.app_version }}</code></dd>
 <dt>Candidate</dt><dd>run <code>{{ r.candidate.run_id }}</code>,

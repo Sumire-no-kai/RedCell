@@ -33,6 +33,11 @@ from redcell.regression._evidence_v3 import (
 )
 from redcell.regression._shop_records import InvalidEvidenceError, Window, precedes
 
+# Version of the review rules, including the v2 rules in shop_review.py. Raise it with any change
+# that can alter the verdict, reasons or references of the same valid records. Unlike
+# ALIGNMENT_VERSION, another number alone does not refuse a baseline, which is reviewed again.
+REVIEW_RULES_VERSION = 1
+
 
 class Control(RedCellModel):
     attempt_id: str | None
