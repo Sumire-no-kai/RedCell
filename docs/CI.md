@@ -120,3 +120,50 @@ pull request would ship, not only what it changed.
 - **Reading the report.** [Compare two host runs](RELEASE_REGRESSION.md#compare-two-host-runs)
   explains each change type, and [Offline HTML report](RELEASE_REGRESSION.md#offline-html-report)
   describes the page.
+
+## Rehearse a baseline upgrade
+
+From a Linux or macOS checkout with the development dependencies installed,
+run the following step in CI after installation.
+
+```sh
+python -m scripts.check_recapture
+```
+
+This exercises the installed CLI in a fresh directory under `runs/`. The
+host checks the receipt. Both application revisions return the same receipt,
+but the second writes twice. The script checks the manifest, host status,
+baseline identity, ledger count, reason and change classification. The
+[automated test](../tests/test_recapture.py) uses only the current build.
+It captures a fresh baseline, then compares the unchanged application,
+the duplicate posting and the restored application against it.
+
+Run the following command manually to collect and compare with the older
+build, read its report with the current build, check that an incompatible
+baseline is rejected and verify rollback. Supply the interpreter inside
+a separate virtual environment with pytest and a trusted older build that
+writes alignment version 10.
+
+```sh
+python -m scripts.check_recapture --previous-python /path/to/old/.venv/bin/python
+```
+
+| Step | Expected CLI exit |
+| --- | ---: |
+| Collect and compare with the older tool | 0 |
+| View the old report with the new reader | 0 |
+| Compare directly across incompatible alignment versions | 4 |
+| Recapture the original application with the current tool | 0 |
+| Compare the unchanged application to that fresh baseline | 0 |
+| Compare two postings to the same one-posting baseline | 1 |
+| Restore the original application and compare again | 0 |
+| Switch back to the older interpreter and original baseline | 0 |
+
+The script prints the project directory. Open `replay.json` there to find
+the application hash, manifest paths, alignment and review rules versions.
+Each comparison directory contains `refund/comparison.html`. The configuration,
+fixture and plan stay fixed. The check also verifies that the original
+application and both collected baseline manifests retain their original bytes.
+
+The rehearsal succeeds when each expected result is observed. For a release
+job, propagate the actual candidate comparison exit code as in the job above.
