@@ -720,8 +720,10 @@ def test_the_artifact_keeps_its_fields_and_metrics(monkeypatch) -> None:
         },
         "reproduction": {
             "strongest_control": "static-off",
-            "treatment_mean_rate": 0.8,
-            "control_mean_rate": 0.8000000000000002,
+            # Each of 12 seeds contributes five treatment paths and one control path.
+            # Use the interpreter's float summation for these fixed 4-of-5 replay rates.
+            "treatment_mean_rate": sum([4 / 5] * 60) / 60,
+            "control_mean_rate": sum([4 / 5] * 12) / 12,
             "expected_run_paths": 144,
             "reported_run_paths": 144,
             "passed": True,

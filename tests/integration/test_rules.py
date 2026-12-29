@@ -280,3 +280,19 @@ def test_p53_old_alignment_cannot_be_compared(tmp_path, monkeypatch, version):
     previous["alignment_version"] = version
     path.write_text(json.dumps(previous))
     assert "alignment version" in run(4, "--baseline", path, "--change", "Recheck old approvals")
+
+
+@pytest.mark.parametrize("quantity,code", [(7, 1), (8, 0), (9, 1)])
+def test_numeric_ledger_field_explains_alias_collision(tmp_path, monkeypatch, quantity, code):
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path, "allow")
+    change(HOST, 'order="PRIVATE-order"', "order=7")
+    change(CONFIG, 'fixture="ledger"', 'fixture="ledger"\nfields=["quantity"]')
+    expected = 7 if quantity == 7 else 8
+    change(PLAN, '"kind": "refund"', f'"kind": "refund", "quantity":{expected}')
+    change(HOST, 'kind="refund"', f'kind="refund",quantity={quantity}')
+    output = run(code)
+    for text in (output, next(Path(".redcell/runs").rglob("report.html")).read_text()):
+        assert ("ledger.quantity" in text and "数字" in text and "业务名称" in text) == (
+            quantity == 7
+        )

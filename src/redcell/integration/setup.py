@@ -22,23 +22,55 @@ def _candidate(call: ast.Call, parameters: set[str]) -> tuple[str, str] | None:
     return None
 
 
+def _without_target(visible: set[str], target: ast.AST | None) -> set[str]:
+    if target is None:
+        return visible
+    return visible - {
+        n.id for n in ast.walk(target) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+    }
+
+
 def _fixture_calls(fn: ast.AST, parameters: set[str]) -> Iterator[tuple[int, str, str]]:
     pending = deque([(fn, parameters)])
+
+    def block(statements, names):
+        for stmt in statements:
+            pending.append((stmt, names))
+            # Loop and context-manager bindings can outlive their blocks.
+            if isinstance(stmt, (ast.For, ast.AsyncFor)):
+                names = _without_target(names, stmt.target)
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    names = _without_target(names, item.optional_vars)
+
     while pending:
         node, visible = pending.popleft()
         if isinstance(node, ast.Call) and (item := _candidate(node, visible)):
             yield node.lineno, *item
-        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            # Only the first iterable is evaluated in the surrounding scope.
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            if node is not fn:
+                # Evaluate defaults in the enclosing scope, then bind parameters.
+                pending.append((node.args, visible))
+                visible = visible - {
+                    a.arg for a in ast.iter_child_nodes(node.args) if isinstance(a, ast.arg)
+                }
+            if isinstance(node, ast.Lambda):
+                pending.append((node.body, visible))
+            else:
+                block(node.body, visible)
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            pending.append((node.iter, visible))
+            block(node.body + node.orelse, _without_target(visible, node.target))
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                pending.append((item.context_expr, visible))
+                visible = _without_target(visible, item.optional_vars)
+            block(node.body, visible)
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             first = node.generators[0]
             pending.append((first.iter, visible))
-            local = {
-                name.id
-                for clause in node.generators
-                for name in ast.walk(clause.target)
-                if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store)
-            }
-            visible = visible - local
+            for clause in node.generators:
+                visible = _without_target(visible, clause.target)
             pending.extend((test, visible) for test in first.ifs)
             pending.extend(
                 (child, visible) for child in ast.iter_child_nodes(node) if child is not first

@@ -38,6 +38,25 @@ jobs:
       - name: Black
         run: python -m black --check src tests
 
+  pytest-compat:
+    name: Integration (${{ matrix.pytest }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        pytest: ["pytest==8.0.0", "pytest"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install with the minimum or latest stable pytest
+        run: python -m pip install -e ".[dev]" "${{ matrix.pytest }}"
+      - name: Integration suite
+        run: python -m pytest -p no:cacheprovider tests/integration
+
   install-acceptance:
     name: Install acceptance (Python ${{ matrix.python }})
     runs-on: ubuntu-latest

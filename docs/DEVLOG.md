@@ -5,11 +5,26 @@
 
 ***
 
+## 2026-12-29 14:32 AEDT · Gate replay averages across Python versions · #188
+
+- The Python 3.11 job for #201 failed the serialized metrics assertion. Its 60 treatment and 12 control rates were each 4/5. Summing those values sequentially reproduced both values from CI. The expected literals had been calculated by Python 3.13.
+- Keep exact equality for the complete metrics object. Compute the two expected averages from the fixed sample sizes and replay counts with the running interpreter. The production calculation and decision thresholds stay unchanged. Integrated the current main branch to run the pytest compatibility matrix as well.
+- 14:33 AEDT · All 74 report and control cases passed locally, followed by Ruff lint, Ruff format and Black on the changed test file. The Python 3.11 check remains pending in CI.
+
+---
+
 ## 2026-12-29 14:28 AEDT · 共享目录里的套件归属 · #180
 
 - 首次审批写记录失败、套件回滚也失败后，同一草稿可以在另一个套件获批。复现时重试原套件只收到重复提示，残留用例被另一份记录遮住。新增两项检查，原实现一项失败，当前卷上的文件名大小写检查通过。
 - 只用目标套件的记录核对用例，样例文件仍在目录范围内核对。大小写不同的名称由文件系统确认是否指向同一文件。恢复说明强调保留仍被引用的样例文件。
 - 14:29 AEDT · 审批测试 36 项通过，相关代码 Ruff、格式检查和 Black 通过。
+
+---
+
+## 2026-12-29 14:25 AEDT · Step 06 · Offline validation · #187 and #188
+
+- The first suite run passed 2,594 tests. Seven tests could not open the loopback port for the local HTTP fixture. The two affected files passed all 12 tests with local socket access.
+- 14:29 AEDT · Re-ran the complete suite with loopback access on macOS arm64 and Python 3.13.5. All 2,601 tests passed. Ruff lint, Ruff format and Black also passed.
 
 ---
 
@@ -163,6 +178,44 @@
 - 作者确认按原字段类型和值比较写入。单次计数保留原有多写、未匹配和证据缺失的判定。上限保留合法数字字符串，整数直接比较，文本恰好舍入到上限时再核对十进制原值。Guard 拒绝无效输入并保留审计记录，离线评分沿用同一约束。
 - 23:00 AEDT · 本地完整改动通过 2,535 项测试、Ruff 两项检查、Black 和 24 项离线安装验收。已确认原有文件仍能读取。历史记录不会自动改写，重评规则见 #181。
 - 23:23 AEDT · 确认主线仍为审查基线。按判定、命令行、调查、审批拆分，逐项验证后依次合入。OPEN · 各分支的跨版本检查和合并后复验。
+
+---
+
+## 2026-12-26 22:11 AEDT · Step 06 · 研究复验、基线迁移与发布边界 · #128、#150、#162
+
+- 研究构建固定在 2a5980a。禁网安装后选集 1,168 项通过，含 767 项集成测试。依赖本地监听的一项未列入。向导、旧配置、旧报告、零售示例和回退另在仓库外复验。#154 和 pytest 兼容性修复均不进入研究构建。pytest 8.0.0 和 9.2.0 各通过后续分支的 784 项集成测试。
+- 第 7 项要求旧基线继续可比。旧包 60a96598 的版本 10 和研究包的版本 15 取证范围不同。按 #156 保留退出 4，未改清单或核验器，原要求未满足。用新包重跑旧应用后正常对照退出 0，重复写入退出 1。初次故障夹具多缩进一层导致收集失败，修正临时夹具后从空目录复跑。回退后原基线仍可比较。移除接入前后保留宿主业务断言，卸载前后普通 pytest 均通过。
+- **OPEN** 若要求不重跑旧应用，须先独立评审可比性与证据缺口。当前建议保留旧报告，重采两边。首次使用计时、增量价值和正式发行仍待验收，未发布。
+
+---
+
+## 2026-12-26 22:02 AEDT · Step 05 · pytest 两端版本与夹具接口 · #162
+
+- 对声明式接线分别模拟四项夹具接口缺失。修复前四项都未给出明确诊断，其中一项还进入了宿主执行。改为在收集结束后、夹具准备之前停止并报告缺失接口。普通 pytest、手工路径和判定规则不变。
+- 接口故障、正常执行和异常对照共 12 项通过。CI 为 pytest 8.0.0 和最新稳定版分别运行完整集成测试。CLI 测试直接导入 click，离线收集证实不能依赖 Typer 间接安装，补入开发依赖，运行时依赖不变。
+
+---
+
+## 2026-12-26 21:54 AEDT · Step 04 · 接入诊断与向导复查 · #154、#162
+
+- 在 2a5980a 上先复现比较页标题、数值别名和局部同名问题，新增用例首轮 9 项失败、3 项对照通过。再加入执行中跳过的宿主，覆盖证据不变、执行不完整的组合。未声明调用本身也可能使证据比较不完整，测试分别核对 JSON 和运行标题。
+- 页面先给出候选套件的退出状态，证据比较单独说明。期望整数却导出文本时提示 ID 映射，保留原有失败和脱敏语义，避免把识别不出的数值当作匹配。向导按默认值、迭代来源和局部变量的作用范围列候选。新增 13 项通过。
+- 按 #154 记录手工接线开场顺序和声明路径以外的限制。未改 v3、核验器、Guard 或研究构建。
+
+---
+
+## 2026-12-26 21:47 AEDT · Step 03 · 两例零售复验与第二个项目的筛选 · #162
+
+- 零售原有 19 项测试通过。直接断言均通过。手工和声明式接入的首例都退出 0，加入第二例后都退出 3，第二例两次调用、一行入账，无法确定尝试顺序。两份清单复验无变化，不作新增检出声明。
+- 第二个项目初跑缺一份只读报告，获准补齐固定提交中的原文件后，禁网环境 428 项原生测试全部通过。两次观察均有 20 例只有审批任务、6 例只有售后记录，未找到退款与审批唯一关联。项目卡已列入私库分支待确认。未开展后续冻结。
+
+---
+
+## 2026-12-26 21:44 AEDT · Step 02 · 固定研究构建和项目筛选 · #162
+
+- 从主线 `2a5980a` 建立独立工作树和离线构建目录，先核对已有零售样例的两份冻结清单。14 个文件与原始摘要一致。临时缓存已清理，按作者批准的范围恢复指定提交和依赖。
+- CPython 3.13.5 构建一次，wheel SHA-256 为 `fced22992d1074037e78df0aca5a16704ebf1e5dd514ef782fc05ee4bc2a01f6`。指定工作目录和默认目录各通过 24 项安装检查。研究固定使用这份包。
+- 离线选集首次收集缺少测试直接导入的 click，已从前次清单恢复。第二个候选项目能用临时 SQLite 运行，但其演示审批无法证明退款写入，按预定标准停在项目卡。后续实验等待确认。
 
 ---
 
