@@ -30,6 +30,9 @@ def pytest_configure(config):
     ):
         raise pytest.UsageError("Parallel pytest workers and reruns are unsupported")
     tracker = _Tracker(Path(os.environ["REDCELL_JOB"]))
+    # The command names one file per binding, after any host arguments. Collect the exact tests.
+    tests = [b["test"] for b in tracker.job["bindings"]]
+    config.args[-len(tests) :] = tests
     config.stash[_TRACKER] = tracker
     config.pluginmanager.register(tracker)
 

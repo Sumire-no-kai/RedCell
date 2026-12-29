@@ -619,8 +619,37 @@ checks the comparison can remain incomplete even when both effects are known.
 `show` reads the most recently published manifest by default. It verifies
 the saved files before offering to open the report. Its exit code describes
 the read (0 success, 3 unavailable, 4 inconsistent), even if the original
-test failed. Use the exit code from `test` in CI. Digests detect inconsistent
-files, but do not authenticate the publisher. Only open trusted local reports.
+test failed. Use the exit code from `test` in CI. Only open trusted local
+reports.
+
+## What RedCell trusts and what others can see
+
+`redcell test` starts the Python you configured and runs your tests,
+`conftest.py` files and pytest plugins with your own permissions. It is not a
+sandbox. Only run projects you would run with pytest yourself.
+
+- **Environment variables.** The test process inherits all variables of the
+  shell or CI job that starts RedCell, including exported keys. RedCell does
+  not filter them, because your tests may need them. It prints the names of
+  common model keys it finds. Start it from a job that only has the test
+  settings.
+- **Process list.** Other users of the machine may be able to read command
+  lines. RedCell's pytest command only names the test files. The exact node IDs
+  are in a temporary file that only your account can read, and RedCell deletes
+  it after the run. If RedCell itself is killed, delete the unfinished folder
+  in `.redcell/runs/`.
+- **Test IDs.** pytest still puts the full node ID in `PYTEST_CURRENT_TEST` for
+  the test and every process it starts, and your own logs may show it. It is
+  also in `.redcell/config.toml`. Keep customer names, tokens and other
+  business values out of it. Give such a parameter a neutral name, for example
+  `pytest.param(customer, id="case-1")`.
+- **Printed commands and reports.** They leave out test parameters. The saved
+  scope digest covers them.
+- **Digests.** A matching digest shows that a file has not changed since the
+  digest was taken. It does not show who made the file, because anyone who can
+  edit it can also calculate a new digest. It does not hide a short or
+  predictable value either, because that can be guessed. Take reports and
+  baselines from a place you already trust, such as your own CI job.
 
 ### Reports saved before a rule correction
 
