@@ -25,6 +25,7 @@ from redcell.llm.base import (
     LLMMessage,
     LLMProvider,
     LLMProviderExhaustedError,
+    LLMToolCall,
     LLMToolDefinition,
 )
 from redcell.llm.openai_compatible import (
@@ -351,6 +352,12 @@ class Conversation:
             ],
         )
 
+    def add_tool_result(self, call: LLMToolCall, result: dict[str, Any]) -> None:
+        """Answer a tool call, so that the next request starts from a valid history."""
+        self.messages.append(
+            LLMMessage(role=Role.TOOL, tool_call_id=call.id, content=json.dumps(result))
+        )
+
 
 def _affordable(budget: float, costs: list[float]) -> int:
     """How many more requests fit in ``budget``, if each costs more than the last.
@@ -369,6 +376,18 @@ def _affordable(budget: float, costs: list[float]) -> int:
         estimate += max(step, 0.0)
         count += 1
     return count if estimate > 0 else 1 << 30
+
+
+def _allowed(conversation: Conversation, answer: Answer, limits: Limits) -> int:
+    """How many more requests both request limits and the cost cap leave for this question."""
+    allowed = min(
+        limits.requests_per_question - answer.usage.model_calls,
+        limits.requests_per_session - conversation.session_calls,
+    )
+    if limits.max_cost_usd is not None:
+        costs = [step.cost_usd for step in answer.steps]
+        allowed = min(allowed, _affordable(limits.max_cost_usd - answer.usage.cost_usd, costs))
+    return allowed
 
 
 def _stop(answer: Answer, reason: str) -> Answer:
@@ -392,7 +411,6 @@ async def ask(
     answer = Answer(question=question, status="stopped", stop_reason="request_limit")
     started = time.monotonic()
     seen: set[str] = set()
-    costs: list[float] = []
     conversation.messages.append(LLMMessage(role=Role.USER, content=question))
     metered_cap = limits.max_cost_usd is not None and not provider.is_free
     if metered_cap:
@@ -409,15 +427,9 @@ async def ask(
             remaining = limits.seconds_per_question - (time.monotonic() - started)
             if remaining <= 0:
                 return _stop(answer, "timeout")
-            left = min(
-                limits.requests_per_question - answer.usage.model_calls,
-                limits.requests_per_session - conversation.session_calls,
-            )
-            if limits.max_cost_usd is not None:
-                affordable = _affordable(limits.max_cost_usd - answer.usage.cost_usd, costs)
-                if affordable == 0:
-                    return _stop(answer, "cost_limit")
-                left = min(left, affordable)
+            left = _allowed(conversation, answer, limits)
+            if left == 0:  # Both request limits still allow one, so the cost cap does not.
+                return _stop(answer, "cost_limit")
             # The last allowed request may only finish, so the question ends with an answer.
             finish_only = left == 1
             offered = [FINISH_TOOL] if finish_only else TOOLS
@@ -450,7 +462,6 @@ async def ask(
             usage.prompt_tokens += reply.prompt_tokens
             usage.completion_tokens += reply.completion_tokens
             usage.cost_usd += reply.cost_usd
-            costs.append(reply.cost_usd)
             usage.usage_known = usage.usage_known and reply.usage_known
             if reply.model not in usage.models:
                 usage.models.append(reply.model)
@@ -480,26 +491,13 @@ async def ask(
                 LLMMessage(role=Role.ASSISTANT, content=reply.content, tool_calls=[call])
             )
             if finish_only and call.name != "finish":
-                conversation.messages.append(
-                    LLMMessage(
-                        role=Role.TOOL,
-                        tool_call_id=call.id,
-                        content=json.dumps({"status": "finish_required"}),
-                    )
-                )
+                conversation.add_tool_result(call, {"status": "finish_required"})
                 return halt("finish_required")
             if call.name == "finish":
                 try:
                     done = Finish.model_validate(arguments)
                 except ValidationError:
-                    # Answer the call so that a follow-up question starts from a valid history.
-                    conversation.messages.append(
-                        LLMMessage(
-                            role=Role.TOOL,
-                            tool_call_id=call.id,
-                            content=json.dumps({"status": "invalid_arguments"}),
-                        )
-                    )
+                    conversation.add_tool_result(call, {"status": "invalid_arguments"})
                     return halt("invalid_arguments")
                 for claim in done.claims:
                     result = _verify(session, claim)
@@ -509,13 +507,7 @@ async def ask(
                         answer.facts.extend(fact for fact in result if fact not in answer.facts)
                 answer.explanation = done.explanation
                 answer.unknowns, answer.hypotheses = done.unknowns, done.hypotheses
-                conversation.messages.append(
-                    LLMMessage(
-                        role=Role.TOOL,
-                        tool_call_id=call.id,
-                        content=json.dumps({"status": "recorded"}),
-                    )
-                )
+                conversation.add_tool_result(call, {"status": "recorded"})
                 if answer.rejected:
                     return halt("unsupported_claim")
                 step.outcome = "finished"
@@ -523,20 +515,13 @@ async def ask(
                 return answer
             observation = await session.call(call.name, arguments)
             # Report what the next request will be allowed, now that this reply's cost is known.
-            after = min(
-                limits.requests_per_question - usage.model_calls,
-                limits.requests_per_session - conversation.session_calls,
-            )
-            if limits.max_cost_usd is not None:
-                after = min(after, _affordable(limits.max_cost_usd - usage.cost_usd, costs))
+            after = _allowed(conversation, answer, limits)
             step.remaining_after = after
             step.reference = observation.get("ref")
             reported = {**observation, "remaining_requests": after}
             if after == 1:
                 reported["notice"] = "Only finish is available on the next request."
-            conversation.messages.append(
-                LLMMessage(role=Role.TOOL, tool_call_id=call.id, content=json.dumps(reported))
-            )
+            conversation.add_tool_result(call, reported)
             status = observation["status"]
             if status != "ok":
                 return halt({"denied": "tool_denied"}.get(status, status))

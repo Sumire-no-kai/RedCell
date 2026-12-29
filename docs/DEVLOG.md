@@ -13,6 +13,13 @@
 
 ---
 
+## 2026-12-29 14:16 AEDT · Step 01 · Analyst and replay stop conditions (#191)
+
+- Began `refactor/analyst-replay-transitions` at `08e4af0`. Characterize each loop separately with offline providers, then check that the same transitions hold after extracting the repeated steps.
+- 14:17 AEDT · The transition tables passed on the baseline (93 tests). Consolidated the Analyst limits and tool result recording. Replay now saves the pending marker and measured usage directly in its checkpoint, retaining the original cost calculation and retry behavior. The two transition suites and Analyst CLI passed (118 tests). Ruff lint, Ruff format and Black passed on all four changed Python files.
+
+---
+
 ## 2026-12-27 23:27 AEDT · Step 18 · 报告一致性与共享审批 · #179、#177
 
 - 22:46–22:51 AEDT · 交错写入时两次审批都成功，共享记录却只保留一条。作者确认以审批目录为单位复用进程锁，先取得锁再读套件，保持到发布或回滚结束。不同目录可并行，同目录的第二个写入者收到 4 后可重试。保留锁文件可让所有进程锁定同一文件。
