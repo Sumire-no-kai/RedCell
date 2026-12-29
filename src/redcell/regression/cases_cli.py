@@ -32,15 +32,57 @@ def draft(
     out: Annotated[Path, typer.Option(help="Write the draft here. Existing files are kept.")],
     alias: Annotated[
         list[str] | None,
-        typer.Option(help="Also replace this value wherever it appears. Repeat for more."),
+        typer.Option(
+            help="Also replace this value wherever it appears. Repeat for more. "
+            "Other local users may see it, so use --alias-file for a sensitive value."
+        ),
+    ] = None,
+    alias_file: Annotated[
+        Path | None,
+        typer.Option(
+            help="Also replace the values in this UTF-8 file, one per line. "
+            "Each must occur in the case."
+        ),
     ] = None,
 ) -> None:
     """Draft a synthetic case and a control case for review. Exit 0 when written."""
+    aliases = list(alias or [])
+    lines: list[str] = []
+    if alias_file:
+        try:
+            # splitlines() would also split at characters that can be part of a value.
+            lines = alias_file.read_text(encoding="utf-8-sig").split("\n")
+        except (OSError, UnicodeError) as exc:
+            typer.echo(f"Cannot read the alias file: {alias_file}", err=True)
+            raise typer.Exit(4) from exc
+    unmatched: list[int] = []
     try:
-        body = draft_case(report, case, expectations, observations, aliases=alias)
+        body = draft_case(
+            report,
+            case,
+            expectations,
+            observations,
+            aliases=lines + aliases,
+            unmatched=unmatched,
+        )
     except CaseDraftError as exc:
         typer.echo(f"Cannot draft: {exc}", err=True)
         raise typer.Exit(4) from exc
+    # The reviewer would trust a draft that still holds the value, so a missed line stops it.
+    if missed := [str(i) for i in unmatched if i <= len(lines)]:
+        typer.echo(
+            f"Cannot draft: {len(missed)} of {sum(map(bool, lines))} values in {alias_file} match "
+            f"nothing in this case. See line {', '.join(missed)}. Write each value exactly as in "
+            "the evidence, with the same spaces and accents, or remove its line",
+            err=True,
+        )
+        raise typer.Exit(4)
+    if unmatched:
+        typer.echo(
+            f"Warning: {len(unmatched)} of {len(aliases)} --alias values match nothing in this "
+            "case and replaced nothing. Write each value exactly as in the evidence.",
+            err=True,
+        )
     try:
         out.parent.mkdir(parents=True, exist_ok=True)
         with out.open("x", encoding="utf-8", newline="\n") as handle:

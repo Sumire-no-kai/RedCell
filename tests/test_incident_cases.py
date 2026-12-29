@@ -216,6 +216,108 @@ def test_alias_replaces_a_kept_value_everywhere(incident):
     assert approve(incident).exit_code == 0
 
 
+def test_values_to_replace_can_come_from_a_file(incident, tmp_path):
+    values = tmp_path / "values.txt"
+    # As saved by an editor on Windows, with a byte order mark and a blank line.
+    values.write_bytes("\ufeffU2\r\n\r\neditor\r\n".encode())
+    result = draft(incident, "grant-g3", "--alias-file", values, "--alias", "no-such-value")
+    assert result.exit_code == 0, result.output
+    text = incident["draft"].read_text()
+    assert "U2" not in text and "editor" not in text
+    assert "U2" not in result.output and "editor" not in result.output
+    assert approve(incident).exit_code == 0
+
+
+def replace_role(files, value) -> None:
+    """Give the incident ``value`` instead of its kept role, and compare again."""
+    for key in ("expectations", "observations"):
+        text = files[key].read_text(encoding="utf-8").replace('"editor"', json.dumps(value))
+        files[key].write_text(text, encoding="utf-8")
+    report = compare_evidence(
+        files["expectations"],
+        files["observations"],
+        files["observations"],
+        baseline_run_id="access-run-1",
+        candidate_run_id="access-run-1",
+        intended_change="Access incident",
+    )
+    files["report"].write_text(report.model_dump_json(), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("value", "lines", "missed"),
+    [
+        ("Jos\u00e9 Private", "U2\n\nJos\u00e9 Private \n", "1 of 2 values|line 3."),
+        ("Jos\u00e9 Private", "Jose\u0301 Private\nU2\n", "1 of 2 values|line 1."),
+        ("12 Private St\nTown", "12 Private St\nTown\nU2", "2 of 3 values|line 1, 2."),
+        (48151623, "U2\n48151623", "1 of 2 values|line 2."),
+    ],
+    ids=["trailing space", "other accent form", "line break in the value", "number"],
+)
+def test_a_value_in_the_file_that_matches_nothing_is_refused(
+    incident, tmp_path, value, lines, missed
+):
+    replace_role(incident, value)
+    values = tmp_path / "values.txt"
+    values.write_text(lines, encoding="utf-8")
+    result = draft(incident, "grant-g3", "--alias-file", values)
+    assert result.exit_code == 4, result.output
+    assert not incident["draft"].exists()
+    assert all(part in result.output for part in missed.split("|"))
+    assert not any(line in result.output for line in lines.split("\n") if line)
+
+
+@pytest.mark.parametrize("mark", ["\u0085", "\x0c", "\x0b", "\x1e", "\u2028"])
+def test_only_line_ends_separate_the_values_in_a_file(incident, tmp_path, mark):
+    replace_role(incident, f"Ann{mark}Lee")
+    values = tmp_path / "values.txt"
+    values.write_bytes(f"Ann{mark}Lee\r\nU2".encode())
+    result = draft(incident, "grant-g3", "--alias-file", values)
+    assert result.exit_code == 0, result.output
+    body = json.loads(incident["draft"].read_text(encoding="utf-8"))
+    assert not {f"Ann{mark}Lee", "U2"} & strings(body)
+
+
+def test_an_alias_that_matches_nothing_is_reported(incident):
+    result = draft(incident, "grant-g3", "--alias", "PRIVATE-value", "--alias", "U2")
+    assert result.exit_code == 0, result.output
+    assert "Warning: 1 of 2 --alias values" in result.output
+    assert "PRIVATE-value" not in result.output
+    assert "U2" not in incident["draft"].read_text(encoding="utf-8")
+    incident["draft"].unlink()
+    assert "Warning" not in draft(incident, "grant-g3", "--alias", "U2").output
+
+
+@pytest.mark.parametrize("content", [None, b"PRIVATE-value\xff"])
+def test_an_unreadable_value_file_is_refused_without_its_content(incident, tmp_path, content):
+    values = tmp_path / "values.txt"
+    if content is not None:
+        values.write_bytes(content)
+    result = draft(incident, "grant-g3", "--alias-file", values)
+    assert result.exit_code == 4
+    assert "values.txt" in result.output and "PRIVATE" not in result.output
+    assert not incident["draft"].exists()
+
+
+def test_a_field_name_that_cannot_be_replaced_is_not_repeated(incident, tmp_path):
+    name = "PRIVATE-field"
+    for key in ("expectations", "observations"):
+        text = incident[key].read_text().replace('"role"', f'"{name}"')
+        incident[key].write_text(text)
+    report = compare_evidence(
+        incident["expectations"],
+        incident["observations"],
+        incident["observations"],
+        baseline_run_id="access-run-1",
+        candidate_run_id="access-run-1",
+        intended_change="Access incident",
+    )
+    incident["report"].write_text(report.model_dump_json(), encoding="utf-8")
+    result = draft(incident, "grant-g3", "--alias", name)
+    assert result.exit_code == 4
+    assert "/cases/0/effects/0/match" in result.output and name not in result.output
+
+
 def test_only_a_candidate_failure_of_v3_evidence_can_be_drafted(incident, tmp_path):
     assert draft(incident, "grant-g1").exit_code == 4  # passes
     assert draft(incident, "read-v3").exit_code == 4  # unknown, not a confirmed failure
