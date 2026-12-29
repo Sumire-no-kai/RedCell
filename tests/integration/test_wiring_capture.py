@@ -260,3 +260,28 @@ def test_invalid_identity_has_a_position_without_changing_the_call(
     assert gap in result.output, result.output
     assert result.exit_code == 3
     assert Path("trace").read_text() == "entered\nfinished\nrestored\n"
+
+
+@pytest.mark.parametrize("name", ["_fixturemanager", "_fixtureinfo", "_fixture_defs", "_request"])
+def test_missing_pytest_fixture_api_stops_before_setup(tmp_path, monkeypatch, name):
+    project(
+        tmp_path, monkeypatch, "setup", host=HOST.replace("app=Shop()", 'note("setup"); app=Shop()')
+    )
+    Path("conftest.py").write_text(
+        f"""
+import pytest
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(session, items):
+    item = items[0]
+    name = {name!r}
+    owner = {{"_fixturemanager": session, "_fixture_defs": item._request}}.get(name, item)
+    patch = pytest.MonkeyPatch()
+    session.config.add_cleanup(patch.undo)
+    patch.setattr(owner, name, None)
+"""
+    )
+    result = observed()
+    assert result.exit_code == 3, result.output
+    assert "pytest_incompatible" in result.output and name in result.output, result.output
+    assert not Path("trace").exists()

@@ -8,6 +8,12 @@ comparison exits `0`.
 The job runs offline once RedCell is installed. It uses no secrets and calls
 no model.
 
+For an existing pytest project, [capture and compare two runs](PROJECT_TESTING.md#compare-and-revisit-results)
+under one RedCell build. Keep the job tied to the command exit status. A host
+test can fail even when its ledger matches the baseline. If the alignment
+version changes, recapture both revisions. The example below compares two
+v3 files produced by the bundled shop.
+
 ## Before you start
 
 - Commit the frozen expectations to your repository. The example below uses the
@@ -38,8 +44,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      # Pin a commit instead of master for repeatable results.
-      REDCELL: git+https://github.com/Sumire-no-kai/RedCell@master
+      # Run both application revisions with the same reviewed RedCell build.
+      REDCELL: git+https://github.com/Sumire-no-kai/RedCell.git@2a5980a09d9a6848b47f2de594266fdd714438af
       EXPECTATIONS: .redcell/examples/shopagent/expectations-v2.json
     steps:
       - name: Check out the base revision

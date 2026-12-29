@@ -132,3 +132,23 @@ def test_comprehension_names_do_not_suggest_fixture_calls(host, expr):
     assert 'patch="refund"' in r.output
     assert ('patch="labels"' in r.output) is ("shop.labels()" in expr)
     assert "shop.strip" not in r.output and "shop.upper" not in r.output
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "choose = lambda shop=shop.source(): shop.local()",
+        "def choose(*, shop=shop.source()): return shop.local()",
+        "async def choose(shop, /): return shop.local()",
+        "for shop in shop.source(): shop.local()\n    shop.other_local()",
+        "with shop.source() as shop: shop.local()\n    shop.other_local()",
+        "with shop.source() as (shop, x), shop.local(): pass",
+    ],
+)
+def test_setup_distinguishes_local_bindings(host, block):
+    host.write_text(f"def test_buy(shop):\n    shop.refund()\n    {block}\n")
+    result = invoke("--setup", "--target", f"{host}::test_buy")
+    assert result.exit_code == 0
+    assert 'patch="refund"' in result.output
+    assert ('patch="source"' in result.output) == ("shop.source()" in block)
+    assert "shop.local" not in result.output and "shop.other_local" not in result.output

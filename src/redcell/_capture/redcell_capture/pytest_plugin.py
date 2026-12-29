@@ -8,6 +8,7 @@ import json
 import os
 import tempfile
 import textwrap
+from collections.abc import Mapping
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
@@ -141,6 +142,23 @@ def _redcell_declared(request):
     yield
 
 
+def _missing_fixture_api(item):
+    """Check the hooks needed for declared wiring before any host setup runs."""
+    if not callable(
+        getattr(getattr(item.session, "_fixturemanager", None), "getfixturedefs", None)
+    ):
+        return "_fixturemanager"
+    info = getattr(item, "_fixtureinfo", None)
+    if not isinstance(getattr(info, "name2fixturedefs", None), Mapping):
+        return "_fixtureinfo"
+    request = getattr(item, "_request", None)
+    if not callable(getattr(request, "getfixturevalue", None)):
+        return "_request"
+    if not isinstance(getattr(request, "_fixture_defs", None), Mapping):
+        return "_fixture_defs"
+    return None
+
+
 def _definitions(item, name):
     manager = item.session._fixturemanager
     # Older pytest 8 releases accept the ID in place of the node.
@@ -247,6 +265,10 @@ class _Tracker:
             binding = self.jobs.get(item.nodeid)
             if not binding or "wiring" not in binding:
                 continue
+            missing = _missing_fixture_api(item)
+            if missing:
+                self.errors.add(f"pytest_incompatible.{missing}")
+                pytest.exit(f"Declared wiring requires pytest fixture API {missing}", returncode=3)
             if "redcell_session" in item.fixturenames:
                 self.errors.add(WiringError("manual", "intent").diagnostic(binding["node"]))
                 continue

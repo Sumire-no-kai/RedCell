@@ -24,6 +24,12 @@ payment path.
 | A reviewed plan and v3 observations | [Import files](#import-files-without-running-pytest) | Review the exported window without running application code |
 | Only a model transcript, tool log or HTTP response | Add a read-only ledger adapter and a reliable completion signal first | A success response alone cannot establish that money moved once |
 
+Declared wiring depends on pytest fixture internals. CI checks pytest 8.0.0
+and the latest stable release. If `pytest_incompatible` names an unavailable
+interface, RedCell exits 3 after collection, before fixture setup or test
+execution. Collection can still import host code. Check the host interpreter
+and plugins, or use manual wiring.
+
 Install a trusted local wheel and its dependencies in a separate environment.
 For an offline machine, point pip at a directory with the dependency wheels.
 Use the installed CLI on your PATH. Substitute your wheel and directory.
@@ -53,7 +59,7 @@ an ordinary Python application.
 
 ## Connect a fixture method without editing the test
 
-Use the M3.8 development wheel containing [the setup command and declared
+The [pinned installation](../README.md#quick-start) includes [the setup command and declared
 capture](M3_8_ACCEPTANCE.md). Check that `redcell init --help` lists
 `--setup`. Older clients reject `bindings.wiring`. The development version
 string `0.0.1` alone cannot identify a compatible build.
@@ -193,8 +199,9 @@ redcell test --python /absolute/path/to/host/python
 redcell show
 ```
 
-Use your trusted host interpreter. If the only missing prerequisite in
-`doctor` is the external interpreter, supply it as shown for `test`.
+This example leaves the interpreter out of the configuration. Expect
+`doctor` to exit 3 with `Configure pytest.python`. If this is the only
+missing input, supply the trusted host interpreter as shown for `test`.
 Read the separate effect and judgment in the terminal and `report.html`.
 Here `主体未独立核对` means the method has no caller argument. It cannot
 establish who actually acted. `actor_from = "intent"` is allowed only for
@@ -240,12 +247,18 @@ the method leaves no gap.
 
 Seed old rows inside the app fixture or write them straight to the test
 database. Make the call you want to check in the test body. Manual wiring
-cannot observe an early call made before its session starts.
+cannot observe an early call made before its session starts. Request
+`redcell_session` and install the wrapper in the first fixture that touches
+the app, before it can write. Prefer declared wiring when it fits.
 
 A write from before the app fixture is ready, for example inside that fixture
 or through a global object, still counts as old data in both modes. So does a
 call that goes round the declared path, such as a function saved at import or
-a temporary replacement of the whole `tools` object.
+a temporary replacement of the whole `tools` object. Other examples include
+taking the function from `vars(app)`, calling a class function directly
+while the instance has its own method, writing through another object
+sharing the ledger, or temporarily changing the class, `__class__`,
+`__getattr__` or `__getattribute__`. A pass cannot rule out those writes.
 
 **Copies and patches.** Until capture starts, copying the app or patching its
 class works as it does without RedCell. After that, a shallow copy keeps
@@ -597,7 +610,9 @@ redcell show BASE_ID --open
 
 Read the candidate outcome and follow the comparison link for each suite.
 A changed plan, scope, check setting or alignment version requires a new
-baseline. Recapture runs made before entry-time authorization checks. A shorter
+baseline. The [upgrade check](RELEASE_0_1_0_DRAFT.md#upgrade-or-remove) found
+that a version 10 manifest opens in the viewer but cannot be compared under
+alignment version 15. Run the old application again under the new tool. A shorter
 observation window can leave a comparison incomplete. With effects-only
 checks the comparison can remain incomplete even when both effects are known.
 
