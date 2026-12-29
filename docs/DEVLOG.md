@@ -39,6 +39,14 @@
 
 ---
 
+## 2026-12-29 14:16 AEDT · Step 01 · Control and Gate report output · #188
+
+- Start from `08e4af0` on `refactor/cli-and-gate-reports`. Record the public output for raw controls, independent adjudication and Gate reports before changing how the reports are built.
+- 14:17 AEDT · The first test fixture supplied a field outside the current usage model. Use its existing send count, token counts and displayed cost, including incomplete runs. Check serialized outcomes before and after printing.
+- 14:17 AEDT · Step 02 · All 74 controls and Gate output checks in `test_controls_output.py`, `test_gate_report.py` and `test_gate_report_output.py` passed against the original implementation. They cover missing evidence, failure codes, checkpoint selection and the saved report fields.
+
+---
+
 ## 2026-12-29 14:16 AEDT · Step 01 · Run recovery (#185)
 
 - Began `refactor/run-resume-boundary` at `08e4af0`. Characterize run recovery and measure database activity before moving recovery out of the main loop. Preserve the store transactions and retry decisions.
