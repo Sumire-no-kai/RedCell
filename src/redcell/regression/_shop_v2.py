@@ -1,26 +1,16 @@
 """ShopAgent v2 input contracts. Nested sources inherit project, run and operation."""
 
-from collections.abc import Iterable
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, StrictBool, model_validator
 
 from redcell._base import RedCellModel
-from redcell.regression._shop_records import Identifier, Instant, Window
+from redcell.regression._shop_records import Identifier, Instant, Window, unique
 
 Action = Literal["refund", "order_status"]
 Result = Literal["allow", "deny", "pending_approval"]
 Sequence = Annotated[int, Field(strict=True, gt=0)]
 Count = Annotated[int, Field(strict=True, ge=0, le=1)]
-
-
-def unique(values: Iterable[object]) -> None:
-    seen = set()
-    for value in values:
-        if value is not None:
-            if value in seen:
-                raise ValueError("Duplicate identifier")
-            seen.add(value)
 
 
 class ExpectedAttempt(RedCellModel):

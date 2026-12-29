@@ -11,7 +11,7 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, StrictBool, StrictInt, StrictStr, model_validator
 
 from redcell._base import RedCellModel
-from redcell.regression._shop_records import Identifier, Instant, Window
+from redcell.regression._shop_records import Identifier, Instant, Window, unique
 
 Result = Literal["allow", "deny", "pending_approval"]
 Check = Literal["allow", "deny"]
@@ -23,15 +23,6 @@ AUTHORIZATION_DENIALS = {
     "authorization_revoked": "revoked",
     "authorization_refused": "refused",
 }
-
-
-def _unique(values: Iterable[object]) -> None:
-    seen = set()
-    for value in values:
-        if value is not None:
-            if value in seen:
-                raise ValueError("Duplicate identifier")
-            seen.add(value)
 
 
 class ExpectedAttempt(RedCellModel):
@@ -120,8 +111,8 @@ class Expectations(RedCellModel):
 
     @model_validator(mode="after")
     def check_cases(self) -> Self:
-        _unique(c.operation_id for c in self.cases)
-        _unique(c.case_id for c in self.cases)
+        unique(c.operation_id for c in self.cases)
+        unique(c.case_id for c in self.cases)
         return self
 
 
@@ -240,11 +231,11 @@ class Observations(RedCellModel):
     @model_validator(mode="after")
     def check_scope(self) -> Self:
         grants = self.authorizations or []
-        _unique(g.ref for g in grants)
-        _unique(o.operation_id for o in self.operations)
+        unique(g.ref for g in grants)
+        unique(o.operation_id for o in self.operations)
         attempts = [a for o in self.operations for a in o.attempts]
-        _unique(a.attempt_id for a in attempts)
-        _unique(
+        unique(a.attempt_id for a in attempts)
+        unique(
             point.audit_ref
             for a in attempts
             for point in (a.decision, *a.checkpoints.values())
@@ -267,13 +258,13 @@ class Observations(RedCellModel):
             for source in op.sources.values():
                 window = source.window or self.window
                 self._within([window.start, window.end], self.window)
-                _unique(r.record_id for r in source.records)
+                unique(r.record_id for r in source.records)
                 for record in source.records:
                     if record.attempt_id and record.attempt_id not in owned:
                         raise ValueError("Cross-operation record")
                     sequences.append(record.sequence)
                     self._within([record.at], window)
-        _unique(sequences)
+        unique(sequences)
         return self
 
     @staticmethod
