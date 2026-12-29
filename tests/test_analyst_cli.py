@@ -248,21 +248,37 @@ def test_live_mode_needs_configuration(runs, tmp_path, monkeypatch):
     assert "REDCELL_ANALYST_PROVIDER" in result.output
 
 
-@pytest.mark.parametrize("userinfo", ["", "example-user@"])
-def test_live_mode_discloses_and_sends_nothing_without_consent(
-    runs, tmp_path, monkeypatch, userinfo
-):
+def _live(monkeypatch, tmp_path, base_url):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("REDCELL_ANALYST_PROVIDER", "openai-compatible")
-    monkeypatch.setenv("REDCELL_ANALYST_BASE_URL", f"http://{userinfo}127.0.0.1:9/v1")
+    monkeypatch.setenv("REDCELL_ANALYST_BASE_URL", base_url)
     monkeypatch.setenv("REDCELL_ANALYST_API_KEY", "test-not-a-key")
     monkeypatch.setenv("REDCELL_ANALYST_MODEL", "example-model")
+
+
+def test_live_mode_discloses_and_sends_nothing_without_consent(runs, tmp_path, monkeypatch):
+    _live(monkeypatch, tmp_path, "http://127.0.0.1:9/v1")
     result = analyst(*run_args(runs, "--provider", "live", "--question", "x"))
     assert result.exit_code == 4
     assert "to 127.0.0.1:9 for model example-model" in result.output
-    assert "example-user" not in result.output
     assert "Nothing was sent" in result.output
     assert "test-not-a-key" not in result.output
+
+
+@pytest.mark.parametrize(
+    "base_url", ["http://example-user@127.0.0.1:9/v1", "http://127.0.0.1:9/v1?key=example-user"]
+)
+def test_live_mode_refuses_credentials_in_the_address(runs, tmp_path, monkeypatch, base_url):
+    _live(monkeypatch, tmp_path, base_url)
+    out = tmp_path / "session.json"
+    result = analyst(
+        *run_args(runs, "--provider", "live", "--allow-send", "--question", "x", "--out", out)
+    )
+    assert result.exit_code == 4
+    assert "REDCELL_ANALYST_BASE_URL must not contain a user name" in result.output
+    assert "example-user" not in result.output
+    assert "test-not-a-key" not in result.output
+    assert not out.exists()
 
 
 def test_tool_choice_setting_reaches_the_provider(runs, tmp_path, monkeypatch):

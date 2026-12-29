@@ -127,6 +127,26 @@ class ProviderProtocolError(RuntimeError):
     """
 
 
+_AT_IN_PATH_ONLY = re.compile(r"https?://(\[[^]/?#@]*\]|[^:/?#@]+)(:\d*)?/", re.IGNORECASE)
+
+
+def base_url_problem(base_url: str) -> str | None:
+    """服务地址里除了地址还有别的东西时,说明不允许什么;没有就返回 None。
+
+    地址会原样写进快照、限流键、指纹和报告,所以凭据只能放在 API_KEY 里;带查询串时,
+    后面拼上的请求路径也是错的。说明里不重复地址的任何部分。
+
+    路径里的 `@` 合法;在它之前读不出主机和端口时,一律当作用户信息。
+    """
+    if (
+        "?" in base_url
+        or "#" in base_url
+        or ("@" in base_url and not _AT_IN_PATH_ONLY.match(base_url))
+    ):
+        return "must not contain a user name, password, query string or fragment"
+    return None
+
+
 class OpenAICompatibleProvider(LLMProvider):
     """通过 `POST {base_url}/chat/completions` 调用任意 OpenAI 兼容端点。
 
@@ -195,6 +215,8 @@ class OpenAICompatibleProvider(LLMProvider):
                 使用 total-prompt。模式属于实验条件，不按 Provider 名称暗猜。
             client: 供测试注入 `httpx.MockTransport`,从而全程不联网、不花钱。
         """
+        if problem := base_url_problem(base_url):
+            raise ProviderConfigurationError(f"{name} base_url {problem}.")
         self._base_url = base_url.rstrip("/")
         self._model = model
         self._api_key = api_key

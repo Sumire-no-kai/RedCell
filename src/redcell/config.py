@@ -18,10 +18,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal, TypeVar
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from redcell.llm import OpenAICompatibleProvider, TokenPricing
+from redcell.llm.openai_compatible import base_url_problem
 from redcell.protocols.run import (
     ProviderExtraBody,
     ProviderRunConfiguration,
@@ -109,6 +110,18 @@ class ProviderSettings(BaseSettings):
 
     usage_covers_billed_tokens: bool = False
     """只有能证明 usage 覆盖全部计费 Token 的角色才可进入正式 Gate。"""
+
+    @field_validator("base_url")
+    @classmethod
+    def _refuse_more_than_an_address(cls, value: str) -> str:
+        """读配置时就拒绝,后面的快照、限流键和指纹都拿不到这个地址。"""
+        if problem := base_url_problem(value):
+            prefix = cls.model_config.get("env_prefix", "")
+            # 不抛 ValueError:pydantic 会把输入值,也就是整个地址,写进报错。
+            raise ProviderConfigError(
+                f"{prefix}BASE_URL {problem}. Put credentials in {prefix}API_KEY only."
+            )
+        return value
 
     def is_configured(self) -> bool:
         """必要字段是否齐全,可以真正建 provider。"""

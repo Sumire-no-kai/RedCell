@@ -86,10 +86,15 @@ three rates explicitly set to zero. A metered provider receives no request at ze
 With a budget, missing usage from a metered provider stops the question with
 `cost_unverifiable` before another request or tool read.
 
+`REDCELL_ANALYST_BASE_URL` holds an address only. An address with a user name, password, query
+string or fragment is refused with exit code 4, and nothing is sent. Put credentials in
+`REDCELL_ANALYST_API_KEY` only.
+
 Each request resends a longer history and usually costs more than the last. Analyst uses that
 growth to estimate the next request. It offers only `finish` when the cap leaves room for one more request,
 and sends nothing when it leaves none. A finish that turns out dearer than estimated is kept and
 its cost is reported, so the total can exceed the cap by part of one request.
+
 Set `REDCELL_ANALYST_TOOL_CHOICE=auto` for a service that does not accept `required`. Analyst still
 stops a turn that returns no tool call.
 

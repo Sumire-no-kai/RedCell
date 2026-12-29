@@ -160,6 +160,11 @@ lookup. Both modes have a limit of two lookup attempts. In model mode, missing
 configuration or a failed request is recorded with the current deterministic
 result and any evidence already recovered.
 
+`REDCELL_REVIEWER_BASE_URL` holds an address only. An address with a user name,
+password, query string or fragment is refused. The command prints the reason,
+sends nothing and records the configuration as missing. Put credentials in
+`REDCELL_REVIEWER_API_KEY` only.
+
 ## Compare two host runs
 
 An application that exports its own records can compare two of its runs under one frozen set of
