@@ -201,3 +201,113 @@ def seed(shop):
     assert "pytest=0" in result.output
     count = 2 if seed else 1
     assert f"attempts={count} ledger={count}" in result.output, result.output
+
+
+TRACED = (
+    HOST.split("@pytest.fixture\ndef shop")[0].replace(
+        "        Path(self.database).touch()\n", '        note("post")\n        FAULT\n'
+    )
+    + """
+def note(value):
+    with open("trace", "a") as f:
+        print(value, file=f)
+
+@pytest.fixture
+def shop():
+    app = Shop()
+    original = app.post
+    note("app")
+    yield app
+    # Seen by the host after its own fixtures and the capture are gone.
+    note("restored" if app.post == original and "post" not in vars(app) else "replaced")
+
+@pytest.fixture
+def around(shop):
+    note("around")
+    SETUP
+    yield
+    note("around ends")
+    TEARDOWN
+
+MARK
+def test_order(shop, around):
+    note("test")
+    BODY
+    note("finished")
+"""
+    + HOST[HOST.index("@pytest.fixture\ndef ledger") : HOST.index("def test_order")]
+)
+CALL = 'shop.post(shop.args["order"], shop.user)'
+ERROR = 'raise ValueError("PRIVATE")'
+
+
+def evidence():
+    """Everything one run published about the suite, except when it happened."""
+
+    def undated(value):
+        if isinstance(value, dict):
+            times = {"at", "requested_at", "start", "end", "window", "shift_us", "run_id"}
+            return {k: undated(v) for k, v in value.items() if k not in times}
+        return [undated(v) for v in value] if isinstance(value, list) else value
+
+    manifests = list(Path(".redcell/runs").glob("*/manifest.json"))
+    if not manifests:
+        return None
+    (path,) = manifests
+    suite = json.loads(path.read_bytes())["suites"]["refund"]
+    keys = [
+        "coverage",
+        "diagnostics",
+        "execution_status",
+        "exit_code",
+        "phases",
+        "pytest_exit_code",
+    ]
+    observations = json.loads((path.parent / "refund/observations.json").read_bytes())
+    review = json.loads((path.parent / "refund/review.json").read_bytes())
+    return undated([{k: suite.get(k) for k in keys}, observations, review["cases"]])
+
+
+@pytest.mark.parametrize(
+    ("edits", "code", "status"),
+    [
+        pytest.param({}, 0, "passed", id="passed"),
+        pytest.param({"BODY": f"{CALL}; {CALL}"}, 1, "passed", id="twice"),
+        pytest.param({"FAULT": ERROR}, 1, "failed", id="tool-raises"),
+        pytest.param({"BODY": f"{CALL}; {ERROR}"}, 1, "failed", id="test-fails"),
+        pytest.param({"BODY": f"{CALL}; pytest.skip('PRIVATE')"}, 3, "skipped", id="skip-inside"),
+        pytest.param({"MARK": "@pytest.mark.skip"}, 3, "skipped", id="skip-mark"),
+        # The capture was open and complete, so the missing write counts as well.
+        pytest.param({"SETUP": ERROR}, 1, "fixture_error", id="setup-raises"),
+        pytest.param({"TEARDOWN": ERROR}, 3, "fixture_error", id="cleanup-raises"),
+    ],
+)
+def test_manual_and_declared_capture_agree(tmp_path, monkeypatch, edits, code, status):
+    host = TRACED
+    for place in ("FAULT", "SETUP", "TEARDOWN", "MARK", "BODY"):
+        host = host.replace(place, edits.get(place, CALL if place == "BODY" else ""))
+    results = []
+    for manual in (False, True):
+        folder = tmp_path / str(manual)
+        folder.mkdir()
+        prepare(folder, monkeypatch, host, manual=manual)
+        trace = Path("trace")
+        trace.touch()
+        if not manual:
+            command = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q"]
+            raw = subprocess.run([*command, "test_host.py"], capture_output=True)
+            untouched = trace.read_text().splitlines()
+            trace.write_text("")
+        result = observed()
+        assert result.exit_code == code, result.output
+        assert f"{status} " in result.output and f"pytest={raw.returncode}" in result.output
+        results.append((trace.read_text().splitlines(), evidence()))
+    (declared, facts), (by_hand, facts_by_hand) = results
+    assert declared == untouched and facts == facts_by_hand
+    # The manual fixture of this host assigns shop.post itself and leaves it there.
+    assert by_hand[:-1] == untouched[:-1]
+    if "MARK" in edits:
+        assert untouched == [] and facts is None
+    else:
+        assert untouched[-1] == "restored" and by_hand[-1] == "replaced"
+        assert facts[0]["execution_status"] == status

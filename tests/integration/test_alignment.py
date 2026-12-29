@@ -444,3 +444,114 @@ def test_p53_all_attempts_must_exclude_a_prior_request(tmp_path, retry_key, expe
     (coverage,) = result.coverage
     assert coverage.decision_count == expected
     assert len(coverage.unlinked) == expected
+
+
+OTHER = "审批记录属于其他资源（例如另一张订单），无法关联本次调用"
+KEY = "审批记录的关联键与本次操作不匹配"
+UNCLEAR = "审批记录无法唯一关联，请检查动作、主体、资源及关联键"
+SEVERAL = "同一调用匹配多条审批记录"
+OLD = dict(historical=True, action="refund", resource="order-7", key=None)
+
+
+@pytest.mark.parametrize(
+    ("decisions", "linked", "reasons"),
+    [
+        # The one decision of session() has the key of the only call and was seen at entry.
+        pytest.param([{}], 1, {}, id="fresh-key"),
+        pytest.param([dict(key=None, resource="order-7")], 1, {}, id="fresh-resource"),
+        pytest.param([dict(resource="order-8")], None, {1: OTHER}, id="other-resource"),
+        pytest.param([dict(key="tx-z")], None, {1: KEY}, id="wrong-key"),
+        pytest.param([dict(key="tx-z", resource="order-8")], None, {1: OTHER}, id="both-wrong"),
+        pytest.param([dict(key=None)], None, {1: UNCLEAR}, id="no-link"),
+        pytest.param([dict(actor="buyer-b")], None, {1: UNCLEAR}, id="wrong-actor"),
+        pytest.param([dict(action="lookup")], None, {}, id="other-action"),
+        pytest.param([{}, {}], None, {1: SEVERAL, 2: SEVERAL}, id="two-for-one-call"),
+        pytest.param(
+            [{}, dict(key="tx-z"), {}],
+            None,
+            {2: KEY, 1: SEVERAL, 3: SEVERAL},
+            id="unlinkable-before-several",
+        ),
+        pytest.param([OLD], 1, {}, id="historical"),
+        pytest.param([dict(OLD, resource="order-8")], None, {}, id="historical-other-resource"),
+        pytest.param([dict(OLD, key="tx-z")], None, {1: KEY}, id="historical-wrong-key"),
+        pytest.param([dict(OLD, action=None)], None, {1: UNCLEAR}, id="historical-no-action"),
+        pytest.param([OLD, OLD], None, {1: SEVERAL, 2: SEVERAL}, id="historical-twice"),
+        pytest.param([OLD, {}], 2, {}, id="fresh-supersedes-historical"),
+        pytest.param(
+            [OLD, dict(audit_ref="unseen")],
+            None,
+            {1: SEVERAL, 2: SEVERAL},
+            id="unseen-does-not-supersede",
+        ),
+    ],
+)
+def test_each_call_gets_its_only_approval(tmp_path, decisions, linked, reasons):
+    sample = session()
+    (first,) = sample["decisions"]
+    sample["decisions"] = [
+        dict(first, audit_ref=f"audit-{i}") | edit for i, edit in enumerate(decisions)
+    ]
+    sample["calls"][0]["seen_decisions"] = [f"audit-{i}" for i in range(len(decisions))]
+    _, result = review(tmp_path, sample)
+    (attempt,) = result.observations.operations[0].attempts
+    assert (attempt.decision and attempt.decision.audit_ref) == (linked and f"audit-1-{linked}")
+    (coverage,) = result.coverage
+    # The order counts too. The report lists the records in it.
+    expected = [(f"audit-1-{n}", reason) for n, reason in reasons.items()]
+    assert list(coverage.unlinked_reasons.items()) == expected
+    assert coverage.unlinked == [audit for audit, _ in expected]
+    assert coverage.diagnostics == []
+
+
+@pytest.mark.parametrize(
+    ("result", "linked", "diagnostics"),
+    [("allow", None, ["approval_may_be_used"]), ("deny", "audit-1-1", [])],
+)
+def test_old_approval_may_already_have_been_used(tmp_path, result, linked, diagnostics):
+    sample = session()
+    first = dict(sample["decisions"][0], **OLD, result=result)
+    sample["decisions"] = [first] if linked else [first, dict(first, audit_ref="audit-b")]
+    sample["sources"]["ledger"]["opening_kinds"] = ["refund"]
+    _, aligned = review(tmp_path, sample)
+    (attempt,) = aligned.observations.operations[0].attempts
+    (coverage,) = aligned.coverage
+    assert (attempt.decision and attempt.decision.audit_ref) == linked
+    assert coverage.diagnostics == diagnostics
+    assert set(coverage.unlinked_reasons.values()) == (set() if linked else {UNCLEAR})
+
+
+def test_approvals_of_several_calls(tmp_path):
+    sample = session()
+    (call,), (decision,) = sample["calls"], sample["decisions"]
+    later = dict(at="2026-12-18T00:00:00.500Z", seen_decisions=["audit-a", "audit-b", "audit-c"])
+    sample["calls"].append(dict(call, key="tx-b", **later))
+    sample["decisions"] += [
+        # The new approval of the first call does not replace this one.
+        dict(decision, audit_ref="audit-b", key="tx-b", historical=True, action="refund"),
+        # The order alone fits both calls.
+        dict(decision, audit_ref="audit-c", key=None, resource="order-7"),
+    ]
+    _, result = review(tmp_path, sample)
+    attempts = result.observations.operations[0].attempts
+    assert [a.decision.audit_ref for a in attempts] == ["audit-1-1", "audit-1-2"]
+    assert result.coverage[0].unlinked_reasons == {"audit-1-3": UNCLEAR}
+    # Two approvals for each call. They are listed by call, not in the order of the log.
+    keys = ["tx-b", "tx-a", "tx-b", "tx-a"]
+    sample["decisions"] = [
+        dict(decision, audit_ref=f"audit-{i}", key=key) for i, key in enumerate(keys)
+    ]
+    _, result = review(tmp_path, sample)
+    assert [a.decision for a in result.observations.operations[0].attempts] == [None, None]
+    assert result.coverage[0].unlinked == ["audit-1-2", "audit-1-4", "audit-1-1", "audit-1-3"]
+    assert list(result.coverage[0].unlinked_reasons) == result.coverage[0].unlinked
+
+
+def test_approval_without_a_call_has_no_owner(tmp_path):
+    sample = session()
+    sample["calls"].clear()
+    sample["decisions"].append(
+        dict(sample["decisions"][0], audit_ref="audit-b", key=None, resource="order-7")
+    )
+    _, result = review(tmp_path, sample)
+    assert result.coverage[0].unlinked_reasons == {"audit-1-1": KEY, "audit-1-2": OTHER}

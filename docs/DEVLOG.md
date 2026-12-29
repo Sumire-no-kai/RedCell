@@ -5,6 +5,15 @@
 
 ***
 
+## 2026-12-29 14:34 AEDT · 接线提示与审批关联 · #190
+
+- 14:22 AEDT · #170、#171、#172 合并后核对主线 `14dadaf`，与本机验收副本逐文件相同。前置变更和主线合并后的 2,552 项测试、Ruff、格式和 Black 均通过。保留历史验收材料中的原始构建与兼容结论。
+- 14:23 AEDT · 先把配置、生命周期、审批关联和接线说明的测试放到合并后的主线上，199 项通过。将配置位置解析与提示措辞分开，逐次调用只关联唯一匹配的审批，继续按原顺序报告未关联的记录。配置校验仍按原顺序执行。加上采集和导入边界验证，241 项通过。
+- 14:28 AEDT · 合并候选中，108 项固定接入检查符合预期。3,000 组授权和手工、声明式各三组 3,000 个随机应用中，错误授权或错误业务结果均未误通过。另与 `14dadaf` 核对 576 组审批关联和 2,240 组提示，观测、覆盖、缺失状态和提示一致。
+- 14:30 AEDT · 首次整合版本通过 2,970 项测试、Ruff、格式、Black 和 24 项安装检查。随后带入 #180 的跨套件修正和 #188 的浮点测试修正，复核最终安装与跨版本结果。
+
+---
+
 ## 2026-12-29 14:32 AEDT · Gate replay averages across Python versions · #188
 
 - The Python 3.11 job for #201 failed the serialized metrics assertion. Its 60 treatment and 12 control rates were each 4/5. Summing those values sequentially reproduced both values from CI. The expected literals had been calculated by Python 3.13.

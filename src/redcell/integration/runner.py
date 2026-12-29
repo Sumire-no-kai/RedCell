@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ from redcell._base import RedCellModel
 from redcell.integration.align import Alignment, IncompleteCaptureError, align
 from redcell.integration.artifacts import RunArtifacts, Suite, bounded, decode
 from redcell.integration.history import Baseline, compare_suite
-from redcell.integration.project import Settings, input_path
+from redcell.integration.project import Settings, Wiring, input_path
 from redcell.integration.status import check_code
 from redcell.regression._evidence_v3 import Expectations, Observations
 from redcell.regression._shop_records import Identifier, InvalidEvidenceError
@@ -152,6 +153,33 @@ def _execution(packet: Packet, job: dict) -> tuple[str, bool]:
     return "passed", False
 
 
+def _position(wiring: Wiring, reason: str, field: str, segment: int) -> str | None:
+    """Name the configured path behind a diagnostic, or None if there is no such position."""
+    if field in ("source", "intent"):
+        return field
+    segments = []
+    if field in ("actor", "resource", "request"):
+        spec = getattr(wiring.intent, field)
+        path = f"intent.{field} · {spec.fixture}"
+        if spec.path:
+            path += "." + spec.path
+            segments = spec.path.split(".")
+    elif re.fullmatch(r"m\d+", field) and int(field[1:]) < len(wiring.methods):
+        name, method = list(wiring.methods.items())[int(field[1:])]
+        path = f"{name} · {method.fixture}.{method.patch}"
+        segments = method.patch.split(".")
+        if reason == "wiring_arguments":
+            path += f" · {method.resource_arg}, {method.actor_arg or 'intent'}"
+        elif reason == "wiring_result":
+            path += f" · result_key={method.result_key}"
+            segments = (method.result_key or "").split(".")
+    else:
+        return None
+    if reason in ("wiring_path", "wiring_result") and segment < len(segments):
+        path += f" · 无法读取 {segments[segment]}"
+    return path
+
+
 def _wiring_notes(
     settings: Settings, diagnostics: list[str], review: GenericReview | None = None
 ) -> tuple[str, ...]:
@@ -185,39 +213,13 @@ def _wiring_notes(
                 "请在来源初始化时准备旧数据，或改用手工接线。"
             )
         for code in diagnostics:
-            if code == grant_gap:
+            match = re.fullmatch(rf"(wiring_[^.]*)\.node-{index}\.([^.]*)\.(\d+)", code)
+            if not match or code == grant_gap:
                 continue
-            parts = code.split(".")
-            if len(parts) != 4 or parts[1] != f"node-{index}" or not parts[0].startswith("wiring_"):
+            reason, field, segment = match.groups()
+            position = _position(wiring, reason, field, int(segment))
+            if position is None:
                 continue
-            reason, _, field, position = parts
-            if not position.isdecimal():
-                continue
-            path = field
-            segments = []
-            if field in ("actor", "resource", "request"):
-                spec = getattr(wiring.intent, field)
-                path = f"intent.{field} · {spec.fixture}"
-                if spec.path:
-                    path += "." + spec.path
-                    segments = spec.path.split(".")
-            elif field.startswith("m") and field[1:].isdecimal():
-                n = int(field[1:])
-                if n >= len(wiring.methods):
-                    continue
-                name = list(wiring.methods)[n]
-                method = wiring.methods[name]
-                path = f"{name} · {method.fixture}.{method.patch}"
-                segments = method.patch.split(".")
-                if reason == "wiring_arguments":
-                    path += f" · {method.resource_arg}, {method.actor_arg or 'intent'}"
-                if reason == "wiring_result":
-                    path += f" · result_key={method.result_key}"
-                    segments = (method.result_key or "").split(".")
-            elif field not in ("source", "intent"):
-                continue
-            if reason in ("wiring_path", "wiring_result") and int(position) < len(segments):
-                path += f" · 无法读取 {segments[int(position)]}"
             hint = "请核对夹具和普通同步实例方法，或改用 redcell_session 手工接线。"
             if reason == "wiring_early":
                 # Manual wiring would not notice the call at all, so do not suggest it.
@@ -226,7 +228,7 @@ def _wiring_notes(
                     "期间的写入无法归到本次测试。请让应用夹具返回时工具已经就位。"
                     "旧数据请直接写进测试库或放进应用夹具，要检查的调用请放进测试体。"
                 )
-            notes.append(f"{prefix} · {reason} · {path} · {hint}")
+            notes.append(f"{prefix} · {reason} · {position} · {hint}")
     return tuple(notes)
 
 
