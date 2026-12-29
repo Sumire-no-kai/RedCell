@@ -316,6 +316,7 @@ def build_gate_report(
             utility_confirmation_result = validate_utility_confirmation(
                 utility_confirmation,
                 expected_target=reference.target if reference is not None else None,
+                baseline=utility_baseline,
             )
             controls_failures.extend(utility_confirmation_result.failures)
     else:

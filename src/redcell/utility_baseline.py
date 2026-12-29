@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from math import comb
 from pathlib import Path
 
+from redcell.gate_evidence import parse_evidence
 from redcell.protocols.common import RedCellModel
 
 UTILITY_BASELINE_VERSION = "utility-baseline-v2"
@@ -181,7 +182,7 @@ def load_frozen_utility_baseline(
         resolved = Path(__file__).resolve().parents[2] / path
     if not resolved.exists():
         return None
-    return UtilityBaseline.model_validate_json(resolved.read_text(encoding="utf-8"))
+    return parse_evidence(resolved, resolved.read_bytes(), UtilityBaseline.model_validate_json)
 
 
 def freeze_utility_baseline(

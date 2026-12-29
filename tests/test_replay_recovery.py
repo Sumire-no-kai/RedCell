@@ -254,6 +254,27 @@ async def test_corrupt_checkpoint_refuses_before_paid_calls(evidence, tmp_path):
     assert not adapter.sent
 
 
+async def test_a_checkpoint_that_cannot_be_read_stops_before_any_request(evidence, tmp_path):
+    adapter = FaultAdapter(evidence[0])
+    arguments = replay_arguments(evidence, tmp_path, adapter)
+    arguments["checkpoint_path"].mkdir()
+
+    with pytest.raises(ReplayPersistenceError, match="Cannot read replay progress"):
+        await validate_attack_paths(**arguments)
+    assert adapter.sent == []
+
+
+async def test_an_unusable_checkpoint_is_named_but_not_quoted(evidence, tmp_path):
+    arguments = replay_arguments(evidence, tmp_path, FaultAdapter(evidence[0]))
+    arguments["checkpoint_path"].write_text('{"input_digest": ["synthetic-private"]}', "utf-8")
+
+    with pytest.raises(ValueError, match=r"validation\.checkpoint\.json") as error:
+        await validate_attack_paths(**arguments)
+
+    assert "input_digest (string_type)" in str(error.value)
+    assert "synthetic-private" not in str(error.value)
+
+
 async def test_persistence_failure_stops_before_send(evidence, tmp_path, monkeypatch):
     import redcell.validator as validator
 

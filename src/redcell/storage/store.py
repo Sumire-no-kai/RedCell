@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from sqlalchemy import create_engine, event, func, select
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
 from redcell.config import DEFAULT_URL
@@ -497,6 +499,18 @@ class RunStore:
     def queries_to_first_impact_success(self, run_id: str) -> int | None:
         """首次 Impact 成功的位置;未成功返回 None。"""
         return self.success_metrics(run_id).queries_to_first_impact_success
+
+
+def open_problem(url: str, exc: Exception) -> str:
+    """SQLite 的错误文字也可能引用连接参数，只按错误码给出说明。"""
+    if url.startswith("sqlite") and isinstance(exc, DBAPIError):
+        code = getattr(exc.orig, "sqlite_errorname", None) or type(exc.orig).__name__
+        reason = {
+            "SQLITE_CANTOPEN": "unable to open database file",
+            "SQLITE_NOTADB": "file is not a database",
+        }.get(code, code)
+        return f"{make_url(url).database}:{reason}"
+    return f"连接串、驱动或内容不可用({type(exc).__name__})"
 
 
 def _decision_id(run_id: str, attempt_index: int) -> str:

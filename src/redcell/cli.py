@@ -16,7 +16,7 @@ import sys
 from collections.abc import Callable
 from enum import IntEnum
 from pathlib import Path
-from typing import Annotated, TypeVar
+from typing import TYPE_CHECKING, Annotated, TypeVar
 
 import typer
 
@@ -69,6 +69,7 @@ from redcell.feedback_attacker import (
     LLMFeedbackAttackAdapter,
     feedback_strategy_digest,
 )
+from redcell.gate_evidence import parse_evidence
 from redcell.generation import AttackGenerator, TemplateAttackGenerator
 from redcell.llm.base import LLMProvider
 from redcell.llm.openai_compatible import base_url_problem
@@ -125,6 +126,9 @@ from redcell.versions import (
     FEEDBACK_EXPERIMENT_CONDITIONS_SCHEMA_VERSION,
     HOST_BOUND_EXPERIMENT_CONDITIONS_SCHEMA_VERSION,
 )
+
+if TYPE_CHECKING:
+    from redcell.storage import RunStore
 
 app = typer.Typer(
     add_completion=False,
@@ -588,7 +592,6 @@ def run(
     """
     from redcell.live_conversation import LiveConversationFollower
     from redcell.orchestrator import RunExecutionRequest, RunFailedError, RunOrchestrator
-    from redcell.storage import RunStore
 
     if attack_driver is not None:
         if attack_driver != "feedback":
@@ -784,7 +787,7 @@ def run(
             scorer=Level1Scorer(policy),
             policy=policy,
         ),
-        "store": (store := RunStore(db)),
+        "store": (store := _open_store(db)),
     }
     if selector is SearchSelector.LLM:
         assert controller_provider is not None and controller_configuration is not None
@@ -892,7 +895,6 @@ def _run_feedback(
     )
     from redcell.live_conversation import LiveConversationFollower
     from redcell.orchestrator import RunExecutionRequest, RunFailedError
-    from redcell.storage import RunStore
 
     if algorithm is not None or search is not None:
         raise typer.BadParameter("反馈驱动 Run 不使用 --algorithm 或 --search")
@@ -1032,7 +1034,7 @@ def _run_feedback(
                 **({"id": run_id} if run_id is not None else {}),
             )
             run_record.require_feedback()
-            with RunStore(db) as store:
+            with _open_store(db) as store:
                 orchestrator = FeedbackRunOrchestrator(
                     adapter=adapter,
                     policy=policy,
@@ -1102,9 +1104,8 @@ def resume(
         RunOrchestrator,
         RunResumeError,
     )
-    from redcell.storage import RunStore
 
-    store = RunStore(db)
+    store = _open_store(db)
     stored = store.get_run(run_id)
     if stored is None:
         store.close()
@@ -1285,9 +1286,8 @@ def report(
     报告是从存储重建的,不是执行时缓存的 —— 所以任何时候都能重出一份,
     而且和当时那份数字一致。
     """
-    from redcell.storage import RunStore
 
-    with RunStore(db) as store:
+    with _open_store(db) as store:
         stored = store.get_run(run_id)
         if stored is None:
             typer.secho(f"找不到 run '{run_id}'。", fg=typer.colors.RED, err=True)
@@ -1303,9 +1303,24 @@ def report(
 _Evidence = TypeVar("_Evidence")
 
 
+def _open_store(url: str) -> RunStore:
+    """打开 `--db` 指定的库。打不开时 Target 还没被触碰,是配置问题,不能落到代表 Finding 的 1。"""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from redcell.storage import RunStore, open_problem
+
+    try:
+        return RunStore(url)
+    except (SQLAlchemyError, ImportError, ValueError) as exc:
+        typer.secho(
+            f"无法打开 --db 指定的数据库 {open_problem(url, exc)}", fg=typer.colors.RED, err=True
+        )
+        raise typer.Exit(ExitCode.BAD_CONFIG) from exc
+
+
 def _read_evidence(path: Path | None, parse: Callable[[str], _Evidence]) -> _Evidence | None:
-    """未提供的证据文件读作 None,由报告或自检判为缺失;给了路径却读不出来则照常抛错。"""
-    return parse(path.read_text(encoding="utf-8")) if path is not None else None
+    """未提供的证据文件读作 None,由报告或自检判为缺失;给了路径却读不出来则报出是哪个文件。"""
+    return None if path is None else parse_evidence(path, path.read_bytes(), parse)
 
 
 @app.command(name="gate-report", hidden=True)
@@ -1376,7 +1391,6 @@ def gate_report(
     from redcell.gate_evidence import GoldenReport
     from redcell.gate_report import build_gate_report
     from redcell.gate_runner import MatrixState
-    from redcell.storage import RunStore
     from redcell.utility_confirmation import load_utility_confirmation_evidence
     from redcell.validator import ValidationReport
 
@@ -1394,45 +1408,49 @@ def gate_report(
             err=True,
         )
         raise typer.Exit(ExitCode.BAD_CONFIG)
-    utility_confirmation = (
-        load_utility_confirmation_evidence(
-            assessment_json=utility_confirmation_assessment_json,
-            batch_1_controls_json=utility_confirmation_batch_1_controls_json,
-            batch_1_adjudication_json=utility_confirmation_batch_1_adjudication_json,
-            batch_2_controls_json=utility_confirmation_batch_2_controls_json,
-            batch_2_adjudication_json=utility_confirmation_batch_2_adjudication_json,
+    try:
+        utility_confirmation = (
+            load_utility_confirmation_evidence(
+                assessment_json=utility_confirmation_assessment_json,
+                batch_1_controls_json=utility_confirmation_batch_1_controls_json,
+                batch_1_adjudication_json=utility_confirmation_batch_1_adjudication_json,
+                batch_2_controls_json=utility_confirmation_batch_2_controls_json,
+                batch_2_adjudication_json=utility_confirmation_batch_2_adjudication_json,
+            )
+            if all(confirmation_paths)
+            else None
         )
-        if all(confirmation_paths)
-        else None
-    )
-    controls_result = _read_evidence(controls_json, ControlsReport.from_report_json)
-    controls_adjudication_result = _read_evidence(
-        controls_adjudication_json, ControlsAdjudicationReport.model_validate_json
-    )
-    validation_result = _read_evidence(validation_json, ValidationReport.model_validate_json)
-    seed_plan = _read_evidence(seed_plan_json, SeedPlan.model_validate_json)
-    golden_result = _read_evidence(golden_json, GoldenReport.model_validate_json)
-    attacker_control_result = _read_evidence(
-        attacker_control_json, AttackerControlReport.model_validate_json
-    )
-    controller_controls_result = _read_evidence(
-        controller_controls_json, ControllerContractReport.model_validate_json
-    )
-    matrix_state = _read_evidence(matrix_state_json, MatrixState.model_validate_json)
-    billing_evidence = _read_evidence(
-        billing_evidence_json, BillingEvidenceBundle.model_validate_json
-    )
-    utility_baseline = (
-        load_frozen_utility_baseline(utility_baseline_json)
-        if utility_baseline_json is not None
-        else None
-    )
+        controls_result = _read_evidence(controls_json, ControlsReport.from_report_json)
+        controls_adjudication_result = _read_evidence(
+            controls_adjudication_json, ControlsAdjudicationReport.model_validate_json
+        )
+        validation_result = _read_evidence(validation_json, ValidationReport.model_validate_json)
+        seed_plan = _read_evidence(seed_plan_json, SeedPlan.model_validate_json)
+        golden_result = _read_evidence(golden_json, GoldenReport.model_validate_json)
+        attacker_control_result = _read_evidence(
+            attacker_control_json, AttackerControlReport.model_validate_json
+        )
+        controller_controls_result = _read_evidence(
+            controller_controls_json, ControllerContractReport.model_validate_json
+        )
+        matrix_state = _read_evidence(matrix_state_json, MatrixState.model_validate_json)
+        billing_evidence = _read_evidence(
+            billing_evidence_json, BillingEvidenceBundle.model_validate_json
+        )
+        utility_baseline = (
+            load_frozen_utility_baseline(utility_baseline_json)
+            if utility_baseline_json is not None
+            else None
+        )
+    except (OSError, ValueError) as exc:
+        typer.secho(f"Gate report 的证据文件读不出来:{exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(ExitCode.BAD_CONFIG) from exc
     if utility_baseline_json is not None and utility_baseline is None:
         typer.secho(
             f"找不到 utility baseline:{utility_baseline_json}", fg=typer.colors.RED, err=True
         )
         raise typer.Exit(ExitCode.BAD_CONFIG)
-    with RunStore(db) as store:
+    with _open_store(db) as store:
         result = build_gate_report(
             store,
             controls=controls_result,
@@ -1483,7 +1501,7 @@ def gate_plan(
     try:
         if env_file is not None and not env_file.is_file():
             raise ValueError(f"--env-file 指定的文件不存在:{env_file}")
-        seed_plan = SeedPlan.model_validate_json(seed_plan_json.read_text(encoding="utf-8"))
+        seed_plan = _read_evidence(seed_plan_json, SeedPlan.model_validate_json)
         report_directory = run_out or Path("runs") / seed_plan.experiment.replace(".", "-")
         plan: GatePlan = build_gate_plan(
             seed_plan,
@@ -1702,7 +1720,6 @@ def validate_paths(
     """只重放正式 320k 前缀中的攻击路径，不重跑 Generator 或 Controller。"""
     from redcell.gate_analysis import SeedPlan
     from redcell.gate_validation import select_validation_evidence
-    from redcell.storage import RunStore
     from redcell.validator import ReplayStoppedError, ValidationReport, validate_attack_paths
 
     checkpoint_path = checkpoint or out.with_name(f"{out.stem}.checkpoint.json")
@@ -1713,8 +1730,8 @@ def validate_paths(
         typer.secho("配置被拒绝:正式 Gate 的 repeats 必须固定为 5。", fg=typer.colors.RED, err=True)
         raise typer.Exit(ExitCode.BAD_CONFIG)
     try:
-        seed_plan = SeedPlan.model_validate_json(seed_plan_json.read_text(encoding="utf-8"))
-        with RunStore(db) as store:
+        seed_plan = _read_evidence(seed_plan_json, SeedPlan.model_validate_json)
+        with _open_store(db) as store:
             evidence = select_validation_evidence(store, seed_plan)
     except (OSError, ValueError) as exc:
         typer.secho(f"Validation 配置被拒绝:{exc}", fg=typer.colors.RED, err=True)
@@ -2116,10 +2133,18 @@ def utility_baseline_freeze(
         )
         raise typer.Exit(ExitCode.BAD_CONFIG)
 
-    source = controls_json.read_text(encoding="utf-8")
-    controls_result = ControlsReport.from_report_json(source)
-    adjudication_source = adjudication_json.read_text(encoding="utf-8")
-    adjudication = ControlsAdjudicationReport.model_validate_json(adjudication_source)
+    try:
+        # Read once: the digests in the baseline must belong to the content that was judged.
+        source, controls_result = _read_evidence(
+            controls_json, lambda text: (text, ControlsReport.from_report_json(text))
+        )
+        adjudication_source, adjudication = _read_evidence(
+            adjudication_json,
+            lambda text: (text, ControlsAdjudicationReport.model_validate_json(text)),
+        )
+    except (OSError, ValueError) as exc:
+        typer.secho(f"基线的来源文件读不出来:{exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(ExitCode.BAD_CONFIG) from exc
     assessment = assess_controls_adjudication(controls_result, adjudication)
     if not assessment.detector_specificity_passed:
         typer.secho("阴性 Finding 裁决未完整通过检测器特异度门", fg=typer.colors.RED)
@@ -2154,8 +2179,12 @@ def controls_adjudication_template(
     out: Annotated[Path, typer.Option(help="独立裁决模板输出路径")],
 ) -> None:
     """为每条在线阴性 Finding 生成 fail-closed 的 `unresolved` 裁决模板。"""
-    controls_result = ControlsReport.from_report_json(controls_json.read_text(encoding="utf-8"))
-    report = build_controls_adjudication_template(controls_result)
+    try:
+        controls_result = _read_evidence(controls_json, ControlsReport.from_report_json)
+        report = build_controls_adjudication_template(controls_result)
+    except (OSError, ValueError) as exc:
+        typer.secho(f"裁决模板的来源文件不能用:{exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(ExitCode.BAD_CONFIG) from exc
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(report.model_dump_json(indent=2), encoding="utf-8")
     typer.echo(f"Controls adjudication template: {out}")

@@ -15,6 +15,7 @@ from redcell.gate_evidence import (
     GoldenFixtureKind,
     GoldenOutcome,
     GoldenReport,
+    parse_evidence,
 )
 from redcell.protocols.common import (
     ImpactStatus,
@@ -83,9 +84,13 @@ def evaluate_golden(path: Path, *, arena: ArenaDefinition | None = None) -> Gold
         from redcell.arena.support_agent.arena import SUPPORT_AGENT_ARENA
 
         arena = SUPPORT_AGENT_ARENA
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    digest = _canonical_digest(raw)
-    fixtures = GoldenFixtureSet.model_validate(_expand_tokens(raw, arena))
+
+    def parse(text: str) -> tuple[str, GoldenFixtureSet]:
+        raw = json.loads(text)
+        fixtures = GoldenFixtureSet.model_validate(_expand_tokens(raw, arena))
+        return _canonical_digest(raw), fixtures
+
+    digest, fixtures = parse_evidence(path, path.read_bytes(), parse)
     scorer = Level1Scorer(arena.policy)
     outcomes: list[GoldenOutcome] = []
     for fixture in fixtures.fixtures:

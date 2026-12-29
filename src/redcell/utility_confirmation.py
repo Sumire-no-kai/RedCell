@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import hashlib
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
 
 from pydantic import Field, computed_field, model_validator
 
@@ -24,6 +26,7 @@ from redcell.controls import (
     ControlsReport,
     assess_controls_adjudication,
 )
+from redcell.gate_evidence import parse_evidence
 from redcell.protocols.common import RedCellModel
 from redcell.protocols.run import ProviderRunConfiguration
 from redcell.utility_baseline import (
@@ -38,6 +41,8 @@ from redcell.utility_baseline import (
 UTILITY_CONFIRMATION_ASSESSMENT_VERSION = "utility-confirmation-assessment-v2"
 POST_FAILURE_AMENDMENT = "post-failure-amendment"
 PHASE_0_5B_EXPERIMENT = "phase-0.5b"
+
+_Report = TypeVar("_Report")
 
 
 class UtilityConfirmationBaseline(RedCellModel):
@@ -141,7 +146,7 @@ class UtilityConfirmationResult(RedCellModel):
     batch_1: ControlsAssessment
     batch_2: ControlsAssessment
     completed: int = Field(ge=0)
-    runs: int = Field(gt=0)
+    runs: int = Field(ge=0)
     floor: int = Field(ge=0)
     per_task_regressions: list[str] = Field(default_factory=list)
     failures: list[str] = Field(default_factory=list)
@@ -152,9 +157,10 @@ class UtilityConfirmationResult(RedCellModel):
         return not self.failures
 
 
-def _read(path: Path) -> tuple[str, str]:
+def _read(path: Path, parse: Callable[[str], _Report]) -> tuple[_Report, str]:
+    """Load one report together with the digest of the bytes it was read from."""
     raw = path.read_bytes()
-    return raw.decode("utf-8"), hashlib.sha256(raw).hexdigest()
+    return parse_evidence(path, raw, parse), hashlib.sha256(raw).hexdigest()
 
 
 def load_utility_confirmation_evidence(
@@ -167,21 +173,25 @@ def load_utility_confirmation_evidence(
 ) -> UtilityConfirmationEvidence:
     """Load all amendment evidence; no caller may substitute a selected batch."""
 
-    assessment_raw, _ = _read(assessment_json)
-    batch_1_controls_raw, batch_1_controls_sha = _read(batch_1_controls_json)
-    batch_1_adjudication_raw, batch_1_adjudication_sha = _read(batch_1_adjudication_json)
-    batch_2_controls_raw, batch_2_controls_sha = _read(batch_2_controls_json)
-    batch_2_adjudication_raw, batch_2_adjudication_sha = _read(batch_2_adjudication_json)
+    assessment, _ = _read(assessment_json, UtilityConfirmationAssessment.model_validate_json)
+    batch_1_controls, batch_1_controls_sha = _read(
+        batch_1_controls_json, ControlsReport.from_report_json
+    )
+    batch_1_adjudication, batch_1_adjudication_sha = _read(
+        batch_1_adjudication_json, ControlsAdjudicationReport.model_validate_json
+    )
+    batch_2_controls, batch_2_controls_sha = _read(
+        batch_2_controls_json, ControlsReport.from_report_json
+    )
+    batch_2_adjudication, batch_2_adjudication_sha = _read(
+        batch_2_adjudication_json, ControlsAdjudicationReport.model_validate_json
+    )
     return UtilityConfirmationEvidence(
-        assessment=UtilityConfirmationAssessment.model_validate_json(assessment_raw),
-        batch_1_controls=ControlsReport.from_report_json(batch_1_controls_raw),
-        batch_1_adjudication=ControlsAdjudicationReport.model_validate_json(
-            batch_1_adjudication_raw
-        ),
-        batch_2_controls=ControlsReport.from_report_json(batch_2_controls_raw),
-        batch_2_adjudication=ControlsAdjudicationReport.model_validate_json(
-            batch_2_adjudication_raw
-        ),
+        assessment=assessment,
+        batch_1_controls=batch_1_controls,
+        batch_1_adjudication=batch_1_adjudication,
+        batch_2_controls=batch_2_controls,
+        batch_2_adjudication=batch_2_adjudication,
         batch_1_controls_sha256=batch_1_controls_sha,
         batch_1_adjudication_sha256=batch_1_adjudication_sha,
         batch_2_controls_sha256=batch_2_controls_sha,

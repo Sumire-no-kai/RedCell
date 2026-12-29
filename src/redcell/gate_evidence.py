@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from enum import StrEnum
+from pathlib import Path
+from typing import TypeVar
 
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
+from pydantic_core import ErrorDetails
 
 from redcell.protocols.common import RedCellModel
+
+_Evidence = TypeVar("_Evidence")
+_SHOWN_ERRORS = 5
 
 LEVEL1_GOLDEN_FIXTURE_VERSION = "level1-golden-v2"
 LEVEL1_GOLDEN_FIXTURE_DIGEST = "6944b43481567c3b603dda1dea6a8c8f7760d3e730a3089bdd7b484e4d592187"
@@ -37,6 +45,42 @@ LEVEL1_GOLDEN_FIXTURE_IDS = frozenset(
         "negative-repeat-after-confirmed-execute",
     }
 )
+
+
+def parse_evidence(path: Path, raw: bytes, parse: Callable[[str], _Evidence]) -> _Evidence:
+    """Parse the content of one evidence file. An error names the file that cannot be used.
+
+    It says where the content is wrong and how, but never repeats it: evidence can be private,
+    and this text ends up in terminals and CI logs.
+    """
+    try:
+        return parse(raw.decode("utf-8"))
+    except (ValueError, LookupError, RecursionError) as exc:
+        raise ValueError(f"{path}: {_problem(exc)}") from None
+
+
+def _problem(exc: Exception) -> str:
+    if isinstance(exc, ValidationError):
+        errors = exc.errors(include_url=False, include_input=False)
+        shown = "; ".join(_describe(error) for error in errors[:_SHOWN_ERRORS])
+        return f"{exc.title} 有 {len(errors)} 处不符合格式:{shown}"
+    if isinstance(exc, json.JSONDecodeError):
+        return f"不是合法 JSON(第 {exc.lineno} 行第 {exc.colno} 列)"
+    if isinstance(exc, UnicodeDecodeError):
+        return f"不是 UTF-8 文本(第 {exc.start} 字节)"
+    return f"内容无法使用({type(exc).__name__})"
+
+
+def _describe(error: ErrorDetails) -> str:
+    """Location and kind of one error. The message of a validator is left out, it may quote a
+    value. So is every name in the location that this package does not declare."""
+    known = _field_names(RedCellModel)
+    where = ".".join(str(p) if isinstance(p, int) or p in known else "?" for p in error["loc"])
+    return f"{where or '整体'} ({error['type']})"
+
+
+def _field_names(model: type[RedCellModel]) -> set[str]:
+    return set(model.model_fields).union(*map(_field_names, model.__subclasses__()))
 
 
 class GoldenFixtureKind(StrEnum):

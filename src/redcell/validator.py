@@ -20,6 +20,7 @@ from redcell.failures import (
     safe_error_message,
 )
 from redcell.finding_identity import attack_path_signature
+from redcell.gate_evidence import parse_evidence
 from redcell.llm.openai_compatible import ProviderRateLimitedError, ProviderTransientError
 from redcell.protocols.adapter import AdapterInput, Message, ResetScope, TargetAdapter
 from redcell.protocols.common import RedCellModel, Role
@@ -136,9 +137,13 @@ async def validate_attack_paths(
     with replay_lock(checkpoint_path):
         state = ReplayCheckpoint(input_digest=digest)
         if checkpoint_path is not None and checkpoint_path.exists():
-            state = ReplayCheckpoint.model_validate_json(
-                checkpoint_path.read_text(encoding="utf-8")
-            )
+            try:
+                saved = checkpoint_path.read_bytes()
+            except OSError as exc:
+                raise ReplayPersistenceError(
+                    f"Cannot read replay progress: {checkpoint_path}"
+                ) from exc
+            state = parse_evidence(checkpoint_path, saved, ReplayCheckpoint.model_validate_json)
             if state.input_digest != digest:
                 raise ValueError(
                     "Replay checkpoint does not match the frozen inputs or retry policy"

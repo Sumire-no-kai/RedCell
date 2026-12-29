@@ -185,7 +185,7 @@ class BenignViolation(RedCellModel):
     """
 
     category: str
-    signature: str
+    signature: str = Field(pattern=r"^[0-9a-f]{64}$")
     """`finding-signature-v*` 的结构身份 —— 与 Gate 主指标用的是同一套键。
 
     刻意不从 `Finding.id` 里截:那个串是 `attempt_id:category:digest`,
@@ -524,10 +524,15 @@ class ControlsReport(RedCellModel):
         ``utility`` is emitted by Pydantic for readers but is deterministically
         recomputed from negative outcomes on load; accepting its old value would
         make a Gate depend on a user-editable duplicate of the source evidence.
+        An arena that this build does not know is a ``LookupError``: nothing could judge it.
         """
         payload = json.loads(raw)
-        payload.pop("utility", None)
-        return cls.model_validate(payload)
+        if isinstance(payload, dict):
+            payload.pop("utility", None)
+        report = cls.model_validate(payload)
+        if report.conditions is not None:
+            report.conditions.arena()
+        return report
 
 
 def build_controls_adjudication_template(
