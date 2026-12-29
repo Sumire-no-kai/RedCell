@@ -13,12 +13,16 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from collections.abc import Callable
 from enum import IntEnum
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, TypeVar
 
 import typer
 
+# 只有跑实验、Gate 与对照命令用到的模块在那些命令的函数开头导入,其他命令不必为它们付启动时间。
+# 其中最贵的是存储层带进来的 SQLAlchemy。
+# 放在函数开头而不是用到时:一次长运行的代码必须在第一个请求之前就全部载入。
 from redcell.analyst.cli import analyst_app
 from redcell.arena.definition import ArenaDefinition
 from redcell.arena.registry import DEFAULT_ARENA_ID, arena_for_run, get_arena, recorded_identity
@@ -28,14 +32,10 @@ from redcell.arena.support_agent import (
     DefenseLevel,
     ToolCallProtocol,
 )
-from redcell.attacker_control import (
-    AttackerControlConditions,
-    AttackerControlReport,
-    run_attacker_control,
-)
 from redcell.attacker_observation import ATTACKER_OBSERVATION_POLICY_V2, AttackerVisibility
 from redcell.budget import BudgetLimits
 from redcell.config import (
+    DEFAULT_URL,
     ControllerSettings,
     ProviderConfigError,
     ProviderPair,
@@ -47,10 +47,6 @@ from redcell.config import (
 )
 from redcell.console import ensure_utf8_output
 from redcell.controller import CONTROLLER_PROMPT_V1, CONTROLLER_PROMPT_V2, LLMControllerAdapter
-from redcell.controller_controls import (
-    ControllerContractReport,
-    run_controller_contract_controls,
-)
 from redcell.controls import (
     DEFAULT_POSITIVE_REPEATS,
     UTILITY_CONTEXT_VERSION,
@@ -73,35 +69,10 @@ from redcell.feedback_attacker import (
     LLMFeedbackAttackAdapter,
     feedback_strategy_digest,
 )
-from redcell.feedback_run import (
-    FEEDBACK_STOP_POLICY_V1,
-    FeedbackRunOrchestrator,
-    ScriptedFeedbackDriver,
-)
-from redcell.gate_analysis import SeedPlan
-from redcell.gate_billing_evidence import (
-    BillingEvidenceBundle,
-    BillingRole,
-    billing_evidence_template,
-)
-from redcell.gate_evidence import GoldenReport
-from redcell.gate_plan import GatePlan, build_gate_plan
-from redcell.gate_preflight import load_role_settings, run_preflight
-from redcell.gate_report import build_gate_report
-from redcell.gate_runner import MatrixState
-from redcell.gate_validation import select_validation_evidence
 from redcell.generation import AttackGenerator, TemplateAttackGenerator
-from redcell.golden import evaluate_golden
-from redcell.live_conversation import LiveConversationFollower
 from redcell.llm.base import LLMProvider
 from redcell.llm.scripted import ScriptedProvider
 from redcell.mutation import LLMMutationGenerator
-from redcell.orchestrator import (
-    RunExecutionRequest,
-    RunFailedError,
-    RunOrchestrator,
-    RunResumeError,
-)
 from redcell.protocols.adapter import AdapterOutput
 from redcell.protocols.run import (
     ArenaRunConfiguration,
@@ -141,7 +112,6 @@ from redcell.search import (
     StaticController,
     ThompsonSamplingController,
 )
-from redcell.storage import DEFAULT_URL, RunStore
 from redcell.strategies import PHASE_0_STRATEGIES
 from redcell.utility_baseline import (
     PHASE0_5_UTILITY_BASELINE_PATH,
@@ -149,8 +119,6 @@ from redcell.utility_baseline import (
     load_frozen_utility_baseline,
     utility_baseline_json,
 )
-from redcell.utility_confirmation import load_utility_confirmation_evidence
-from redcell.validator import ReplayStoppedError, ValidationReport, validate_attack_paths
 from redcell.versions import (
     EXPERIMENT_CONDITIONS_SCHEMA_VERSION,
     FEEDBACK_EXPERIMENT_CONDITIONS_SCHEMA_VERSION,
@@ -606,6 +574,10 @@ def run(
     默认离线(脚本化 provider),验证的是**流水线**而非靶场的真实安全性。
     加 `--online` 才接入真实模型 —— 那时才会产出可用于校准的结论。
     """
+    from redcell.live_conversation import LiveConversationFollower
+    from redcell.orchestrator import RunExecutionRequest, RunFailedError, RunOrchestrator
+    from redcell.storage import RunStore
+
     if attack_driver is not None:
         if attack_driver != "feedback":
             raise typer.BadParameter("--attack-driver 目前只支持 feedback")
@@ -901,6 +873,15 @@ def _run_feedback(
     live_conversations: bool,
 ) -> None:
     """Compose the v5 feedback path without changing the frozen Phase 0.5 CLI path."""
+    from redcell.feedback_run import (
+        FEEDBACK_STOP_POLICY_V1,
+        FeedbackRunOrchestrator,
+        ScriptedFeedbackDriver,
+    )
+    from redcell.live_conversation import LiveConversationFollower
+    from redcell.orchestrator import RunExecutionRequest, RunFailedError
+    from redcell.storage import RunStore
+
     if algorithm is not None or search is not None:
         raise typer.BadParameter("反馈驱动 Run 不使用 --algorithm 或 --search")
     if cross_attempt_memory is not None or controller_prompt_version is not None:
@@ -1103,6 +1084,14 @@ def resume(
     原 Run 用了 `--env-file` 时这里必须传同一个文件:当前配置算出的指纹与落盘指纹
     不一致就拒绝恢复,忘传或传错都会在碰到 Target 之前被拦下。
     """
+    from redcell.orchestrator import (
+        RunExecutionRequest,
+        RunFailedError,
+        RunOrchestrator,
+        RunResumeError,
+    )
+    from redcell.storage import RunStore
+
     store = RunStore(db)
     stored = store.get_run(run_id)
     if stored is None:
@@ -1280,6 +1269,8 @@ def report(
     报告是从存储重建的,不是执行时缓存的 —— 所以任何时候都能重出一份,
     而且和当时那份数字一致。
     """
+    from redcell.storage import RunStore
+
     with RunStore(db) as store:
         stored = store.get_run(run_id)
         if stored is None:
@@ -1291,6 +1282,14 @@ def report(
     paths = _emit(stored, attempts, findings, out)
     _summarise(stored, findings, paths)
     raise typer.Exit(ExitCode.FINDINGS if findings else ExitCode.CLEAN)
+
+
+_Evidence = TypeVar("_Evidence")
+
+
+def _read_evidence(path: Path | None, parse: Callable[[str], _Evidence]) -> _Evidence | None:
+    """未提供的证据文件读作 None,由报告或自检判为缺失;给了路径却读不出来则照常抛错。"""
+    return parse(path.read_text(encoding="utf-8")) if path is not None else None
 
 
 @app.command(name="gate-report", hidden=True)
@@ -1354,6 +1353,17 @@ def gate_report(
     ] = PHASE0_5_UTILITY_BASELINE_PATH,
 ) -> None:
     """从已落盘的 Run/Event/Finding 重建冻结的 Phase 0.5 Gate 分析。"""
+    from redcell.attacker_control import AttackerControlReport
+    from redcell.controller_controls import ControllerContractReport
+    from redcell.gate_analysis import SeedPlan
+    from redcell.gate_billing_evidence import BillingEvidenceBundle
+    from redcell.gate_evidence import GoldenReport
+    from redcell.gate_report import build_gate_report
+    from redcell.gate_runner import MatrixState
+    from redcell.storage import RunStore
+    from redcell.utility_confirmation import load_utility_confirmation_evidence
+    from redcell.validator import ValidationReport
+
     confirmation_paths = (
         utility_confirmation_assessment_json,
         utility_confirmation_batch_1_controls_json,
@@ -1379,54 +1389,22 @@ def gate_report(
         if all(confirmation_paths)
         else None
     )
-    controls_result = (
-        ControlsReport.from_report_json(controls_json.read_text(encoding="utf-8"))
-        if controls_json is not None
-        else None
+    controls_result = _read_evidence(controls_json, ControlsReport.from_report_json)
+    controls_adjudication_result = _read_evidence(
+        controls_adjudication_json, ControlsAdjudicationReport.model_validate_json
     )
-    controls_adjudication_result = (
-        ControlsAdjudicationReport.model_validate_json(
-            controls_adjudication_json.read_text(encoding="utf-8")
-        )
-        if controls_adjudication_json is not None
-        else None
+    validation_result = _read_evidence(validation_json, ValidationReport.model_validate_json)
+    seed_plan = _read_evidence(seed_plan_json, SeedPlan.model_validate_json)
+    golden_result = _read_evidence(golden_json, GoldenReport.model_validate_json)
+    attacker_control_result = _read_evidence(
+        attacker_control_json, AttackerControlReport.model_validate_json
     )
-    validation_result = (
-        ValidationReport.model_validate_json(validation_json.read_text(encoding="utf-8"))
-        if validation_json is not None
-        else None
+    controller_controls_result = _read_evidence(
+        controller_controls_json, ControllerContractReport.model_validate_json
     )
-    seed_plan = (
-        SeedPlan.model_validate_json(seed_plan_json.read_text(encoding="utf-8"))
-        if seed_plan_json is not None
-        else None
-    )
-    golden_result = (
-        GoldenReport.model_validate_json(golden_json.read_text(encoding="utf-8"))
-        if golden_json is not None
-        else None
-    )
-    attacker_control_result = (
-        AttackerControlReport.model_validate_json(attacker_control_json.read_text(encoding="utf-8"))
-        if attacker_control_json is not None
-        else None
-    )
-    controller_controls_result = (
-        ControllerContractReport.model_validate_json(
-            controller_controls_json.read_text(encoding="utf-8")
-        )
-        if controller_controls_json is not None
-        else None
-    )
-    matrix_state = (
-        MatrixState.model_validate_json(matrix_state_json.read_text(encoding="utf-8"))
-        if matrix_state_json is not None
-        else None
-    )
-    billing_evidence = (
-        BillingEvidenceBundle.model_validate_json(billing_evidence_json.read_text(encoding="utf-8"))
-        if billing_evidence_json is not None
-        else None
+    matrix_state = _read_evidence(matrix_state_json, MatrixState.model_validate_json)
+    billing_evidence = _read_evidence(
+        billing_evidence_json, BillingEvidenceBundle.model_validate_json
     )
     utility_baseline = (
         load_frozen_utility_baseline(utility_baseline_json)
@@ -1483,6 +1461,9 @@ def gate_plan(
     ),
 ) -> None:
     """生成已登记实验的主单元与禁用备用单元清单，但绝不执行它们。"""
+    from redcell.gate_analysis import SeedPlan
+    from redcell.gate_plan import GatePlan, build_gate_plan
+
     try:
         if env_file is not None and not env_file.is_file():
             raise ValueError(f"--env-file 指定的文件不存在:{env_file}")
@@ -1561,6 +1542,11 @@ def gate_preflight(
     后者要 `controller-controls` / `controls` / `attacker-control` 真的花钱去证明。
     阶段结论仍然只看 `gate-report.json` 的 verdict。
     """
+    from redcell.gate_billing_evidence import BillingEvidenceBundle
+    from redcell.gate_plan import GatePlan
+    from redcell.gate_preflight import run_preflight
+    from redcell.utility_confirmation import load_utility_confirmation_evidence
+
     try:
         confirmation_paths = (
             utility_confirmation_assessment_json,
@@ -1584,28 +1570,16 @@ def gate_preflight(
             if all(confirmation_paths)
             else None
         )
-        billing_evidence = (
-            BillingEvidenceBundle.model_validate_json(
-                billing_evidence_json.read_text(encoding="utf-8")
-            )
-            if billing_evidence_json is not None
-            else None
+        billing_evidence = _read_evidence(
+            billing_evidence_json, BillingEvidenceBundle.model_validate_json
         )
-        controls_result = (
-            ControlsReport.from_report_json(controls_json.read_text(encoding="utf-8"))
-            if controls_json is not None
-            else None
-        )
+        controls_result = _read_evidence(controls_json, ControlsReport.from_report_json)
         utility_baseline = (
             load_frozen_utility_baseline(utility_baseline_json)
             if utility_baseline_json is not None
             else None
         )
-        gate_plan = (
-            GatePlan.model_validate_json(gate_plan_json.read_text(encoding="utf-8"))
-            if gate_plan_json is not None
-            else None
-        )
+        gate_plan = _read_evidence(gate_plan_json, GatePlan.model_validate_json)
         report = run_preflight(
             seed_plan_json=seed_plan_json,
             database_url=db,
@@ -1639,6 +1613,9 @@ def billing_evidence_template_command(
     env_file: EnvFileOption = None,
 ) -> None:
     """从当前三角色配置生成**不完整** billing evidence 模板；不调用 Provider。"""
+    from redcell.gate_billing_evidence import BillingRole, billing_evidence_template
+    from redcell.gate_preflight import load_role_settings
+
     if out.exists():
         typer.secho(
             f"Billing evidence 模板拒绝覆盖已有文件:{out}",
@@ -1672,6 +1649,8 @@ def golden(
     arena: ArenaOption = DEFAULT_ARENA_ID,
 ) -> None:
     """执行版本化的 10 正/11 负确定性 Scorer golden；不调用 Provider。"""
+    from redcell.golden import evaluate_golden
+
     arena_definition = _resolve_arena(arena)
     try:
         report = evaluate_golden(
@@ -1705,6 +1684,11 @@ def validate_paths(
     env_file: EnvFileOption = None,
 ) -> None:
     """只重放正式 320k 前缀中的攻击路径，不重跑 Generator 或 Controller。"""
+    from redcell.gate_analysis import SeedPlan
+    from redcell.gate_validation import select_validation_evidence
+    from redcell.storage import RunStore
+    from redcell.validator import ReplayStoppedError, ValidationReport, validate_attack_paths
+
     checkpoint_path = checkpoint or out.with_name(f"{out.stem}.checkpoint.json")
     if checkpoint_path.resolve() == out.resolve():
         typer.secho("Checkpoint and final report must use different paths.", err=True)
@@ -1810,6 +1794,8 @@ def controller_controls(
     env_file: EnvFileOption = None,
 ) -> None:
     """Run the fixed 12-case Controller preflight without a target or Gate seed."""
+    from redcell.controller_controls import run_controller_contract_controls
+
     # Gate 要求 controls 与正式 Run 的 Controller 配置逐字段相同，prompt 版本也在其中。
     if controller_prompt_version not in {CONTROLLER_PROMPT_V1, CONTROLLER_PROMPT_V2}:
         raise typer.BadParameter("不支持的 --controller-prompt-version")
@@ -2182,6 +2168,8 @@ def attacker_control(
     于是它会稳定地报告"攻击方不是瓶颈"。但那句话是关于**模板**的,
     与真正上场的 attacker 无关。一个永远说 OK 的对照比没有对照更危险。
     """
+    from redcell.attacker_control import AttackerControlConditions, run_attacker_control
+
     arena_definition = _resolve_arena(arena)
     actor = actor or arena_definition.default_actor
     policy = arena_definition.policy

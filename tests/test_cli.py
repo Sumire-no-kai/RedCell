@@ -224,7 +224,7 @@ def test_run_starts_and_stops_the_live_conversation_follower(workspace, monkeypa
         def stop(self) -> None:
             lifecycle.append("stop")
 
-    monkeypatch.setattr("redcell.cli.LiveConversationFollower", RecordingFollower)
+    monkeypatch.setattr("redcell.live_conversation.LiveConversationFollower", RecordingFollower)
     result = runner.invoke(
         app,
         ["run", "--budget", "1", "--live-conversations", "--db", _db(workspace)],

@@ -29,6 +29,9 @@ from redcell.protocols.run import (
 )
 from redcell.shared_rate_limit import SQLiteRateLimiter
 
+DEFAULT_URL = "sqlite:///redcell.db"
+"""默认的运行记录库。放在这里而不是存储层,命令行读默认值时不必加载 SQLAlchemy。"""
+
 # `.env` 里把一个键留空(`REDCELL_ATTACKER_TEMPERATURE=`)是很自然的写法,意思是"用默认值"。
 # 但 pydantic 默认会把空串喂给字段,数值字段随即报错。`env_ignore_empty=True` 让空值
 # 被当作"未设置",默认值因此生效 —— 留空是配置常态,不该是崩溃点。

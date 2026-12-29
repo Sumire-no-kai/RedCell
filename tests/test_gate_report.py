@@ -636,11 +636,11 @@ def test_native_protocol_controls_are_compared_under_the_matrix_protocol() -> No
     assert "controls_environment_mismatch" in failures(text_protocol)
 
 
-def test_complete_formal_evidence_can_support_the_gate(monkeypatch) -> None:
+def _formal_evidence(monkeypatch) -> tuple[list[Run], dict]:
+    """The primary matrix and every other piece of evidence the Gate needs to pass."""
     runs = [
         _formal_run(seed, condition) for seed in FROZEN_PLAN.primary for condition in GateCondition
     ]
-    store = _FormalStore(runs)
     monkeypatch.setattr(
         "redcell.gate_report.token_prefixes_from_events",
         lambda *, run, events, findings, checkpoints: _formal_prefixes(run, checkpoints),
@@ -745,17 +745,31 @@ def test_complete_formal_evidence_can_support_the_gate(monkeypatch) -> None:
             for run in runs
         ],
     )
-    report = build_gate_report(  # type: ignore[arg-type]
-        store,
-        controls=controls,
-        golden=golden,
-        attacker_control=attacker_control,
-        controller_controls=controller_controls,
-        validation=validation,
-        seed_plan=seed_plan,
-        matrix_state=matrix_state,
-        billing_evidence=billing_evidence,
-    )
+    return runs, {
+        "controls": controls,
+        "golden": golden,
+        "attacker_control": attacker_control,
+        "controller_controls": controller_controls,
+        "validation": validation,
+        "seed_plan": seed_plan,
+        "matrix_state": matrix_state,
+        "billing_evidence": billing_evidence,
+    }
+
+
+def test_complete_formal_evidence_can_support_the_gate(monkeypatch) -> None:
+    runs, evidence = _formal_evidence(monkeypatch)
+    store = _FormalStore(runs)
+    controls = evidence["controls"]
+    golden = evidence["golden"]
+    attacker_control = evidence["attacker_control"]
+    controller_controls = evidence["controller_controls"]
+    validation = evidence["validation"]
+    seed_plan = evidence["seed_plan"]
+    matrix_state = evidence["matrix_state"]
+    billing_evidence = evidence["billing_evidence"]
+    utility_context_fingerprint = controls.utility_context_fingerprint
+    report = build_gate_report(store, **evidence)  # type: ignore[arg-type]
 
     assert report.analysis.valid_seeds == FROZEN_PLAN.primary
     assert report.analysis.mechanism is not None

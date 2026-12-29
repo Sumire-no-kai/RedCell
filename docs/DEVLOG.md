@@ -5,6 +5,47 @@
 
 ***
 
+## 2026-12-29 14:32 AEDT · Gate replay averages across Python versions · #188
+
+- The Python 3.11 job for #201 failed the serialized metrics assertion. Its 60 treatment and 12 control rates were each 4/5. Summing those values sequentially reproduced both values from CI. The expected literals had been calculated by Python 3.13.
+- Keep exact equality for the complete metrics object. Compute the two expected averages from the fixed sample sizes and replay counts with the running interpreter. The production calculation and decision thresholds stay unchanged. Integrated the current main branch to run the pytest compatibility matrix as well.
+- 14:33 AEDT · All 74 report and control cases passed locally, followed by Ruff lint, Ruff format and Black on the changed test file. The Python 3.11 check remains pending in CI.
+
+---
+
+## 2026-12-29 14:25 AEDT · Step 06 · Offline validation · #187 and #188
+
+- The first suite run passed 2,594 tests. Seven tests could not open the loopback port for the local HTTP fixture. The two affected files passed all 12 tests with local socket access.
+- 14:29 AEDT · Re-ran the complete suite with loopback access on macOS arm64 and Python 3.13.5. All 2,601 tests passed. Ruff lint, Ruff format and Black also passed.
+
+---
+
+## 2026-12-29 14:21 AEDT · Step 05 · Fresh-process CLI measurements · #187
+
+- Compared `08e4af0` to the deferred imports on macOS arm64, Python 3.13.5 and Typer 0.29.3. Used `python -m redcell.cli` with each source tree and the installed `redcell` command in separate environments. The doctor input was the access import example from installation acceptance.
+- One warm-up pair and 20 measured pairs per row, alternating which build ran first. Each invocation launched a new process. Wall time includes startup and shutdown, p95 is the 19th sorted observation, and memory is median peak RSS. Other local jobs ran during the sample. Compare builds within each row.
+
+  | Entry | Command | Median ms | p95 ms | Median CPU ms | Peak MiB |
+  | --- | --- | ---: | ---: | ---: | ---: |
+  | Source | `--help` | 414 → 288 | 619 → 436 | 410 → 286 | 84.7 → 62.1 |
+  | Source | `doctor` | 423 → 299 | 524 → 412 | 419 → 297 | 85.3 → 62.9 |
+  | Source | `run --help` | 366 → 257 | 488 → 336 | 363 → 254 | 85.3 → 62.7 |
+  | Wheel | `--help` | 344 → 244 | 392 → 289 | 341 → 241 | 84.6 → 62.2 |
+  | Wheel | `doctor` | 382 → 304 | 725 → 459 | 379 → 299 | 85.2 → 63.0 |
+  | Wheel | `run --help` | 537 → 367 | 793 → 558 | 534 → 362 | 85.3 → 62.8 |
+
+- Importing `redcell.cli` in the wheels loaded 119 → 100 RedCell modules and 730 → 586 modules in total. HTTPX remained loaded. SQLAlchemy was deferred. All 31 commands and groups had identical registered parameters, help, unknown-option errors, exits and Typer completion items for seven prefixes. Both builds disable completion installation and rejected the Bash completion environment request.
+- 14:22 AEDT · Offline installation acceptance passed all 24 checks with the candidate wheel, including the access import and pytest capture examples.
+
+---
+
+## 2026-12-29 14:19 AEDT · Step 04 · Defer research imports in the CLI · #187
+
+- The new import check failed on the original CLI, which loaded the run store, SQLAlchemy and the Gate modules during command registration. Move those imports to the start of each relevant command, before any long operation. Keep the database default in configuration and export it through storage as before.
+- All 89 CLI, feedback and public import checks passed. Built and installed separate baseline and candidate wheels offline for fresh-process measurements.
+
+---
+
 ## 2026-12-29 14:21 AEDT · Step 04 · 规则版本 2 和跨版本读取 · #181
 
 - v2 和 v3 都允许把授权引用写在步骤上。尝试本身没有引用字段时，写入只能采用先前决策与放行步骤一致的引用。明确的空值、拒绝步骤的不同引用和先后不明的步骤各有独立测试。证据缺口保留，已查明的违规仍优先。
@@ -23,6 +64,13 @@
 
 ---
 
+## 2026-12-29 14:18 AEDT · Step 03 · Build reports from recorded outcomes · #188
+
+- Derive benign task summaries from the recorded attempts and violations. Keep adjudication in the independent input and evaluate completed Gate metrics before assembling the report. Both CLI readers accept omitted evidence and still propagate file and parser errors.
+- All 176 offline output, control and CLI checks passed. Compared all serialized fields in 51 scenarios on Python 3.13 with a fixed hash seed, including changing one metric at its checkpoint and then only at other checkpoints. Every report matched `08e4af0` byte for byte.
+
+---
+
 ## 2026-12-29 14:18 AEDT · Step 02 · v2 和 v3 的时间顺序与唯一性 · #189
 
 - 两版逐条比较时间和序号的函数相同，检查重复编号的函数也相同。先在原实现通过 60 项对照测试，再把两组函数放入已有的共享记录模块。序号不足以区分先后时仍返回未知，两版对重复尝试的不同报错保持原样。
@@ -36,6 +84,14 @@
 - 从公开主线整理审批写入和恢复流程。沿用目录锁和原有三份文件，最后写入的审批记录标志审批完成。恢复套件时也先写临时文件，避免二次写入失败清空原套件。
 - 同一草稿重试时列出缺少记录的生成文件与用例并退出 4，其他草稿成功后提示残留。首次审批中断时可能还没有记录，移除最后一个用例时需一并移除空套件。保留人工核对流程，避免自动清理误删已有内容。
 - 14:19 AEDT · 审批测试 34 项通过，包括独立进程在各写入边界中止、首次审批重试和回滚再次失败。相关文件通过 Ruff 检查、格式校验和 Black。覆盖进程中断，物理断电未验证。
+
+---
+
+## 2026-12-29 14:16 AEDT · Step 01 · Control and Gate report output · #188
+
+- Start from `08e4af0` on `refactor/cli-and-gate-reports`. Record the public output for raw controls, independent adjudication and Gate reports before changing how the reports are built.
+- 14:17 AEDT · The first test fixture supplied a field outside the current usage model. Use its existing send count, token counts and displayed cost, including incomplete runs. Check serialized outcomes before and after printing.
+- 14:17 AEDT · Step 02 · All 74 controls and Gate output checks in `test_controls_output.py`, `test_gate_report.py` and `test_gate_report_output.py` passed against the original implementation. They cover missing evidence, failure codes, checkpoint selection and the saved report fields.
 
 ---
 

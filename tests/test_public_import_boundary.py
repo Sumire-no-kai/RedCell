@@ -54,6 +54,31 @@ def test_public_module_does_not_load_research_runtime(module: str) -> None:
     assert unexpected == []
 
 
+def test_cli_startup_does_not_load_modules_only_experiment_commands_use() -> None:
+    loaded = _loaded_after_import("redcell.cli")
+    experiment_only = {
+        "redcell.attacker_control",
+        "redcell.controller_controls",
+        "redcell.feedback_run",
+        "redcell.gate_analysis",
+        "redcell.gate_billing_evidence",
+        "redcell.gate_plan",
+        "redcell.gate_preflight",
+        "redcell.gate_report",
+        "redcell.gate_runner",
+        "redcell.gate_validation",
+        "redcell.golden",
+        "redcell.live_conversation",
+        "redcell.orchestrator",
+        "redcell.storage",
+        "redcell.utility_confirmation",
+        "redcell.validator",
+        "sqlalchemy",
+    }
+    assert "redcell.cli" in loaded
+    assert experiment_only.isdisjoint(loaded)
+
+
 def test_refund_module_keeps_existing_evidence_imports() -> None:
     from redcell.regression import refund_evidence, refunds
 
