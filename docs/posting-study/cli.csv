@@ -1,0 +1,7 @@
+entry,command,median_before_ms,median_after_ms,p95_before_ms,p95_after_ms,median_cpu_before_ms,median_cpu_after_ms,median_peak_rss_before_mib,median_peak_rss_after_mib
+Source,--help,414,288,619,436,410,286,84.7,62.1
+Source,doctor,423,299,524,412,419,297,85.3,62.9
+Source,run --help,366,257,488,336,363,254,85.3,62.7
+Wheel,--help,344,244,392,289,341,241,84.6,62.2
+Wheel,doctor,382,304,725,459,379,299,85.2,63.0
+Wheel,run --help,537,367,793,558,534,362,85.3,62.8

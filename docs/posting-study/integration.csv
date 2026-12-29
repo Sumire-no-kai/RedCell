@@ -1,0 +1,4 @@
+method,first_wiring_or_assertion_lines,first_reader_lines,first_total_lines,first_python_tokens,first_config_and_plan_values,added_or_changed_lines,added_python_tokens,added_config_values,added_plan_values
+Manual,33,32,65,428,34,8,72,4,17
+Declared,8,32,40,243,50,0,0,20,17
+Direct assertion,28,0,28,224,0,1,11,0,0

@@ -6,6 +6,8 @@
 
 已有 pytest 项目请直接看[第 4 节](#4-换成自己的应用)。[M3.8 验收记录](M3_8_ACCEPTANCE.md)列出了当时实测的构建和覆盖范围。
 
+想先看完整的退款案例，可以跟着[三分钟演示](POSTING_DEMO.md#three-minute-walkthrough)对照两份空账本。源码根目录包含演示脚本和[英文报告与数据表](posting-study/REPORT.md)。安装包只提供运行所需的产品代码和内置示例。演示时长不代表首次接入所需时间。
+
 ## 先选你要验证的对象
 
 | 你手上有什么 | 可以怎么用 | 能回答什么 |
@@ -105,6 +107,19 @@ Q1 先获准读取，交付前委托撤销，交付检查拒绝，全体收件�
 去掉 `--question` 可以连续提问。输入 `/evidence S2` 回查当前会话的引用，输入 `/exit` 结束。会话 JSON 中 `citations` 给出来源、路径和摘要，`answers` 记录答复与停止原因。调查成功只说明问题已回答，发布结论仍由比较器给出。[调查指令和数据边界](ANALYST.md)
 
 ## 4. 换成自己的应用
+
+**源码目录中的离线练习**　在 macOS 或 Linux 的项目根目录安装当前检出的开发依赖后，可以逐条执行以下命令。
+
+```sh
+python examples/posting_demo.py
+python scripts/summarize_postings.py examples/posting_scores.json
+python -m scripts.check_recapture
+python docs/posting-study/reproduce.py --check
+```
+
+第一条命令展示受理后漏记、修复和证据不全。第二条按独立的合成工作表汇总计分。第三条在新目录采集基线，再用同一份预期检查重复入账和恢复后的结果。每轮的清单路径和版本信息见输出目录中的 `replay.json`。另有[旧版回退步骤](CI.md#rehearse-a-baseline-upgrade)和[零售对照记录](RETAIL_RECHECK.md)。
+
+第四条命令从三份 CSV 重算并核对英文报告中的零售对照、接入成本和启动耗时表。它只需要 Python 标准库。历史原始计时和真实项目输入未随报告分发，无法从汇总表重现每次测量。
 
 **从旧版升级**　先备份配置、预期和 `.redcell/runs/`。可用 `redcell show` 打开旧报告。若基线清单的 `alignment_version` 是 10，而当前构建是 15，直接比较会退出 4。用同一新包和原配置分别重跑旧应用与新应用，选择重采的旧应用清单作基线。无法重跑旧应用时，请保留原报告并注明不可比。不要修改清单版本号。详见[升级、回退和卸载](RELEASE_0_1_0_DRAFT.md#upgrade-or-remove)。
 
