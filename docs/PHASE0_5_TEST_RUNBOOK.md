@@ -139,6 +139,10 @@ CARGO_BUILD_JOBS=2 CARGO_PROFILE_RELEASE_LTO=off \
   .venv/bin/python -m pip install -c constraints/phase0-5.txt -e '.[dev]'
 ```
 
+`constraints/phase0-5.txt` 是 2026-08-14 的历史快照，只用于离线复现当时的结果。其中的 certifi 2026.7.22
+早于 GHSA-6q48-6c7w-9gw2 的修复版本，用这份约束建的环境联网前要先执行
+`python -m pip install --upgrade "certifi>=2026.10.18"`，并记下实际版本。快照文件本身不改。
+
 若 pip 报告没有 Android wheel，保留版本约束并从该版本的官方 sdist 原生构建，不能悄悄升级为另一个版本。
 这里关闭的是 Rust 链接时优化，不改变 Ruff 的规则或版本；参考设备使用官方 fat-LTO 时会耗尽 2.2 GiB swap，
 所以把并发限制为 2 并关闭 LTO 是设备稳定性要求，不是放宽格式门。
