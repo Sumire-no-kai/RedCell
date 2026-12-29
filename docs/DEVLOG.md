@@ -39,6 +39,14 @@
 
 ---
 
+## 2026-12-29 14:16 AEDT · Step 01 · Feedback attempt settlement (#186)
+
+- Began `refactor/feedback-attempt-settlement` at `08e4af0`. Record the outcome of each attempt before moving the common settlement steps. Keep event creation and persistence with the existing state owner.
+- 14:17 AEDT · All 30 new cases passed on the baseline, including cancellation and a failed write at each step. The feedback run owns its active attempt and uses a synchronous store. The other orchestrator owns selection retry and recovery, so the two event writers stay separate.
+- 14:18 AEDT · Consolidated failed-decision event writes and closure of an open attempt at normal run completion. Retained the previous cancellation result, cost calculation, and write order. Feedback and budget tests passed (120 tests). Ruff lint, Ruff format and Black passed on both changed Python files.
+
+---
+
 ## 2026-12-29 14:16 AEDT · Step 01 · v3 授权查找与事件顺序 · #184
 
 - 在 `refactor/evidence-order-and-uniqueness` 上以 `08e4af0` 为基线，分别增加记录、匹配事件、用例和授权数量，核对整份报告及开销。
