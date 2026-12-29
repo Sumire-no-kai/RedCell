@@ -21,6 +21,7 @@ import asyncio
 import re
 import ssl
 import time
+from ipaddress import ip_address
 from typing import Any, Literal
 
 import httpx
@@ -145,6 +146,25 @@ def base_url_problem(base_url: str) -> str | None:
     ):
         return "must not contain a user name, password, query string or fragment"
     return None
+
+
+def is_unencrypted_remote(base_url: str) -> bool:
+    """请求是否会不加密地离开本机。
+
+    本机只认 `localhost` 和字面的回环 IP。不解析域名,所以局域网地址、`0.0.0.0` 和指向本机的
+    别名都不算本机。主机名按 httpx 的读法取,它才是真正发请求的一方。
+    """
+    try:
+        url = httpx.URL(base_url)
+    except httpx.InvalidURL:  # httpx 不会向这样的地址发请求。
+        return False
+    host = url.raw_host.decode("ascii")  # `url.host` 会解码 `xn--` 域名,解不开时抛错。
+    if url.scheme != "http" or host == "localhost":
+        return False
+    try:
+        return not ip_address(host).is_loopback
+    except ValueError:
+        return True
 
 
 class OpenAICompatibleProvider(LLMProvider):

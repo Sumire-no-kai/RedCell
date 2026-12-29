@@ -6,6 +6,7 @@ address must therefore reach none of them, and the message must not repeat it.
 
 from __future__ import annotations
 
+import socket
 import sqlite3
 import traceback
 from pathlib import Path
@@ -25,9 +26,11 @@ from redcell.config import (
     ProviderConfigError,
     ReviewerSettings,
     TargetSettings,
+    _warn_unencrypted_remote,
 )
 from redcell.gate_preflight import run_preflight
 from redcell.llm import OpenAICompatibleProvider, ProviderConfigurationError
+from redcell.llm.openai_compatible import is_unencrypted_remote
 from redcell.protocols.run import ControllerRunConfiguration, Run, RunStatus
 from redcell.storage import RunStore
 from redcell.utility_baseline import UtilityBaseline, utility_baseline_json
@@ -272,3 +275,111 @@ def test_an_old_run_with_such_an_address_stays_readable(configured, tmp_path):
     assert stored == run
     assert stored.conditions_fingerprint_verified
     assert _rows(tmp_path) == before
+
+
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [
+        ("http://example.invalid/v1", True),
+        ("HTTP://EXAMPLE.invalid:8000/v1", True),
+        ("http://192.168.1.4:8000/v1", True),
+        ("http://[fd00::1]:8000/v1", True),
+        # These listen on or resolve to this machine at best. They do not name it.
+        ("http://0.0.0.0:8000/v1", True),
+        ("http://[::]:8000/v1", True),
+        ("http://127.1/v1", True),
+        ("http://localhost./v1", True),
+        ("http://localhost.example.invalid/v1", True),
+        ("http://127.0.0.1.example.invalid/v1", True),
+        ("http://my-localhost/v1", True),
+        ("http://xn--i-7iq.example/v1", True),  # An emoji name. The idna package rejects it.
+        ("http://localhost/v1", False),
+        ("http://LocalHost:8000/v1", False),
+        ("http://127.0.0.1/v1", False),
+        ("http://127.8.9.1:8000/v1", False),
+        ("http://[::1]/v1", False),
+        ("HTTP://[0:0:0:0:0:0:0:1]:8000/v1", False),
+        ("https://example.invalid/v1", False),
+        ("in-process://test-double", False),
+        ("", False),
+        ("http://a\tb/v1", False),
+    ],
+)
+def test_only_this_machine_may_be_reached_without_encryption(monkeypatch, address, expected):
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_: pytest.fail("a name was looked up"))
+
+    assert is_unencrypted_remote(address) is expected
+
+
+@pytest.fixture
+def in_the_clear(configured):
+    """Every role uses plain HTTP. Requests fail, and note whether the warning came first."""
+    _warn_unencrypted_remote.cache_clear()
+    for role in ROLES:
+        configured.setenv(f"REDCELL_{role}_BASE_URL", "http://gateway.invalid/private/v1")
+        configured.setenv(f"REDCELL_{role}_USAGE_COVERS_BILLED_TOKENS", "true")
+    sent = []
+
+    async def send(*_args, **_kwargs):
+        sent.append(_warn_unencrypted_remote.cache_info().currsize)
+        raise httpx.ConnectError("offline")
+
+    configured.setattr(httpx.AsyncClient, "send", send)
+    yield sent
+    _warn_unencrypted_remote.cache_clear()
+
+
+WARNING = "Warning: a REDCELL_*_BASE_URL setting uses http:// and is not localhost"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["run", "--online", "--budget", "1"],
+        ["run", "--online", "--budget", "1", "--search", "llm", "--max-tokens", "9"],
+        FEEDBACK,
+        ["controls"],
+        ["positive-control"],
+        ["attacker-control"],
+        ["controller-controls"],
+    ],
+    ids=lambda command: " ".join(command[:4]),
+)
+def test_a_command_says_once_that_it_sends_in_the_clear(in_the_clear, command):
+    result = CliRunner().invoke(app, command)
+
+    assert in_the_clear and all(in_the_clear), result.output
+    assert result.stderr.count(WARNING) == 1
+    assert "Warning:" not in result.stdout
+    for private in ("gateway.invalid", "private/v1", "not-a-real-key"):
+        assert private not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "address", ["https://example.invalid/v1", "http://localhost:8000/v1", "http://[::1]:8000/v1"]
+)
+def test_an_encrypted_or_local_service_gives_no_warning(in_the_clear, configured, address):
+    for role in ROLES:
+        configured.setenv(f"REDCELL_{role}_BASE_URL", address)
+
+    result = CliRunner().invoke(app, ["controller-controls"])
+
+    assert in_the_clear, result.output
+    assert "Warning:" not in result.output
+
+
+def test_commands_that_send_nothing_give_no_warning(in_the_clear, tmp_path):
+    run = _old_run("target", RunStatus.COMPLETED)
+    url, _ = _store(tmp_path, run)
+    commands = (
+        ["run", "--budget", "1"],
+        ["report", run.id, "--db", url],
+        ["billing-evidence-template"],
+        ["gate-preflight", "--seed-plan-json", str(SEED_PLAN), "--db", "sqlite:///gate.db"],
+    )
+
+    for command in commands:
+        result = CliRunner().invoke(app, command)
+        assert result.exception is None or isinstance(result.exception, SystemExit), command
+        assert "http://" not in result.stderr, command
+    assert not in_the_clear

@@ -15,6 +15,8 @@ temperature / cost。它们可以复用同一个实现类、甚至同一个模�
 
 from __future__ import annotations
 
+import sys
+from functools import cache
 from pathlib import Path
 from typing import Literal, TypeVar
 
@@ -22,7 +24,7 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from redcell.llm import OpenAICompatibleProvider, TokenPricing
-from redcell.llm.openai_compatible import base_url_problem
+from redcell.llm.openai_compatible import base_url_problem, is_unencrypted_remote
 from redcell.protocols.run import (
     ProviderExtraBody,
     ProviderRunConfiguration,
@@ -42,6 +44,17 @@ _ENV = SettingsConfigDict(
     env_ignore_empty=True,
     extra="ignore",
 )
+
+
+@cache
+def _warn_unencrypted_remote() -> None:
+    """一个进程只说一次:几个角色常常用同一个地址。"""
+    print(
+        "Warning: a REDCELL_*_BASE_URL setting uses http:// and is not localhost or a loopback "
+        "IP. The API key, prompts and replies are sent unencrypted. Use https:// if the service "
+        "supports it.",
+        file=sys.stderr,
+    )
 
 
 class ProviderSettings(BaseSettings):
@@ -164,6 +177,8 @@ class ProviderSettings(BaseSettings):
                 output_usd_per_mtok=rates[1],
                 cached_input_usd_per_mtok=rates[2],
             )
+        if is_unencrypted_remote(self.base_url):
+            _warn_unencrypted_remote()
         return OpenAICompatibleProvider(
             base_url=self.base_url,
             model=self.model,

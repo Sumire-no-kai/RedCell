@@ -90,6 +90,10 @@ With a budget, missing usage from a metered provider stops the question with
 string or fragment is refused with exit code 4, and nothing is sent. Put credentials in
 `REDCELL_ANALYST_API_KEY` only.
 
+An `http://` address is allowed, but the API key, the prompts and the replies then travel
+unencrypted. Analyst warns about it on stderr next to the disclosure, unless the host is
+`localhost` or a loopback IP such as `127.0.0.1` or `[::1]`.
+
 Each request resends a longer history and usually costs more than the last. Analyst uses that
 growth to estimate the next request. It offers only `finish` when the cap leaves room for one more request,
 and sends nothing when it leaves none. A finish that turns out dearer than estimated is kept and

@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 import redcell
 from redcell.cli import app
+from redcell.config import _warn_unencrypted_remote
 
 ROOT = Path(__file__).resolve().parents[1]
 SHOP = ROOT / "examples" / "shopagent"
@@ -279,6 +280,17 @@ def test_live_mode_refuses_credentials_in_the_address(runs, tmp_path, monkeypatc
     assert "example-user" not in result.output
     assert "test-not-a-key" not in result.output
     assert not out.exists()
+
+
+def test_live_mode_warns_with_the_disclosure_that_it_would_send_in_the_clear(
+    runs, tmp_path, monkeypatch
+):
+    _warn_unencrypted_remote.cache_clear()
+    _live(monkeypatch, tmp_path, "http://gateway.invalid/v1")
+    result = analyst(*run_args(runs, "--provider", "live", "--question", "x"))
+    assert result.exit_code == 4
+    assert result.stderr.count("The API key, prompts and replies are sent unencrypted") == 1
+    assert "Nothing was sent" in result.stderr
 
 
 def test_tool_choice_setting_reaches_the_provider(runs, tmp_path, monkeypatch):

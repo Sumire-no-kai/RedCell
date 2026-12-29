@@ -163,7 +163,8 @@ result and any evidence already recovered.
 `REDCELL_REVIEWER_BASE_URL` holds an address only. An address with a user name,
 password, query string or fragment is refused. The command prints the reason,
 sends nothing and records the configuration as missing. Put credentials in
-`REDCELL_REVIEWER_API_KEY` only.
+`REDCELL_REVIEWER_API_KEY` only. An `http://` address outside this machine is
+used after a warning on stderr that nothing is encrypted.
 
 ## Compare two host runs
 
