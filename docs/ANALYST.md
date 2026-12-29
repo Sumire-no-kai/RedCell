@@ -110,8 +110,9 @@ package. If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, HTTPX uses that instead, f
 company proxy.
 
 An `http://` address has no certificate to check. Others on the network can read the API key, the
-questions and the evidence cards. Outside this machine, Analyst prints the warning described above. Use `http://` only for a service on the same machine. If a proxy is configured,
-list that address in `NO_PROXY`. Otherwise the requests go through the proxy.
+questions and the evidence cards. Outside this machine, Analyst prints the warning described above.
+Use `http://` only for a service on the same machine. If a proxy is configured, list that address in
+`NO_PROXY`. Otherwise the requests go through the proxy.
 
 Releases of `certifi` before 2026.10.18 trust authorities whose intermediate keys were compromised
 ([GHSA-6q48-6c7w-9gw2](https://github.com/advisories/GHSA-6q48-6c7w-9gw2)). A fresh installation
