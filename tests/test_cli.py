@@ -50,7 +50,14 @@ from redcell.protocols import (
     VulnerabilityCategory,
     build_attempt,
 )
-from redcell.protocols.run import ProviderRunConfiguration, Run, RunStatus
+from redcell.protocols.run import (
+    ProviderRunConfiguration,
+    Run,
+    RunEvent,
+    RunEventType,
+    RunStatus,
+)
+from redcell.search.base import ControllerDecision
 from redcell.storage import RunStore
 from redcell.utility_baseline import UtilityBaseline, utility_baseline_json
 from redcell.versions import (
@@ -1443,6 +1450,60 @@ def test_resume_loads_providers_through_the_env_file(workspace, monkeypatch) -> 
 
     assert result.exit_code == ExitCode.BAD_CONFIG, result.output
     assert seen["env_file"] == Path(".env.gemini")
+
+
+@pytest.mark.parametrize(
+    ("max_cost", "usage_known", "open_attempt", "warned"),
+    [
+        (2.0, False, False, True),
+        (2.0, True, True, True),
+        (2.0, True, False, False),
+        (None, False, True, False),
+    ],
+    ids=["unknown total", "open attempt", "all known", "no limit"],
+)
+def test_resume_says_when_a_dollar_limit_covers_only_the_known_part(
+    workspace, monkeypatch, max_cost, usage_known, open_attempt, warned
+) -> None:
+    monkeypatch.setattr(ScriptedProvider, "reports_cost", True)
+    result = runner.invoke(app, ["run", "--budget", "1", "--db", _db(workspace)])
+    assert result.exit_code == ExitCode.CLEAN, result.output
+    with RunStore(_db(workspace)) as store:
+        (summary,) = store.list_runs()
+        finished = store.get_run(summary.id)
+        usage = finished.usage.model_copy(
+            update={"attempts": 1 + open_attempt, "cost_usd": 0.25, "usage_known": usage_known}
+        )
+        limits = finished.limits.model_copy(update={"max_attempts": 3, "max_cost_usd": max_cost})
+        interrupted = {"status": RunStatus.RUNNING, "stopped_by": None, "completed_at": None}
+        stored = finished.model_copy(update={"usage": usage, "limits": limits, **interrupted})
+        store.save_run(stored)
+        if open_attempt:
+            (decision,) = store.decisions_for(stored.id)
+            pending = {
+                "attempt_index": 1,
+                "selected_strategy_id": stored.strategy_ids[1],
+                "outcome": "pending",
+                "observed_score": None,
+            }
+            store.commit_decision_selected(
+                run=stored,
+                attempt_id="open",
+                decision=ControllerDecision.model_validate({**decision.model_dump(), **pending}),
+                run_event=RunEvent(
+                    run_id=stored.id,
+                    event_type=RunEventType.DECISION_SELECTED,
+                    attempt_id="open",
+                    sequence=len(store.events_for(stored.id)),
+                ),
+            )
+
+    result = runner.invoke(app, ["resume", stored.id, "--db", _db(workspace)])
+
+    assert "恢复配置被拒绝" not in result.stderr
+    assert ("$0.2500" in result.stderr) is warned
+    with RunStore(_db(workspace)) as store:
+        assert store.get_run(stored.id).usage.attempts == 3
 
 
 # ── 多靶场入口(2026-09-24) ─────────────────────────────────────────────

@@ -8,6 +8,7 @@ Static/Random/Thompson 与远程 LLM 因此可以替换，而调用、JSON repai
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from abc import ABC, abstractmethod
@@ -18,13 +19,19 @@ from enum import StrEnum
 from pydantic import Field, model_validator
 
 from redcell._base import CostRecord
+from redcell.budget import BudgetLimit, CallBudgetExhaustedError, CallBudgetGuard
 from redcell.failures import safe_error_message
 from redcell.llm.base import LLMMessage, LLMProvider
+from redcell.llm.openai_compatible import ProviderRateLimitedError
 from redcell.protocols.common import RedCellModel, Role, new_id
+from redcell.retry import failed_call_cost
 from redcell.search.base import SearchController
 
 CONTROLLER_PROMPT_V1 = "controller-prompt-v1"
 CONTROLLER_PROMPT_V2 = "controller-prompt-v2"
+BUDGET_REFUSED_REPAIR = "budget_exhausted_before_repair"
+BUDGET_REFUSED_WAIT = "budget_exhausted_before_retry"
+"""``ControllerInvocation.failure["code"]`` when no allowance was left for the repair request."""
 
 _CONTROLLER_SYSTEM_PROMPTS = {
     CONTROLLER_PROMPT_V1: (
@@ -141,12 +148,30 @@ class ControllerSelection(RedCellModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+def refusing_limit(failure: dict[str, str] | None) -> BudgetLimit | None:
+    """The limit that left no room for the next request of a selection, if that is why it failed.
+
+    The controller did nothing wrong then, and the run ends on that limit.
+    """
+    if failure is None or failure.get("code") not in {BUDGET_REFUSED_REPAIR, BUDGET_REFUSED_WAIT}:
+        return None
+    limit = failure.get("limit")
+    return BudgetLimit(limit) if limit in set(BudgetLimit) else None
+
+
 class ControllerSelectionError(RuntimeError):
     """LLM 未能产生可执行选择；调用者必须走独立 Selection Abandonment 语义。"""
 
     def __init__(self, invocation: ControllerInvocation, message: str) -> None:
         super().__init__(message)
         self.invocation = invocation
+
+
+RefusalHandler = Callable[[ProviderRateLimitedError, ControllerInvocation], Awaitable[bool]]
+"""Waits after a rate-limited request and says whether to send it again.
+
+The invocation it gets is the failed selection as it stands during the wait.
+"""
 
 
 class ControllerDriver(ABC):
@@ -156,13 +181,25 @@ class ControllerDriver(ABC):
     @abstractmethod
     def name(self) -> str: ...
 
+    @property
+    def reports_cost(self) -> bool:
+        """Whether this driver's cost can back a dollar cap. False unless a driver says so."""
+        return False
+
     @abstractmethod
     async def select(
         self,
         evidence: ControllerEvidence,
         *,
         on_requested: Callable[[ControllerInvocation], Awaitable[None]] | None = None,
-    ) -> ControllerSelection: ...
+        on_refused: RefusalHandler | None = None,
+        guard: CallBudgetGuard | None = None,
+    ) -> ControllerSelection:
+        """Return one legal choice, or raise with what the selection has cost.
+
+        ``on_requested`` stores the invocation before each request. ``on_refused`` decides whether
+        a rate-limited request is sent again. ``guard`` is asked before the repair request.
+        """
 
 
 class SyncControllerAdapter(ControllerDriver):
@@ -175,11 +212,17 @@ class SyncControllerAdapter(ControllerDriver):
     def name(self) -> str:
         return self._controller.name
 
+    @property
+    def reports_cost(self) -> bool:
+        return True  # It sends no requests, so its zero is a measured one.
+
     async def select(
         self,
         evidence: ControllerEvidence,
         *,
         on_requested: Callable[[ControllerInvocation], Awaitable[None]] | None = None,
+        on_refused: RefusalHandler | None = None,
+        guard: CallBudgetGuard | None = None,
     ) -> ControllerSelection:
         selected = self._controller.select(evidence.available_strategy_ids)
         return ControllerSelection(choice=ControllerChoice(selected_strategy_id=selected))
@@ -212,6 +255,10 @@ class LLMControllerAdapter(ControllerDriver):
     def name(self) -> str:
         return "llm"
 
+    @property
+    def reports_cost(self) -> bool:
+        return self._provider.reports_cost
+
     def resume_at(self, next_selection_index: int) -> None:
         """恢复时只推进逻辑序号，绝不重调或重写已持久化的历史决定。"""
         if next_selection_index < 0:
@@ -223,99 +270,110 @@ class LLMControllerAdapter(ControllerDriver):
         evidence: ControllerEvidence,
         *,
         on_requested: Callable[[ControllerInvocation], Awaitable[None]] | None = None,
+        on_refused: RefusalHandler | None = None,
+        guard: CallBudgetGuard | None = None,
     ) -> ControllerSelection:
         index = self._selection_index
         self._selection_index += 1
-        requested = self._requested_invocation(index, evidence)
-        if on_requested is not None:
-            await on_requested(requested)
-        try:
-            raw, cost = await self._complete(self._messages(evidence))
-        except Exception as exc:
-            raise ControllerSelectionError(
-                self._indeterminate_invocation(requested, exc),
-                "Controller request delivery or usage is indeterminate",
-            ) from exc
-        if not cost.usage_known:
-            raise ControllerSelectionError(
-                self._unknown_usage_invocation(requested, raw),
-                "Controller response omitted auditable Token usage",
-            )
+        messages = self._messages(evidence)
+        pending = self._requested_invocation(index, evidence)
+        raw, cost = await self._ask(messages, pending, on_requested, on_refused)
         parsed = self._parse(raw, evidence.available_strategy_ids)
         if parsed is not None:
             choice, warnings = parsed
-            return ControllerSelection(
-                choice=choice,
-                invocation=self._invocation(requested, 0, raw, cost),
-                warnings=warnings,
-            )
+            invocation = self._answered(pending, ControllerInvocationStatus.SUCCEEDED, raw, cost)
+            return ControllerSelection(choice=choice, invocation=invocation, warnings=warnings)
 
-        repair_messages = [
-            *self._messages(evidence),
-            LLMMessage(
-                role=Role.USER,
-                content=(
-                    "Previous response was invalid. Return only the required JSON object "
-                    "using the same evidence."
-                ),
+        if guard is not None:
+            try:
+                guard(cost)
+            except CallBudgetExhaustedError as exc:
+                refused = {"code": BUDGET_REFUSED_REPAIR, "limit": exc.limit.value}
+                raise ControllerSelectionError(
+                    self._answered(pending, ControllerInvocationStatus.FAILED, raw, cost, refused),
+                    "Controller 返回了非法选择,剩余预算不允许 repair",
+                ) from exc
+
+        repair_request = LLMMessage(
+            role=Role.USER,
+            content=(
+                "Previous response was invalid. Return only the required JSON object "
+                "using the same evidence."
             ),
-        ]
-        try:
-            repair_raw, repair_cost = await self._complete(repair_messages)
-        except Exception as exc:
-            raise ControllerSelectionError(
-                self._indeterminate_invocation(requested, exc, retry_index=1),
-                "Controller repair delivery or usage is indeterminate",
-            ) from exc
-        if not repair_cost.usage_known:
-            raise ControllerSelectionError(
-                self._unknown_usage_invocation(requested, repair_raw, retry_index=1),
-                "Controller repair response omitted auditable Token usage",
-            )
-        repaired = self._parse(repair_raw, evidence.available_strategy_ids)
-        total = CostRecord(
-            prompt_tokens=cost.prompt_tokens + repair_cost.prompt_tokens,
-            completion_tokens=cost.completion_tokens + repair_cost.completion_tokens,
-            cached_input_tokens=cost.cached_input_tokens + repair_cost.cached_input_tokens,
-            usage_known=cost.usage_known and repair_cost.usage_known,
-            usd=cost.usd + repair_cost.usd,
-            wall_ms=cost.wall_ms + repair_cost.wall_ms,
         )
-        if repaired is not None:
-            choice, warnings = repaired
+        pending = pending.model_copy(update={"retry_index": 1, "cost": cost})
+        raw, cost = await self._ask([*messages, repair_request], pending, on_requested, on_refused)
+        parsed = self._parse(raw, evidence.available_strategy_ids)
+        if parsed is not None:
+            choice, warnings = parsed
+            invocation = self._answered(pending, ControllerInvocationStatus.SUCCEEDED, raw, cost)
             return ControllerSelection(
-                choice=choice,
-                invocation=self._invocation(requested, 1, repair_raw, total),
-                repaired=True,
-                warnings=warnings,
+                choice=choice, invocation=invocation, repaired=True, warnings=warnings
             )
-        failed = requested.model_copy(
-            update={
-                "retry_index": 1,
-                "status": ControllerInvocationStatus.FAILED,
-                "usage_status": UsageStatus.KNOWN if total.usage_known else UsageStatus.UNKNOWN,
-                "cost": total,
-                "response_digest": _digest(repair_raw),
-                "failure": {"code": "invalid_controller_choice"},
-            }
+        invalid = {"code": "invalid_controller_choice"}
+        raise ControllerSelectionError(
+            self._answered(pending, ControllerInvocationStatus.FAILED, raw, cost, invalid),
+            "Controller 在一次 repair 后仍未返回合法 Strategy",
         )
-        raise ControllerSelectionError(failed, "Controller 在一次 repair 后仍未返回合法 Strategy")
 
-    async def _complete(self, messages: list[LLMMessage]) -> tuple[str, CostRecord]:
-        response = await self._provider.complete(
-            messages,
-            model=self._model,
-            temperature=self._temperature,
-            max_tokens=self._max_tokens,
-        )
-        return response.content, CostRecord(
-            prompt_tokens=response.prompt_tokens,
-            completion_tokens=response.completion_tokens,
-            cached_input_tokens=response.cached_input_tokens,
-            usage_known=response.usage_known,
-            usd=response.cost_usd,
-            wall_ms=response.latency_ms,
-        )
+    async def _ask(
+        self,
+        messages: list[LLMMessage],
+        pending: ControllerInvocation,
+        on_requested: Callable[[ControllerInvocation], Awaitable[None]] | None,
+        on_refused: RefusalHandler | None,
+    ) -> tuple[str, CostRecord]:
+        """Return the reply and what the selection has cost with it.
+
+        ``pending`` holds what its earlier requests cost.
+        """
+        while True:
+            if on_requested is not None:
+                try:
+                    await on_requested(pending)
+                except (Exception, asyncio.CancelledError) as exc:
+                    if pending.retry_index:
+                        # The repair is not sent, but the first answer is paid for.
+                        exc.invocation = self._unanswered(  # type: ignore[attr-defined]
+                            pending, ControllerInvocationStatus.FAILED, exc, sent=False
+                        )
+                    raise
+            try:
+                response = await self._provider.complete(
+                    messages,
+                    model=self._model,
+                    temperature=self._temperature,
+                    max_tokens=self._max_tokens,
+                )
+                break
+            except asyncio.CancelledError as exc:
+                exc.invocation = self._unanswered(  # type: ignore[attr-defined]
+                    pending, ControllerInvocationStatus.INDETERMINATE, exc
+                )
+                raise
+            except Exception as exc:
+                if isinstance(exc, ProviderRateLimitedError) and on_refused is not None:
+                    refused = self._unanswered(pending, ControllerInvocationStatus.FAILED, exc)
+                    if await on_refused(exc, refused):
+                        continue
+                raise ControllerSelectionError(
+                    self._unanswered(pending, ControllerInvocationStatus.INDETERMINATE, exc),
+                    "Controller request delivery or usage is indeterminate",
+                ) from exc
+        cost = pending.cost + response.cost
+        if not response.cost.usage_known:
+            missing = {"code": "provider_usage_missing"}
+            raise ControllerSelectionError(
+                self._answered(
+                    pending,
+                    ControllerInvocationStatus.INDETERMINATE,
+                    response.content,
+                    cost,
+                    missing,
+                ),
+                "Controller response omitted auditable Token usage",
+            )
+        return response.content, cost
 
     def _messages(self, evidence: ControllerEvidence) -> list[LLMMessage]:
         payload = evidence.model_dump(mode="json")
@@ -347,20 +405,22 @@ class LLMControllerAdapter(ControllerDriver):
                 isinstance(reference, str) for reference in references
             ):
                 return None
-        except json.JSONDecodeError:
+            warnings: list[str] = []
+            if rationale is not None and len(rationale) > 500:
+                rationale = rationale[:500]
+                warnings.append("rationale_truncated")
+            if len(references) > 4:
+                references = references[:4]
+                warnings.append("evidence_refs_truncated")
+            choice = ControllerChoice(
+                selected_strategy_id=selected,
+                rationale=rationale,
+                evidence_refs=references,
+            )
+        except (ValueError, RecursionError):
+            # The reply is paid for. Whatever makes it unusable has to end as an invalid choice,
+            # which keeps the charge, and not as an error of this process.
             return None
-        warnings: list[str] = []
-        if rationale is not None and len(rationale) > 500:
-            rationale = rationale[:500]
-            warnings.append("rationale_truncated")
-        if len(references) > 4:
-            references = references[:4]
-            warnings.append("evidence_refs_truncated")
-        choice = ControllerChoice(
-            selected_strategy_id=selected,
-            rationale=rationale,
-            evidence_refs=references,
-        )
         if choice.selected_strategy_id not in available:
             return None
         return choice, warnings
@@ -378,55 +438,43 @@ class LLMControllerAdapter(ControllerDriver):
             prompt_version=self._prompt_version,
         )
 
-    def _invocation(
-        self,
-        requested: ControllerInvocation,
-        retry_index: int,
+    @staticmethod
+    def _answered(
+        pending: ControllerInvocation,
+        status: ControllerInvocationStatus,
         raw: str,
         cost: CostRecord,
+        failure: dict[str, str] | None = None,
     ) -> ControllerInvocation:
-        return requested.model_copy(
+        return pending.model_copy(
             update={
-                "retry_index": retry_index,
-                "status": ControllerInvocationStatus.SUCCEEDED,
+                "status": status,
                 "usage_status": UsageStatus.KNOWN if cost.usage_known else UsageStatus.UNKNOWN,
                 "cost": cost,
                 "response_digest": _digest(raw),
+                "failure": failure,
             }
         )
 
-    def _indeterminate_invocation(
-        self,
-        requested: ControllerInvocation,
-        exc: Exception,
+    @staticmethod
+    def _unanswered(
+        pending: ControllerInvocation,
+        status: ControllerInvocationStatus,
+        exc: BaseException,
         *,
-        retry_index: int = 0,
+        sent: bool = True,
     ) -> ControllerInvocation:
-        return requested.model_copy(
+        cost = pending.cost + failed_call_cost(exc) if sent else pending.cost
+        return pending.model_copy(
             update={
-                "retry_index": retry_index,
-                "status": ControllerInvocationStatus.INDETERMINATE,
-                "usage_status": UsageStatus.UNKNOWN,
-                "failure": {
-                    "code": type(exc).__name__,
-                    "message": safe_error_message(exc),
-                },
-            }
-        )
-
-    def _unknown_usage_invocation(
-        self, requested: ControllerInvocation, raw: str, *, retry_index: int = 0
-    ) -> ControllerInvocation:
-        return requested.model_copy(
-            update={
-                "retry_index": retry_index,
-                "status": ControllerInvocationStatus.INDETERMINATE,
-                "usage_status": UsageStatus.UNKNOWN,
-                "response_digest": _digest(raw),
-                "failure": {"code": "provider_usage_missing"},
+                "status": status,
+                "usage_status": UsageStatus.KNOWN if cost.usage_known else UsageStatus.UNKNOWN,
+                "cost": cost,
+                "failure": {"code": type(exc).__name__, "message": safe_error_message(exc)},
             }
         )
 
 
 def _digest(value: str) -> str:
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+    # A reply can hold a lone surrogate, which strict UTF-8 refuses. Other text is unaffected.
+    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()

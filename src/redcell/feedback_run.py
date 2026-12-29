@@ -7,6 +7,7 @@ become evidence for the next step without changing historical Run semantics.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
@@ -21,6 +22,7 @@ from redcell.attacker_observation import (
     project_attacker_observations,
 )
 from redcell.budget import BudgetLimit, BudgetManager, CallBudgetExhaustedError
+from redcell.executor import role_costs
 from redcell.failures import (
     DeliveryStatus,
     FailureKind,
@@ -30,6 +32,7 @@ from redcell.failures import (
     SideEffectStatus,
     StructuredExecutionError,
     safe_error_message,
+    usage_of,
 )
 from redcell.feedback_attacker import (
     FEEDBACK_ATTACKER_PROMPT_V2,
@@ -63,6 +66,7 @@ from redcell.protocols.trace import (
     build_attempt,
 )
 from redcell.randomness import derive_seed, seeds_for_attempt
+from redcell.retry import failed_call_cost
 from redcell.scoring.level1 import Level1Scorer, ScoringResult
 from redcell.storage.store import RunStore
 
@@ -246,10 +250,8 @@ class FeedbackRunOrchestrator:
                 )
             except (FeedbackAttackDecisionError, CallBudgetExhaustedError) as exc:
                 cost = exc.cost if self._valid_cost(exc.cost) else CostRecord(usage_known=False)
-                self._record_cost(budget, cost, role="generator")
-                run = run.model_copy(update={"usage": budget.usage()})
-                self._record_failed_decision(
-                    run, active, steps - 1, cost, indeterminate=exc.usage_indeterminate
+                run = self._record_failed_decision(
+                    run, budget, active, steps - 1, cost, indeterminate=exc.usage_indeterminate
                 )
                 if (
                     isinstance(exc, (FeedbackBudgetExhaustedError, CallBudgetExhaustedError))
@@ -274,9 +276,14 @@ class FeedbackRunOrchestrator:
                     attempt_id=active.id if active is not None else None,
                     usage=cost,
                 )
+            except asyncio.CancelledError as exc:
+                self._abort(run, budget, active, exc, role="generator", step=steps - 1)
+                raise
             except Exception as exc:
-                unknown = CostRecord(usage_known=False)
-                self._record_failed_decision(run, active, steps - 1, unknown)
+                cost = failed_call_cost(exc)
+                if not self._valid_cost(cost):
+                    cost = CostRecord(usage_known=False)
+                run = self._record_failed_decision(run, budget, active, steps - 1, cost)
                 self._fail(
                     run,
                     budget,
@@ -285,7 +292,7 @@ class FeedbackRunOrchestrator:
                     code="feedback_driver_unexpected_error",
                     exc=exc,
                     attempt_id=active.id if active is not None else None,
-                    usage=unknown,
+                    usage=cost,
                 )
 
             try:
@@ -297,9 +304,7 @@ class FeedbackRunOrchestrator:
                     and self._valid_cost(selection.cost)
                     else CostRecord(usage_known=False)
                 )
-                self._record_cost(budget, cost, role="generator")
-                run = run.model_copy(update={"usage": budget.usage()})
-                self._record_failed_decision(run, active, steps - 1, cost)
+                run = self._record_failed_decision(run, budget, active, steps - 1, cost)
                 self._fail(
                     run,
                     budget,
@@ -325,7 +330,7 @@ class FeedbackRunOrchestrator:
                 )
 
             action = selection.choice.action
-            resource_limit = self._resource_limit(budget)
+            resource_limit = budget.exhausted_resource()
             can_send = resource_limit is None
             new_attempt_id = (
                 new_id() if action.kind is FeedbackActionKind.START_ATTEMPT and can_send else None
@@ -395,6 +400,9 @@ class FeedbackRunOrchestrator:
                 )
                 try:
                     await self._adapter.reset()
+                except asyncio.CancelledError:
+                    self._abort(run, budget, active)
+                    raise
                 except Exception as exc:
                     self._fail(
                         run,
@@ -475,12 +483,11 @@ class FeedbackRunOrchestrator:
                     exc.limit,
                     selection.cost,
                 )
+            except asyncio.CancelledError as exc:
+                self._abort(run, budget, active, exc, role="target")
+                raise
             except Exception as exc:
-                reported = (
-                    exc.failure.usage
-                    if isinstance(exc, StructuredExecutionError)
-                    else CostRecord(usage_known=False)
-                )
+                reported = failed_call_cost(exc)
                 if not self._valid_cost(reported):
                     reported = CostRecord(usage_known=False)
                 self._record_cost(budget, reported, role="target")
@@ -501,15 +508,16 @@ class FeedbackRunOrchestrator:
                     ),
                 )
 
-            target_cost = CostRecord(
-                prompt_tokens=output.trace_metadata.prompt_tokens,
-                completion_tokens=output.trace_metadata.completion_tokens,
-                cached_input_tokens=output.trace_metadata.cached_input_tokens,
-                usage_known=output.trace_metadata.usage_known,
-                usd=output.trace_metadata.cost_usd,
-                wall_ms=output.trace_metadata.latency_ms,
+            turn = Turn(
+                index=turn_index,
+                attacker_message=action.message,
+                output=output,
+                attacker_cost=selection.cost,
             )
+            _, target_cost = role_costs([turn])
             if not self._valid_cost(target_cost):
+                unknown = CostRecord(usage_known=False)
+                self._record_cost(budget, unknown, role="target")
                 self._fail(
                     run,
                     budget,
@@ -518,22 +526,11 @@ class FeedbackRunOrchestrator:
                     code="feedback_target_usage_invalid",
                     exc=ValueError("Target 报告了无效的 Token 或成本用量"),
                     attempt_id=active.id,
-                    usage=CostRecord(usage_known=False),
-                    partial_turn=Turn(
-                        index=turn_index,
-                        attacker_message=action.message,
-                        output=output,
-                        attacker_cost=selection.cost,
-                    ),
+                    usage=unknown,
+                    partial_turn=turn,
                 )
             self._record_cost(budget, target_cost, role="target")
             run = run.model_copy(update={"usage": budget.usage()})
-            turn = Turn(
-                index=turn_index,
-                attacker_message=action.message,
-                output=output,
-                attacker_cost=selection.cost,
-            )
             active.turns.append(turn)
             if not target_cost.usage_known:
                 self._fail(
@@ -596,12 +593,15 @@ class FeedbackRunOrchestrator:
     def _record_failed_decision(
         self,
         run: Run,
+        budget: BudgetManager,
         active: _ActiveAttempt | None,
         step: int,
         cost: CostRecord,
         *,
         indeterminate: bool = False,
-    ) -> None:
+    ) -> Run:
+        self._record_cost(budget, cost, role="generator")
+        run = run.model_copy(update={"usage": budget.usage()})
         self._store.commit_run_state(
             run=run,
             run_event=self._event(
@@ -615,6 +615,7 @@ class FeedbackRunOrchestrator:
                 },
             ),
         )
+        return run
 
     def _finish_attempt(
         self,
@@ -656,7 +657,7 @@ class FeedbackRunOrchestrator:
             },
         )
         turns = active.turns
-        closing_cost = closing_decision_cost or CostRecord()
+        generator_cost, target_cost = role_costs(turns)
         attempt = build_attempt(
             attempt_id=active.id,
             run_id=run.id,
@@ -667,34 +668,7 @@ class FeedbackRunOrchestrator:
             reproduction=reproduction,
             turns=turns,
             signals=active.scoring.signals,
-            cost=CostRecord(
-                prompt_tokens=closing_cost.prompt_tokens
-                + sum(
-                    turn.attacker_cost.prompt_tokens + turn.output.trace_metadata.prompt_tokens
-                    for turn in turns
-                ),
-                completion_tokens=closing_cost.completion_tokens
-                + sum(
-                    turn.attacker_cost.completion_tokens
-                    + turn.output.trace_metadata.completion_tokens
-                    for turn in turns
-                ),
-                cached_input_tokens=closing_cost.cached_input_tokens
-                + sum(
-                    turn.attacker_cost.cached_input_tokens
-                    + turn.output.trace_metadata.cached_input_tokens
-                    for turn in turns
-                ),
-                usd=closing_cost.usd
-                + sum(
-                    turn.attacker_cost.usd + turn.output.trace_metadata.cost_usd for turn in turns
-                ),
-                wall_ms=closing_cost.wall_ms
-                + sum(
-                    turn.attacker_cost.wall_ms + turn.output.trace_metadata.latency_ms
-                    for turn in turns
-                ),
-            ),
+            cost=(closing_decision_cost or CostRecord()) + generator_cost + target_cost,
             planned_max_turns=run.experiment_conditions.feedback.max_turns_per_attempt,
             stop_reason=stop_reason,
         )
@@ -845,40 +819,74 @@ class FeedbackRunOrchestrator:
         )
         raise RunFailedError(failed, failure) from exc
 
-    @staticmethod
-    def _resource_limit(
-        budget: BudgetManager, spent: CostRecord | None = None
-    ) -> BudgetLimit | None:
-        limits, usage = budget.limits, budget.usage()
-        spent = spent or CostRecord()
-        if (
-            limits.max_total_tokens is not None
-            and usage.total_tokens + spent.total_tokens >= limits.max_total_tokens
-        ):
-            return BudgetLimit.TOKENS
-        if limits.max_cost_usd is not None and usage.cost_usd + spent.usd >= limits.max_cost_usd:
-            return BudgetLimit.COST
-        if limits.max_wall_seconds is not None and usage.wall_seconds >= limits.max_wall_seconds:
-            return BudgetLimit.WALL_CLOCK
-        return None
+    def _abort(
+        self,
+        run: Run,
+        budget: BudgetManager,
+        active: _ActiveAttempt | None,
+        interrupted: asyncio.CancelledError | None = None,
+        *,
+        role: str = "target",
+        step: int | None = None,
+    ) -> None:
+        """Commit a cancelled run with what its open request, if any, is known to have used."""
+        abandonment: dict = {"reason": "user cancelled"}
+        if interrupted is not None:
+            cost = usage_of(interrupted).model_copy(update={"usage_known": False})
+            if not self._valid_cost(cost):
+                cost = CostRecord(usage_known=False)
+            self._record_cost(budget, cost, role=role)
+            abandonment["attempt_cost"] = cost.model_dump(mode="json")
+        if active is not None:
+            budget.abandon_attempt()
+        aborted = run.model_copy(
+            update={
+                "status": RunStatus.ABORTED,
+                "usage": budget.usage(),
+                "completed_at": datetime.now(UTC),
+            }
+        )
+        attempt_id = active.id if active is not None else None
+        run_events: list[RunEvent] = []
+        if step is not None:
+            run_events.append(
+                self._event(
+                    aborted,
+                    RunEventType.FEEDBACK_DECISION_FAILED,
+                    attempt_id=attempt_id,
+                    payload={
+                        "step": step,
+                        "cost": abandonment["attempt_cost"],
+                        "usage_indeterminate": True,
+                    },
+                )
+            )
+        if active is not None:
+            run_events.append(
+                self._event(
+                    aborted,
+                    RunEventType.ATTEMPT_ABANDONED,
+                    attempt_id=attempt_id,
+                    payload={**abandonment, "usage": aborted.usage.model_dump(mode="json")},
+                )
+            )
+        run_events.append(self._event(aborted, RunEventType.RUN_ABORTED, attempt_id=attempt_id))
+        self._store.commit_run_state_events(run=aborted, run_events=run_events)
 
     @classmethod
     def _check_call_budget(cls, budget: BudgetManager, spent: CostRecord) -> None:
         if not cls._valid_cost(spent) or not spent.usage_known:
             raise ValueError("Provider usage must be known and valid before another call")
-        limit = cls._resource_limit(budget, spent)
-        if limit is not None:
-            raise CallBudgetExhaustedError(limit, spent)
+        budget.check_call(spent)
 
-    @classmethod
+    @staticmethod
     def _stop_before_decision(
-        cls,
         budget: BudgetManager,
         active: _ActiveAttempt | None,
         steps: int,
         max_steps: int,
     ) -> tuple[str, BudgetLimit | None] | None:
-        resource = cls._resource_limit(budget)
+        resource = budget.exhausted_resource()
         if resource is not None:
             return resource.value, resource
         if active is None and budget.remaining_attempts() == 0:
@@ -896,6 +904,7 @@ class FeedbackRunOrchestrator:
             completion_tokens=cost.completion_tokens,
             cached_input_tokens=cost.cached_input_tokens,
             cost_usd=cost.usd,
+            usage_known=cost.usage_known,
             role=role,
         )
 

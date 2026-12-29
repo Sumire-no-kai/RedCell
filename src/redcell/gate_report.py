@@ -17,7 +17,7 @@ from redcell.attacker_control import (
     AttackerControlReport,
 )
 from redcell.budget import BudgetLimit
-from redcell.controller import ControllerInvocationStatus, UsageStatus
+from redcell.controller import ControllerInvocationStatus, UsageStatus, refusing_limit
 from redcell.controller_controls import ControllerContractReport, controller_contract_cases
 from redcell.controls import (
     ControlsAdjudicationReport,
@@ -718,16 +718,23 @@ def _run_reliability_failures(
             failures.append(f"run_budget_invalid:{run.id}")
         if run.usage.total_tokens != run.usage.role_total_tokens:
             failures.append(f"token_role_mismatch:{run.id}")
-        if any(not attempt.cost.usage_known for attempt in store.attempts_for(run.id)):
+        # The total also covers requests that left no completed attempt. The attempts are what can
+        # still tell for a run saved before its total had this field, which then reads as known.
+        if not run.usage.usage_known or any(
+            not attempt.cost.usage_known for attempt in store.attempts_for(run.id)
+        ):
             failures.append(f"provider_usage_unknown:{run.id}")
         if run.usage.abandoned_attempts / max(run.usage.attempts, 1) >= 0.10:
             failures.append(f"attempt_reliability:{run.id}")
-        selections = run.usage.successful_selections + run.usage.abandoned_selections
-        if selections >= 20 and run.usage.abandoned_selections / selections > 0.05:
+        events = sorted(store.events_for(run.id), key=lambda item: item.sequence)
+        refused = sum(_refusing_limit(event) is not None for event in events)
+        failed_selections = run.usage.abandoned_selections - refused
+        selections = run.usage.successful_selections + failed_selections
+        if selections >= 20 and failed_selections / selections > 0.05:
             failures.append(f"selection_reliability:{run.id}")
         consecutive = 0
         maximum = 0
-        for event in sorted(store.events_for(run.id), key=lambda item: item.sequence):
+        for event in events:
             if _is_failed_selection_event(event):
                 consecutive += 1
                 maximum = max(maximum, consecutive)
@@ -750,12 +757,22 @@ def _is_failed_selection_event(event: RunEvent) -> bool:
     the latter carries a valid ``decision`` and is a successful selection whose attempt was
     intentionally not started after the Token boundary.
     """
-    return event.event_type is RunEventType.SELECTION_ABANDONED and isinstance(
-        event.payload.get("selection_abandonment"), dict
+    return (
+        event.event_type is RunEventType.SELECTION_ABANDONED
+        and isinstance(event.payload.get("selection_abandonment"), dict)
+        and _refusing_limit(event) is None
     )
 
 
+def _refusing_limit(event: RunEvent) -> BudgetLimit | None:
+    abandonment = event.payload.get("selection_abandonment")
+    failure = abandonment.get("failure") if isinstance(abandonment, dict) else None
+    return refusing_limit(failure if isinstance(failure, dict) else None)
+
+
 def _is_budget_boundary_selection_event(event: RunEvent, expected_stop: BudgetLimit | None) -> bool:
+    if (limit := _refusing_limit(event)) is not None:
+        return limit is expected_stop
     decision = event.payload.get("decision")
     return (
         event.event_type is RunEventType.SELECTION_ABANDONED

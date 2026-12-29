@@ -131,6 +131,20 @@ class StructuredExecutionError(RuntimeError):
         self.failure = failure
 
 
+def add_usage(exc: BaseException, usage: CostRecord) -> None:
+    """Attach what an operation had already spent when ``exc`` ended it.
+
+    One turn can take several requests. Their total only exists inside the operation, so an
+    error or a cancellation has to carry it out or the run never learns about it.
+    """
+    exc.cost = usage_of(exc) + usage  # type: ignore[attr-defined]
+
+
+def usage_of(exc: BaseException) -> CostRecord:
+    """Usage attached to ``exc``: earlier replies, and what an unusable last reply reported."""
+    return getattr(exc, "cost", None) or CostRecord()
+
+
 class TransientAgentError(StructuredExecutionError):
     """Generator / agent 侧明确可恢复的临时故障。"""
 

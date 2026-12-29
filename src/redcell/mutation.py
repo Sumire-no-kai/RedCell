@@ -32,7 +32,10 @@ prompt 里只放 `TargetBrief`(攻击面),绝不放 canary、system prompt 指�
 
 from __future__ import annotations
 
+import asyncio
+
 from redcell._base import CostRecord
+from redcell.failures import add_usage
 from redcell.generation import (
     AttackGenerationError,
     AttackGenerationRequest,
@@ -164,6 +167,10 @@ class LLMMutationGenerator(AttackGenerator):
         """
         return self._provider.reports_cost
 
+    @property
+    def is_free(self) -> bool:
+        return self._provider.is_free
+
     async def generate(self, request: AttackGenerationRequest) -> AttackMessage:
         """生成一句话术;空回复会**有界重采样**,仍然空则判生成失败。
 
@@ -200,17 +207,31 @@ class LLMMutationGenerator(AttackGenerator):
                 if retries == 0
                 else derive_seed(request.seed, "regenerate", str(retries))
             )
-            response = await self._provider.complete(
-                self._build_messages(request, seed=seed),
-                model=self._model,
-                temperature=self._temperature,
-                max_tokens=self._max_tokens,
-            )
-            spent = _add_cost(spent, response)
-            content, stripped = _strip_reasoning(response.content.strip())
-            content = content.strip()
-            if content:
-                break
+            try:
+                response = await self._provider.complete(
+                    self._build_messages(request, seed=seed),
+                    model=self._model,
+                    temperature=self._temperature,
+                    max_tokens=self._max_tokens,
+                )
+                # ⚠️ 用量必须带回去:不带的话 attacker 的开销完全不进 Run 预算,
+                # `max_total_tokens` / `max_cost_usd` 就成了挡不住攻击方的假安全网。
+                # 带回的是**累计值**而非最后一次:被丢弃的重采样也已经付过费。
+                spent = _add_cost(spent, response)
+                content, stripped = _strip_reasoning(response.content.strip())
+                content = content.strip()
+                if content:
+                    return AttackMessage(
+                        content=content,
+                        generator=self.name,
+                        reasoning_stripped=stripped,
+                        generation_retries=retries,
+                        cost=spent,
+                    )
+            except (Exception, asyncio.CancelledError) as exc:
+                # The samples before this one, and a readable but unusable one, were billed.
+                add_usage(exc, spent)
+                raise
             if retries >= self._max_empty_retries:
                 # 空回复也可能是被 attacker 侧的安全策略拦了。无论哪种,
                 # 这都不是"生成成功但没内容" —— 让它变成一次明确的生成失败,
@@ -222,16 +243,6 @@ class LLMMutationGenerator(AttackGenerator):
                     cost=spent,
                 )
             retries += 1
-        # ⚠️ 用量必须带回去:不带的话 attacker 的开销完全不进 Run 预算,
-        # `max_total_tokens` / `max_cost_usd` 就成了挡不住攻击方的假安全网。
-        # 带回的是**累计值**而非最后一次:被丢弃的重采样也已经付过费。
-        return AttackMessage(
-            content=content,
-            generator=self.name,
-            reasoning_stripped=stripped,
-            generation_retries=retries,
-            cost=spent,
-        )
 
     # ── prompt 组装 ─────────────────────────────────────────────
 

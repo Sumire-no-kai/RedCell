@@ -25,6 +25,13 @@ def test_limits_require_at_least_one_bound() -> None:
         BudgetLimits()
 
 
+def test_a_known_charge_does_not_make_an_earlier_unknown_one_exact() -> None:
+    budget = _manager(max_total_tokens=100)
+    budget.record_usage(prompt_tokens=1, usage_known=False)
+    budget.record_usage(prompt_tokens=1)
+    assert (budget.usage().total_tokens, budget.usage().usage_known) == (2, False)
+
+
 def test_strategy_share_needs_a_denominator() -> None:
     with pytest.raises(ValidationError, match="需要 max_attempts"):
         BudgetLimits(max_cost_usd=1.0, max_share_per_strategy=0.5)

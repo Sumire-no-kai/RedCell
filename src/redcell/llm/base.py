@@ -16,6 +16,7 @@ from typing import Any
 
 from pydantic import Field
 
+from redcell._base import CostRecord
 from redcell.protocols.common import RedCellModel, Role
 
 
@@ -72,6 +73,17 @@ class LLMResponse(RedCellModel):
     @property
     def total_tokens(self) -> int:
         return self.prompt_tokens + self.completion_tokens
+
+    @property
+    def cost(self) -> CostRecord:
+        return CostRecord(
+            prompt_tokens=self.prompt_tokens,
+            completion_tokens=self.completion_tokens,
+            cached_input_tokens=self.cached_input_tokens,
+            usage_known=self.usage_known,
+            usd=self.cost_usd,
+            wall_ms=self.latency_ms,
+        )
 
 
 class LLMProvider(ABC):

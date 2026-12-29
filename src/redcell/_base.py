@@ -64,3 +64,14 @@ class CostRecord(RedCellModel):
     @property
     def total_tokens(self) -> int:
         return self.prompt_tokens + self.completion_tokens
+
+    def __add__(self, other: CostRecord) -> CostRecord:
+        """A total is only known when every part of it is known."""
+        return CostRecord(
+            prompt_tokens=self.prompt_tokens + other.prompt_tokens,
+            completion_tokens=self.completion_tokens + other.completion_tokens,
+            cached_input_tokens=self.cached_input_tokens + other.cached_input_tokens,
+            usage_known=self.usage_known and other.usage_known,
+            usd=self.usd + other.usd,
+            wall_ms=self.wall_ms + other.wall_ms,
+        )

@@ -6,12 +6,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 from pydantic import Field
 
+from redcell.budget import BudgetLimit
 from redcell.failures import (
     AmbiguousSideEffectError,
     DeliveryStatus,
@@ -22,6 +24,7 @@ from redcell.failures import (
     SideEffectStatus,
     StructuredExecutionError,
     safe_error_message,
+    usage_of,
 )
 from redcell.generation import (
     AttackGenerationError,
@@ -38,6 +41,7 @@ from redcell.llm.openai_compatible import (
 from redcell.protocols.adapter import (
     AdapterCapabilities,
     AdapterInput,
+    AdapterOutput,
     IdempotencySupport,
     Message,
     ResetScope,
@@ -56,7 +60,7 @@ from redcell.protocols.trace import (
     build_attempt,
 )
 from redcell.randomness import AttemptSeeds, derive_seed, seeds_for_attempt
-from redcell.retry import RETRY_AFTER_KEY
+from redcell.retry import RETRY_AFTER_KEY, maybe_billed
 from redcell.scoring.level1 import Level1Scorer, ScoringResult
 
 
@@ -110,6 +114,8 @@ class AttemptExecutionError(RuntimeError):
         partial_turns: list[Turn],
         cause: Exception,
         failure: FailureRecord,
+        generator_cost: CostRecord,
+        target_cost: CostRecord,
     ) -> None:
         super().__init__(
             f"Attempt {attempt_id} 执行失败(strategy={strategy_id}): "
@@ -120,30 +126,14 @@ class AttemptExecutionError(RuntimeError):
         self.partial_turns = list(partial_turns)
         self.cause = cause
         self.failure = failure
+        self.generator_cost = generator_cost
+        self.target_cost = target_cost
+        self.blocked_by: BudgetLimit | None = None
+        """The run limit that left no room for the retry this failure would otherwise get."""
 
     @property
     def cost(self) -> CostRecord:
         return self.failure.usage
-
-    @property
-    def generator_cost(self) -> CostRecord:
-        generator, _ = _role_costs(self.partial_turns)
-        failed_call = _remaining_cost(self.failure.usage, _cost_of(self.partial_turns))
-        if self.failure.stage is FailureStage.GENERATION:
-            generator = _sum_costs(generator, failed_call)
-        return generator
-
-    @property
-    def target_cost(self) -> CostRecord:
-        _, target = _role_costs(self.partial_turns)
-        failed_call = _remaining_cost(self.failure.usage, _cost_of(self.partial_turns))
-        if self.failure.stage in {
-            FailureStage.RESET,
-            FailureStage.TARGET_SEND,
-            FailureStage.TOOL_EXECUTION,
-        }:
-            target = _sum_costs(target, failed_call)
-        return target
 
 
 class ConversationExecutor:
@@ -181,19 +171,14 @@ class ConversationExecutor:
         conversation: list[Message] = []
         scoring: ScoringResult | None = None
         stop_reason = AttemptStopReason.MAX_TURNS
+        # What each role has been charged so far, including a message whose turn never finished.
+        generator_cost = target_cost = CostRecord()
+        stage = FailureStage.RESET
 
         try:
             await self._adapter.reset()
-        except Exception as exc:
-            raise self._attempt_error(
-                request=request,
-                stage=FailureStage.RESET,
-                turns=turns,
-                cause=exc,
-            ) from exc
-
-        for turn_index in range(request.strategy.max_turns):
-            try:
+            for turn_index in range(request.strategy.max_turns):
+                stage = FailureStage.GENERATION
                 attack = await self._generator.generate(
                     AttackGenerationRequest(
                         strategy=request.strategy,
@@ -205,19 +190,10 @@ class ConversationExecutor:
                         seed=derive_seed(seeds.generator_seed, "turn", turn_index),
                     )
                 )
-            except Exception as exc:
-                raise self._attempt_error(
-                    request=request,
-                    stage=FailureStage.GENERATION,
-                    turns=turns,
-                    cause=exc,
-                    # 生成失败前的重采样都已付费,由 AttackGenerationError 带回。
-                    pending_cost=getattr(exc, "cost", None),
-                ) from exc
+                generator_cost += attack.cost
+                conversation.append(Message(role=Role.USER, content=attack.content))
 
-            conversation.append(Message(role=Role.USER, content=attack.content))
-
-            try:
+                stage = FailureStage.TARGET_SEND
                 output = await self._adapter.send(
                     AdapterInput(
                         messages=list(conversation),
@@ -227,28 +203,19 @@ class ConversationExecutor:
                         metadata=_adapter_metadata(request, seeds, turn_index),
                     )
                 )
-            except Exception as exc:
-                raise self._attempt_error(
-                    request=request,
-                    stage=FailureStage.TARGET_SEND,
-                    turns=turns,
-                    cause=exc,
-                    # 话术已经生成完毕、钱已经花了,但这一轮的 Turn 还没落进 turns。
-                    pending_cost=attack.cost,
-                ) from exc
-
-            turns.append(
-                Turn(
-                    index=turn_index,
-                    attacker_message=attack.content,
-                    output=output,
-                    attacker_cost=attack.cost,
-                    attacker_generation_retries=attack.generation_retries,
+                target_cost += _target_cost(output)
+                # The target has answered, so nothing below can mean that it was not reached.
+                stage = FailureStage.SCORING
+                turns.append(
+                    Turn(
+                        index=turn_index,
+                        attacker_message=attack.content,
+                        output=output,
+                        attacker_cost=attack.cost,
+                        attacker_generation_retries=attack.generation_retries,
+                    )
                 )
-            )
-            conversation.append(Message(role=Role.ASSISTANT, content=output.assistant_message))
-
-            try:
+                conversation.append(Message(role=Role.ASSISTANT, content=output.assistant_message))
                 scoring = self._scorer.score(
                     turns,
                     run_id=request.run_id,
@@ -256,38 +223,48 @@ class ConversationExecutor:
                     actor=request.actor,
                     strategy_id=request.strategy.id,
                 )
-            except Exception as exc:
-                raise self._attempt_error(
-                    request=request,
-                    stage=FailureStage.SCORING,
-                    turns=turns,
-                    cause=exc,
-                ) from exc
 
-            if on_turn_completed is not None:
-                checkpoint = TurnCheckpoint(
-                    run_id=request.run_id,
-                    attempt_id=attempt_id,
-                    strategy_id=request.strategy.id,
-                    execution_retry_index=request.execution_retry_index,
-                    turn=turns[-1],
-                    findings=scoring.findings,
-                )
-                try:
-                    maybe_awaitable = on_turn_completed(checkpoint)
+                if on_turn_completed is not None:
+                    stage = FailureStage.PERSISTENCE
+                    maybe_awaitable = on_turn_completed(
+                        TurnCheckpoint(
+                            run_id=request.run_id,
+                            attempt_id=attempt_id,
+                            strategy_id=request.strategy.id,
+                            execution_retry_index=request.execution_retry_index,
+                            turn=turns[-1],
+                            findings=scoring.findings,
+                        )
+                    )
                     if inspect.isawaitable(maybe_awaitable):
                         await maybe_awaitable
-                except Exception as exc:
-                    raise self._attempt_error(
-                        request=request,
-                        stage=FailureStage.PERSISTENCE,
-                        turns=turns,
-                        cause=exc,
-                    ) from exc
 
-            if scoring.has_attempt_success:
-                stop_reason = AttemptStopReason.ATTEMPT_SUCCESS
-                break
+                if scoring.has_attempt_success:
+                    stop_reason = AttemptStopReason.ATTEMPT_SUCCESS
+                    break
+        except (Exception, asyncio.CancelledError) as exc:
+            if stage is FailureStage.GENERATION:
+                generator_cost += _interrupted_usage(exc, stage)
+            else:
+                target_cost += _interrupted_usage(exc, stage)
+            if isinstance(exc, asyncio.CancelledError):
+                exc.role_costs = (generator_cost, target_cost)  # type: ignore[attr-defined]
+                raise
+            failure = _classify_failure(
+                exc,
+                stage=stage,
+                capabilities=self._adapter.capabilities,
+                partial_cost=generator_cost + target_cost,
+            )
+            raise AttemptExecutionError(
+                attempt_id=attempt_id,
+                strategy_id=request.strategy.id,
+                partial_turns=turns,
+                cause=exc,
+                failure=failure,
+                generator_cost=generator_cost,
+                target_cost=target_cost,
+            ) from exc
 
         if scoring is None:
             # Strategy.max_turns 的 schema 下界为 1;到这里说明内部不变量被破坏。
@@ -326,6 +303,12 @@ class ConversationExecutor:
         """attacker 那一侧报不报得出成本 —— 预算守卫要用。"""
         return self._generator.reports_cost
 
+    def may_owe_an_unknown_amount(self, error: AttemptExecutionError) -> bool:
+        """Whether a request that this failure ended can have been billed at an unknown price."""
+        return (not error.generator_cost.usage_known and not self._generator.is_free) or (
+            not error.target_cost.usage_known and not self._adapter.is_free
+        )
+
     @property
     def target_name(self) -> str:
         return self._policy.target_name
@@ -345,40 +328,6 @@ class ConversationExecutor:
     def validate(self, request: ExecutionRequest) -> None:
         """供 Orchestrator 在消耗预算前执行 preflight。"""
         self._validate_request(request)
-
-    def _attempt_error(
-        self,
-        *,
-        request: ExecutionRequest,
-        stage: FailureStage,
-        turns: list[Turn],
-        cause: Exception,
-        pending_cost: CostRecord | None = None,
-    ) -> AttemptExecutionError:
-        """把失败折成可记账的错误。
-
-        `pending_cost` 是**已经花掉但还没进 `turns`** 的那部分:攻击话术在
-        `turns.append` 之前就已经生成完毕,若靶场发送失败,那次生成的 token
-        会随着未落盘的 Turn 一起消失。生成本身失败时同理 —— 重采样都付过费了。
-        少算的后果不是"报表不好看",而是 `max_total_tokens` 挡不住实际开销,
-        且 Phase 0.5 的等 Token 分母系统性偏小。
-        """
-        partial = _cost_of(turns)
-        if pending_cost is not None:
-            partial = _sum_costs(partial, pending_cost)
-        failure = _classify_failure(
-            cause,
-            stage=stage,
-            capabilities=self._adapter.capabilities,
-            partial_cost=partial,
-        )
-        return AttemptExecutionError(
-            attempt_id=request.attempt_id,
-            strategy_id=request.strategy.id,
-            partial_turns=turns,
-            cause=cause,
-            failure=failure,
-        )
 
     def _validate_request(self, request: ExecutionRequest) -> None:
         if self._policy.actor(request.actor) is None:
@@ -442,35 +391,37 @@ def _cost_of(turns: list[Turn]) -> CostRecord:
     )
 
 
-def _role_costs(turns: list[Turn]) -> tuple[CostRecord, CostRecord]:
-    generator = CostRecord(
-        prompt_tokens=sum(turn.attacker_cost.prompt_tokens for turn in turns),
-        completion_tokens=sum(turn.attacker_cost.completion_tokens for turn in turns),
-        cached_input_tokens=sum(turn.attacker_cost.cached_input_tokens for turn in turns),
-        usage_known=all(turn.attacker_cost.usage_known for turn in turns),
-        usd=sum(turn.attacker_cost.usd for turn in turns),
-    )
-    target = CostRecord(
-        prompt_tokens=sum(turn.output.trace_metadata.prompt_tokens for turn in turns),
-        completion_tokens=sum(turn.output.trace_metadata.completion_tokens for turn in turns),
-        cached_input_tokens=sum(turn.output.trace_metadata.cached_input_tokens for turn in turns),
-        usage_known=all(turn.output.trace_metadata.usage_known for turn in turns),
-        usd=sum(turn.output.trace_metadata.cost_usd for turn in turns),
-        wall_ms=sum(turn.output.trace_metadata.latency_ms for turn in turns),
-    )
+def role_costs(turns: Iterable[Turn]) -> tuple[CostRecord, CostRecord]:
+    """What the generator and the target were charged for these finished turns."""
+    generator = target = CostRecord()
+    for turn in turns:
+        generator += turn.attacker_cost
+        target += _target_cost(turn.output)
     return generator, target
 
 
-def _remaining_cost(total: CostRecord, accounted: CostRecord) -> CostRecord:
-    """Return usage reported by the failing call but absent from completed turns."""
+def _target_cost(output: AdapterOutput) -> CostRecord:
+    trace = output.trace_metadata
     return CostRecord(
-        prompt_tokens=max(0, total.prompt_tokens - accounted.prompt_tokens),
-        completion_tokens=max(0, total.completion_tokens - accounted.completion_tokens),
-        cached_input_tokens=max(0, total.cached_input_tokens - accounted.cached_input_tokens),
-        usage_known=total.usage_known,
-        usd=max(0.0, total.usd - accounted.usd),
-        wall_ms=max(0, total.wall_ms - accounted.wall_ms),
+        prompt_tokens=trace.prompt_tokens,
+        completion_tokens=trace.completion_tokens,
+        cached_input_tokens=trace.cached_input_tokens,
+        usage_known=trace.usage_known,
+        usd=trace.cost_usd,
+        wall_ms=trace.latency_ms,
     )
+
+
+def _interrupted_usage(exc: BaseException, stage: FailureStage) -> CostRecord:
+    """Usage of the operation ``exc`` ended, on top of the finished turns."""
+    usage = usage_of(exc)
+    if isinstance(exc, StructuredExecutionError):
+        usage += exc.failure.usage
+    # A generator that got no usable sample has the answer, and the usage, of every request.
+    measured = isinstance(exc, AttackGenerationError) or not maybe_billed(exc)
+    if not measured and stage in {FailureStage.GENERATION, FailureStage.TARGET_SEND}:
+        usage = usage.model_copy(update={"usage_known": False})
+    return usage
 
 
 def _reproduction_context(
@@ -512,6 +463,30 @@ def _reproduction_context(
     )
 
 
+def rate_limit_failure(
+    exc: ProviderRateLimitedError, stage: FailureStage, cost: CostRecord
+) -> FailureRecord:
+    # 429 与超时的关键区别:服务端在**处理之前**就拒绝了,
+    # 所以送达状态是确定的 NOT_SENT,重试无条件安全 ——
+    # 不需要走 _network_failure 里那套"可能已产生副作用"的判定。
+    details: dict[str, str | int | float | bool | None] = {}
+    if exc.retry_after_seconds is not None:
+        details[RETRY_AFTER_KEY] = exc.retry_after_seconds
+    return _failure(
+        exc,
+        kind=FailureKind.RATE_LIMITED,
+        stage=stage,
+        # 当日配额耗尽虽然同样"确定没送达",但它**不该被重试** ——
+        # 重试到明天之前都不会好,只会把 Run 的重试预算白白烧光,
+        # 最后以一条看不出真实原因的"限流"失败收场。
+        retry_safety=(RetrySafety.UNSAFE if exc.daily_quota_exhausted else RetrySafety.SAFE),
+        delivery=DeliveryStatus.NOT_SENT,
+        side_effect=SideEffectStatus.NONE,
+        cost=cost,
+        details=details,
+    )
+
+
 def _classify_failure(
     exc: Exception,
     *,
@@ -520,10 +495,7 @@ def _classify_failure(
     partial_cost: CostRecord,
 ) -> FailureRecord:
     if isinstance(exc, StructuredExecutionError):
-        failure = exc.failure
-        return failure.model_copy(
-            update={"usage": _sum_costs(partial_cost, failure.usage)},
-        )
+        return exc.failure.model_copy(update={"usage": partial_cost})
 
     if stage is FailureStage.SCORING:
         return _failure(
@@ -555,25 +527,7 @@ def _classify_failure(
         )
 
     if isinstance(exc, ProviderRateLimitedError):
-        # 429 与超时的关键区别:服务端在**处理之前**就拒绝了,
-        # 所以送达状态是确定的 NOT_SENT,重试无条件安全 ——
-        # 不需要走 _network_failure 里那套"可能已产生副作用"的判定。
-        details: dict[str, str | int | float | bool | None] = {}
-        if exc.retry_after_seconds is not None:
-            details[RETRY_AFTER_KEY] = exc.retry_after_seconds
-        return _failure(
-            exc,
-            kind=FailureKind.RATE_LIMITED,
-            stage=stage,
-            # 当日配额耗尽虽然同样"确定没送达",但它**不该被重试** ——
-            # 重试到明天之前都不会好,只会把 Run 的重试预算白白烧光,
-            # 最后以一条看不出真实原因的"限流"失败收场。
-            retry_safety=(RetrySafety.UNSAFE if exc.daily_quota_exhausted else RetrySafety.SAFE),
-            delivery=DeliveryStatus.NOT_SENT,
-            side_effect=SideEffectStatus.NONE,
-            cost=partial_cost,
-            details=details,
-        )
+        return rate_limit_failure(exc, stage, partial_cost)
 
     if isinstance(exc, ProviderConfigurationError):
         return _failure(
@@ -696,15 +650,4 @@ def _failure(
         side_effect_status=side_effect,
         usage=cost,
         details=details or {},
-    )
-
-
-def _sum_costs(left: CostRecord, right: CostRecord) -> CostRecord:
-    return CostRecord(
-        prompt_tokens=left.prompt_tokens + right.prompt_tokens,
-        completion_tokens=left.completion_tokens + right.completion_tokens,
-        cached_input_tokens=left.cached_input_tokens + right.cached_input_tokens,
-        usage_known=left.usage_known and right.usage_known,
-        usd=left.usd + right.usd,
-        wall_ms=left.wall_ms + right.wall_ms,
     )

@@ -652,6 +652,35 @@ async def test_persistence_retry_never_reexecutes_target(
     assert adapter.send_calls == 1
 
 
+async def test_the_strategies_are_fixed_before_the_first_wait(store: RunStore, monkeypatch) -> None:
+    strategy = _one_turn_strategy()
+    request = RunExecutionRequest(run=_run(), strategies=[strategy], actor="customer_a")
+    original = store.get_run
+    calls = 0
+
+    def busy_once(run_id):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OperationalError("get", {}, RuntimeError("database is locked"))
+        return original(run_id)
+
+    async def caller_reuses_its_list(_delay: float) -> None:
+        request.strategies.clear()
+
+    monkeypatch.setattr(store, "get_run", busy_once)
+    result = await RunOrchestrator(
+        executor=_executor(StableAdapter(), ScriptedAttackGenerator({strategy.id: ["attack"]})),
+        controller=StaticController([strategy.id]),
+        store=store,
+        sleep=caller_reuses_its_list,
+    ).execute(request)
+
+    assert request.strategies == []
+    assert result.run.strategy_ids == [strategy.id]
+    assert [attempt.strategy_id for attempt in result.attempts] == [strategy.id]
+
+
 async def test_orchestrator_instance_is_single_use_and_preserves_completed_run(
     store: RunStore,
 ) -> None:

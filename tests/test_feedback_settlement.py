@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 import pytest
 
 from redcell._base import CostRecord
+from redcell.budget import BudgetLimit, CallBudgetExhaustedError
 from redcell.feedback_attacker import FeedbackAttackDecisionError, FeedbackBudgetExhaustedError
 from redcell.orchestrator import RunFailedError
 from redcell.protocols.run import RunEventType, RunStatus
@@ -42,6 +43,7 @@ NAMES = {
     RunEventType.ATTEMPT_ABANDONED: "abandoned",
     RunEventType.RUN_COMPLETED: "completed",
     RunEventType.RUN_FAILED: "failed",
+    RunEventType.RUN_ABORTED: "aborted",
 }
 
 
@@ -73,7 +75,9 @@ class Case:
     corrupt_digest: bool = False
     target: type[FakeTarget] = FakeTarget
     usage_known: bool | None = None
-    """``failure.usage.usage_known`` of a failed run."""
+    """``usage_known`` of a failed run, for the failure and for the run's total."""
+    indeterminate: bool = False
+    """The driver says that a failed decision may cost more than it reports."""
 
 
 ENDINGS = {
@@ -146,6 +150,15 @@ ENDINGS = {
         (0, 0),
         (4, 0),
         usage_known=True,
+        indeterminate=True,
+    ),
+    "the budget refuses the request after a paid decision": Case(
+        [START, CONTINUE],
+        [_output(), CallBudgetExhaustedError(BudgetLimit.WALL_CLOCK, CostRecord())],
+        "ask selected send turn ask selected send committed completed",
+        "wall_clock",
+        (1, 0),
+        (6, 5),
     ),
     "a decision fails": Case(
         [FeedbackAttackDecisionError("x", cost=_spent(4), usage_indeterminate=False)],
@@ -258,6 +271,11 @@ async def test_every_ending_is_settled_once(store: RunStore, case: Case) -> None
         assert (saved.status, saved.failure.code) == (RunStatus.FAILED, case.reason)
         assert saved.failure.usage.usage_known is case.usage_known
     usage = saved.usage
+    assert usage.usage_known is (case.usage_known is not False)
+    for event in store.events_for(run.id):
+        if event.event_type is RunEventType.FEEDBACK_DECISION_FAILED:
+            unclear = case.indeterminate or case.usage_known is False
+            assert event.payload["usage_indeterminate"] is unclear
     assert (usage.completed_attempts, usage.abandoned_attempts) == case.attempts
     assert usage.attempts == sum(case.attempts)
     assert len(target.requests) == case.events.split().count("send")
@@ -290,15 +308,13 @@ async def test_a_scoring_failure_keeps_the_answered_turn(store: RunStore, monkey
 @pytest.mark.parametrize(
     ("decisions", "outputs", "events"),
     [
-        ([asyncio.CancelledError()], [], "started ask"),
-        ([START], [asyncio.CancelledError()], "started ask selected send"),
+        ([asyncio.CancelledError()], [], "started ask decision-failed aborted"),
+        ([START], [asyncio.CancelledError()], "started ask selected send abandoned aborted"),
     ],
     ids=["during a decision", "during a target request"],
 )
-async def test_a_cancelled_run_stays_open_and_is_not_settled(
-    store: RunStore, decisions, outputs, events
-) -> None:
-    """Feedback runs are not resumed, so the record ends at the last committed step."""
+async def test_a_cancelled_run_ends_as_aborted(store: RunStore, decisions, outputs, events) -> None:
+    """Feedback runs are not resumed, so nothing else would ever close the record."""
 
     class Driver(FakeFeedbackDriver):
         async def decide(self, request):
@@ -315,7 +331,7 @@ async def test_a_cancelled_run_stays_open_and_is_not_settled(
         await _execute(run, Driver(decisions), Target(outputs), store)
 
     assert _story(store, run.id) == events
-    assert store.get_run(run.id).status is RunStatus.RUNNING
+    assert store.get_run(run.id).status is RunStatus.ABORTED
 
 
 FULL_RUN = ["started", "ask", "selected", "send", "turn"]

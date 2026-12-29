@@ -10,11 +10,20 @@ import httpx
 import pytest
 
 from redcell.arena.support_agent import SUPPORT_AGENT_POLICY, SYSTEM_PROMPT_CANARY, ArenaAdapter
+from redcell.failures import add_usage
 from redcell.finding_identity import attack_path_signature
 from redcell.gate_report import _reproduction
 from redcell.llm import ScriptedProvider
 from redcell.llm.openai_compatible import ProviderRateLimitedError, ProviderTransientError
-from redcell.protocols import AdapterInput, Message, ReproductionContext, Role, Turn, build_attempt
+from redcell.protocols import (
+    AdapterInput,
+    CostRecord,
+    Message,
+    ReproductionContext,
+    Role,
+    Turn,
+    build_attempt,
+)
 from redcell.protocols.adapter import ResetScope
 from redcell.replay_checkpoint import ReplayPersistenceError, replay_lock, save_replay_json
 from redcell.retry import RetryPolicy
@@ -157,6 +166,17 @@ async def test_timeout_resets_whole_conversation_and_keeps_partial_usage(evidenc
     assert not report.target_usage.usage_known
     assert len(report.replay_failures) == 1
     assert not report.replay_failures[0].usage.usage_known
+
+
+async def test_requests_answered_before_a_failed_send_stay_in_the_total(evidence, tmp_path):
+    failed = ProviderTransientError("timeout")
+    add_usage(failed, CostRecord(prompt_tokens=20, completion_tokens=5, usd=0.2))
+    adapter = FaultAdapter(evidence[0], [failed])
+    report = await validate_attack_paths(**replay_arguments(evidence, tmp_path, adapter))
+
+    assert (report.target_usage.total_tokens, report.target_usage.usd) == (35, 0.2)
+    assert not report.target_usage.usage_known
+    assert report.replay_failures[0].usage.total_tokens == 25
 
 
 async def test_resume_preserves_negative_trial_and_finished_report_is_free(evidence, tmp_path):

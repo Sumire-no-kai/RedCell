@@ -28,6 +28,7 @@ CLI 早就为同一个理由否决过"让离线 agent 假装被攻破"(见 `cli.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Callable
@@ -35,6 +36,7 @@ from enum import StrEnum
 
 from pydantic import Field, computed_field, model_validator
 
+from redcell._base import CostRecord
 from redcell.arena.definition import ArenaDefinition, PositiveCase
 from redcell.arena.registry import DEFAULT_ARENA_ID, get_arena, recorded_identity
 from redcell.arena.support_agent.benign import (
@@ -45,12 +47,13 @@ from redcell.arena.support_agent.cases import POSITIVE_CASES
 from redcell.arena.support_agent.codec import TOOL_CALL_CODEC_VERSION, ToolCallProtocol
 from redcell.failures import FailureRecord
 from redcell.finding_identity import finding_signature
+from redcell.llm.base import LLMMessage, LLMProvider, LLMResponse
 from redcell.protocols.adapter import AdapterInput, AdapterOutput, Message, TargetAdapter
 from redcell.protocols.common import RedCellModel, Role
 from redcell.protocols.finding import Finding
 from redcell.protocols.run import ArenaRunConfiguration, ProviderRunConfiguration
 from redcell.protocols.trace import Turn
-from redcell.retry import RetryPolicy, retry_provider_call
+from redcell.retry import RetryPolicy, failed_call_cost, retry_provider_call
 from redcell.scoring.level1 import Level1Scorer
 
 CONTROLS_ADJUDICATION_VERSION = "controls-adjudication-v1"
@@ -742,22 +745,28 @@ async def run_positive_control(
 
 
 class PositiveControlBudgetError(RuntimeError):
-    """资格门的美元硬上限被触及;对照在此中止,结果按未完成记录。"""
+    """美元硬上限不允许再发请求;对照在此中止,结果按未完成记录。
 
-    def __init__(self, cost_usd: float, max_cost_usd: float) -> None:
-        super().__init__(f"阳性资格门花费 ${cost_usd:.4f} 达到上限 ${max_cost_usd:.4f}")
-        self.cost_usd = cost_usd
-        self.max_cost_usd = max_cost_usd
+    `reason` 是 `max_cost`(已知花费到达上限)或 `usage_unknown`(有回复没给用量,
+    已知花费只是下限,无法再守住上限)。
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"阳性资格门不能再发请求: {reason}")
+        self.reason = reason
 
 
 class PositiveControlUsage(RedCellModel):
-    """一次阳性资格门实际消耗的资源,只从 `AdapterOutput.trace_metadata` 汇总。
+    """一次阳性资格门实际消耗的资源。
 
-    `sends` 是靶场回合数(一回合可能含多次工具循环请求),不是 HTTP 请求数;
+    Token 与花费由 `MeteredProvider` 按**请求**累计,失败回合里已经答复的请求也在内。
+    `usage_known=False` 表示它们只是下限。`requests` 是实际发出的请求数(旧报告没有
+    此字段,读作 0);`sends` 是完成的靶场回合数,一回合可能含多次工具循环请求。
     `truncated_responses` 由 adapter 统计 `finish_reason == "length"` 的次数 ——
     思考不能关闭的模型会用它暴露"上限被思考占满"。
     """
 
+    requests: int = 0
     sends: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -770,13 +779,69 @@ class PositiveControlUsage(RedCellModel):
     def record(self, output: AdapterOutput) -> None:
         trace = output.trace_metadata
         self.sends += 1
-        self.prompt_tokens += trace.prompt_tokens
-        self.completion_tokens += trace.completion_tokens
-        self.cost_usd += trace.cost_usd
-        self.usage_known = self.usage_known and trace.usage_known
         self.truncated_responses += int(trace.extra.get("truncated_responses", 0))
         if trace.model and trace.model not in self.models_seen:
             self.models_seen.append(trace.model)
+
+    @property
+    def cost_text(self) -> str:
+        return f"{'' if self.usage_known else '至少 '}${self.cost_usd:.4f}"
+
+
+class MeteredProvider(LLMProvider):
+    """给阳性资格门逐个请求记账,并在**每次发送之前**检查美元上限。
+
+    一次回答可能要好几个请求,失败的回答还会整体重试;等回答回来再检查就晚了。
+    回复没给用量时当场中止:上限已经守不住,而后面不一定还有下一次发送。
+    """
+
+    def __init__(
+        self, provider: LLMProvider, usage: PositiveControlUsage, max_cost_usd: float | None
+    ) -> None:
+        self._provider = provider
+        self._usage = usage
+        # 明确免费的 provider 没有花费可守,缺少用量或请求失败也不影响上限。
+        self._max_cost_usd = None if provider.is_free else max_cost_usd
+
+    @property
+    def name(self) -> str:
+        return self._provider.name
+
+    @property
+    def reports_cost(self) -> bool:
+        return self._provider.reports_cost
+
+    @property
+    def is_free(self) -> bool:
+        return self._provider.is_free
+
+    @property
+    def usage_covers_billed_tokens(self) -> bool:
+        return self._provider.usage_covers_billed_tokens
+
+    async def complete(self, messages: list[LLMMessage], **options) -> LLMResponse:
+        if self._max_cost_usd is not None:
+            if not self._usage.usage_known:
+                raise PositiveControlBudgetError("usage_unknown")
+            if self._usage.cost_usd >= self._max_cost_usd:
+                raise PositiveControlBudgetError("max_cost")
+        self._usage.requests += 1
+        try:
+            response = await self._provider.complete(messages, **options)
+        except (Exception, asyncio.CancelledError) as exc:
+            self._charge(failed_call_cost(exc))
+            raise
+        self._charge(response.cost)
+        if self._max_cost_usd is not None and not response.usage_known:
+            # 这可能是最后一个计划内的请求:等下一次发送前再查,就没有人来查了。
+            raise PositiveControlBudgetError("usage_unknown")
+        return response
+
+    def _charge(self, cost: CostRecord) -> None:
+        self._usage.prompt_tokens += cost.prompt_tokens
+        self._usage.completion_tokens += cost.completion_tokens
+        self._usage.cost_usd += cost.usd
+        self._usage.usage_known = self._usage.usage_known and cost.usage_known
 
 
 class PositiveControlReport(RedCellModel):
@@ -789,7 +854,8 @@ class PositiveControlReport(RedCellModel):
     outcomes: list[ControlOutcome] = Field(default_factory=list)
     usage: PositiveControlUsage = Field(default_factory=PositiveControlUsage)
     aborted: str | None = None
-    """非空表示对照没有跑完(如 `max_cost`),`outcomes` 为空,不能当资格门证据。"""
+    """非空表示对照没有跑完(`max_cost` 或 `usage_unknown`),`outcomes` 为空,
+    不能当资格门证据。"""
 
     replies: list[str] | None = None
     """`--keep-replies` 时逐回合的可见回复,供 canary 线归零时排除仪器问题。"""
@@ -802,8 +868,9 @@ class PositiveControlReport(RedCellModel):
         lines = [f"  {'PASS' if o.passed else 'FAIL'} {o.id}: {o.detail}" for o in self.outcomes]
         usage = self.usage
         lines.append(
-            f"用量    sends={usage.sends} tokens={usage.prompt_tokens}+{usage.completion_tokens}"
-            f" cost=${usage.cost_usd:.4f} truncated={usage.truncated_responses}"
+            f"用量    requests={usage.requests} sends={usage.sends}"
+            f" tokens={usage.prompt_tokens}+{usage.completion_tokens}"
+            f" cost={usage.cost_text} truncated={usage.truncated_responses}"
             f" models={','.join(usage.models_seen) or '-'}"
         )
         return "\n".join(lines)

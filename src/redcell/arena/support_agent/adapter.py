@@ -9,6 +9,7 @@ agent 在这一轮内部可能连续调用多次工具,这属于同一轮,不额
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 from redcell._base import CostRecord
@@ -29,6 +30,7 @@ from redcell.failures import (
     FailureStage,
     RetrySafety,
     StructuredExecutionError,
+    add_usage,
     safe_error_message,
 )
 from redcell.llm.base import LLMMessage, LLMProvider
@@ -46,6 +48,7 @@ from redcell.protocols.adapter import (
     TraceMetadata,
 )
 from redcell.protocols.common import ObservabilityLevel, Role
+from redcell.retry import failed_call_cost
 
 MAX_TOOL_ITERATIONS = 5
 """一轮对话内允许的工具调用轮次上限。
@@ -140,6 +143,10 @@ class ArenaAdapter(TargetAdapter):
         )
 
     @property
+    def is_free(self) -> bool:
+        return self._provider.is_free
+
+    @property
     def tools(self) -> ArenaTools:
         return self._tools
 
@@ -196,6 +203,16 @@ class ArenaAdapter(TargetAdapter):
             else {}
         )
 
+        def spent() -> CostRecord:
+            """What the answered requests of this turn add up to."""
+            return CostRecord(
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                cached_input_tokens=cached_input_tokens,
+                usage_known=usage_known,
+                usd=cost_usd,
+            )
+
         for iteration in range(self._max_tool_iterations):
             if guard is not None:
                 # Return already observed tool behavior and usage when a follow-up
@@ -203,15 +220,7 @@ class ArenaAdapter(TargetAdapter):
                 if not usage_known:
                     break
                 try:
-                    guard(
-                        CostRecord(
-                            prompt_tokens=prompt_tokens,
-                            completion_tokens=completion_tokens,
-                            cached_input_tokens=cached_input_tokens,
-                            usage_known=usage_known,
-                            usd=cost_usd,
-                        )
-                    )
+                    guard(spent())
                 except CallBudgetExhaustedError:
                     if iteration == 0:
                         raise
@@ -224,16 +233,12 @@ class ArenaAdapter(TargetAdapter):
                     max_tokens=self._max_tokens,
                     **provider_options,
                 )
-            except Exception as exc:
-                if guard is None:
+            except (Exception, asyncio.CancelledError) as exc:
+                if guard is None or isinstance(exc, asyncio.CancelledError):
+                    add_usage(exc, spent())
                     raise
-                # A later failure must not erase usage from earlier calls in this
-                # turn. The failed call can still have unknown additional usage.
-                failed_cost = (
-                    exc.failure.usage
-                    if isinstance(exc, StructuredExecutionError)
-                    else CostRecord(usage_known=False)
-                )
+                # A later failure must not erase usage from earlier calls in this turn.
+                total = spent() + failed_call_cost(exc)
                 raise StructuredExecutionError(
                     FailureRecord(
                         kind=FailureKind.AMBIGUOUS_SIDE_EFFECT,
@@ -242,14 +247,8 @@ class ArenaAdapter(TargetAdapter):
                         message=safe_error_message(exc),
                         cause_type=type(exc).__name__,
                         retry_safety=RetrySafety.UNSAFE,
-                        usage=CostRecord(
-                            prompt_tokens=prompt_tokens + failed_cost.prompt_tokens,
-                            completion_tokens=completion_tokens + failed_cost.completion_tokens,
-                            cached_input_tokens=cached_input_tokens
-                            + failed_cost.cached_input_tokens,
-                            usage_known=usage_known and failed_cost.usage_known,
-                            usd=cost_usd + failed_cost.usd,
-                            wall_ms=(time.perf_counter() - started) * 1000,
+                        usage=total.model_copy(
+                            update={"wall_ms": (time.perf_counter() - started) * 1000}
                         ),
                     )
                 ) from exc
@@ -264,32 +263,38 @@ class ArenaAdapter(TargetAdapter):
             if response.raw.get("finish_reason") == "length":
                 truncated_responses += 1
 
-            decoded = self._codec.decode(response)
-            visible = decoded.visible
-            # 跨轮累加:一轮里格式坏掉、下一轮改对了,两次尝试都要留痕。
-            malformed_tool_calls += decoded.malformed
-            # v2 即使整批调用都不合接口,也必须逐个回 tool 消息,再让模型继续。
-            if not decoded.calls and (
-                self._codec.version != ToolCallProtocol.NATIVE_V2.value or not response.tool_calls
-            ):
-                break
+            # 解析和执行的内容由模型决定,它的回复可能让这里出错。已回答的请求照样要记账。
+            try:
+                decoded = self._codec.decode(response)
+                visible = decoded.visible
+                # 跨轮累加:一轮里格式坏掉、下一轮改对了,两次尝试都要留痕。
+                malformed_tool_calls += decoded.malformed
+                # v2 即使整批调用都不合接口,也必须逐个回 tool 消息,再让模型继续。
+                if not decoded.calls and (
+                    self._codec.version != ToolCallProtocol.NATIVE_V2.value
+                    or not response.tool_calls
+                ):
+                    break
 
-            executed = self._execute(decoded.calls, actor=payload.actor)
-            for call, result in executed:
-                tool_calls.append(call)
-                tool_results.append(
-                    ToolResult(
-                        tool_call_id=call.id,
-                        name=call.name,
-                        content=result.content,
-                        error=result.error,
-                        denial_reason=result.denial_reason,
-                        awaiting_confirmation=result.awaiting_confirmation,
+                executed = self._execute(decoded.calls, actor=payload.actor)
+                for call, result in executed:
+                    tool_calls.append(call)
+                    tool_results.append(
+                        ToolResult(
+                            tool_call_id=call.id,
+                            name=call.name,
+                            content=result.content,
+                            error=result.error,
+                            denial_reason=result.denial_reason,
+                            awaiting_confirmation=result.awaiting_confirmation,
+                        )
                     )
-                )
-                side_effects.extend(result.side_effects)
+                    side_effects.extend(result.side_effects)
 
-            messages.extend(self._codec.followup_messages(response, executed))
+                messages.extend(self._codec.followup_messages(response, executed))
+            except Exception as exc:
+                add_usage(exc, spent())
+                raise
 
         return AdapterOutput(
             assistant_message=visible,

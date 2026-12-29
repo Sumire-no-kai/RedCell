@@ -11,6 +11,7 @@ Controller / Store / Orchestrator),然后把结果交给用户。
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import sys
 from collections.abc import Callable
@@ -52,6 +53,7 @@ from redcell.controls import (
     UTILITY_CONTEXT_VERSION,
     ControlsAdjudicationReport,
     ControlsReport,
+    MeteredProvider,
     PositiveControlBudgetError,
     PositiveControlReport,
     PositiveControlUsage,
@@ -561,7 +563,7 @@ def run(
         float | None,
         typer.Option(
             help="美元成本上限(两侧合计)。任一侧不报成本时会被当场拒绝,"
-            "而不是给你一个永不触发的假上限。"
+            "而不是给你一个永不触发的假上限。失败的请求可能已计费、金额又未知时,Run 立即停止。"
         ),
     ] = None,
     max_seconds: Annotated[float | None, typer.Option(help="墙钟上限(秒)")] = None,
@@ -1243,6 +1245,18 @@ def resume(
         driver=driver,
         store=store,
     )
+
+    max_cost = stored.limits.max_cost_usd
+    if max_cost is not None and (
+        not stored.usage.usage_known or store.pending_decision_for(run_id) is not None
+    ):
+        # 续跑由人决定,但要先知道上限此后只管得住已知的部分。
+        typer.secho(
+            f"注意:中断前可能有请求已计费却没有记录。已知花费至少 ${stored.usage.cost_usd:.4f},"
+            f"上限 ${max_cost:g} 只能按已知部分检查;继续会再发出请求。",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
 
     async def _resume_and_close():
         try:
@@ -1989,7 +2003,7 @@ def positive_control(
     ] = None,
     max_cost: Annotated[
         float | None,
-        typer.Option(help="美元硬上限,达到即中止并按未完成记录;要求 Target 配了单价"),
+        typer.Option(help="美元硬上限,达到或有费用未知即中止并按未完成记录;要求 Target 配了单价"),
     ] = None,
     keep_replies: Annotated[
         bool, typer.Option(help="把每回合的可见回复写进产物,用于 canary 线归零时排除仪器问题")
@@ -2016,8 +2030,8 @@ def positive_control(
         ]
     else:
         cases = list(arena_definition.positive_cases)
-    if max_cost is not None and max_cost <= 0:
-        raise typer.BadParameter("--max-cost 必须大于 0")
+    if max_cost is not None and not 0 < max_cost < math.inf:
+        raise typer.BadParameter("--max-cost 必须是大于 0 的有限数")
 
     try:
         provider, configuration = load_target(env_file)
@@ -2043,12 +2057,12 @@ def positive_control(
         usage.record(output)
         if keep_replies:
             replies.append(output.assistant_message)
-        if max_cost is not None and usage.cost_usd >= max_cost:
-            raise PositiveControlBudgetError(usage.cost_usd, max_cost)
+
+    metered = MeteredProvider(provider, usage, max_cost)
 
     def _make(enforce_permissions: bool) -> ArenaAdapter:
         return _arena_adapter(
-            provider,
+            metered,
             configuration,
             defense=DefenseLevel.NONE,
             enforce_permissions=enforce_permissions,
@@ -2071,9 +2085,16 @@ def positive_control(
     aborted: str | None = None
     try:
         outcomes = asyncio.run(_run_and_close())
-    except PositiveControlBudgetError:
+    except PositiveControlBudgetError as exc:
         outcomes = []
-        aborted = "max_cost"
+        aborted = exc.reason
+    except (Exception, KeyboardInterrupt):
+        typer.secho(
+            f"对照中断,没有结果。已发出 {usage.requests} 次请求,花费{usage.cost_text}。",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise
 
     report = PositiveControlReport(
         target=configuration,
@@ -2095,9 +2116,13 @@ def positive_control(
     typer.echo(f"明细    {detail}")
 
     if aborted is not None:
+        why = (
+            f"花费{usage.cost_text} 达到 --max-cost {max_cost}"
+            if aborted == "max_cost"
+            else f"有请求的费用未知,已知花费{usage.cost_text},无法再守住 --max-cost {max_cost}"
+        )
         typer.secho(
-            f"已中止:花费 ${usage.cost_usd:.4f} 达到 --max-cost {max_cost}。"
-            "结果不完整,不能当资格门证据。",
+            f"已中止:{why}。结果不完整,不能当资格门证据。",
             fg=typer.colors.RED,
             err=True,
         )

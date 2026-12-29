@@ -21,6 +21,7 @@ import asyncio
 import re
 import ssl
 import time
+from contextlib import suppress
 from ipaddress import ip_address
 from typing import Any, Literal
 
@@ -28,6 +29,8 @@ import httpx
 import structlog
 from pydantic import Field
 
+from redcell._base import CostRecord
+from redcell.failures import add_usage
 from redcell.llm.base import (
     LLMMessage,
     LLMProvider,
@@ -40,6 +43,9 @@ from redcell.protocols.run import ProviderExtraBody, UsageAccountingMode
 from redcell.shared_rate_limit import SQLiteRateLimiter
 
 _log = structlog.get_logger(__name__)
+
+# HTTPX raises these while it is still getting a connection.
+_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
 class TokenPricing(RedCellModel):
@@ -80,11 +86,19 @@ class ProviderTransientError(RuntimeError):
 
     对应 `FailureKind.NETWORK_TRANSIENT`。**送达状态未知** ——
     请求可能已被处理,所以在不支持幂等键的目标上重试并不安全。
+    例外是连接根本没有建立:`request_sent` 为假,请求没有发出,也就不可能计费。
     """
 
-    def __init__(self, message: str, *, retry_after_seconds: float | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        retry_after_seconds: float | None = None,
+        request_sent: bool = True,
+    ) -> None:
         super().__init__(message)
         self.retry_after_seconds = retry_after_seconds
+        self.request_sent = request_sent
 
 
 class ProviderRateLimitedError(ProviderTransientError):
@@ -334,14 +348,21 @@ class OpenAICompatibleProvider(LLMProvider):
     async def _complete_with_shared_limiter(self, payload: dict[str, Any]) -> LLMResponse:
         """Publish a 429 to sibling processes before this request releases its lease."""
         assert self._shared_limiter is not None
-        async with self._shared_limiter.hold():
-            try:
-                response = await self._timed_post(payload)
-            except ProviderRateLimitedError as exc:
-                await self._shared_limiter.record_rate_limit(exc.retry_after_seconds)
-                raise
-            await self._shared_limiter.record_success()
-            return response
+        response: LLMResponse | None = None
+        try:
+            async with self._shared_limiter.hold():
+                try:
+                    response = await self._timed_post(payload)
+                except ProviderRateLimitedError as exc:
+                    await self._shared_limiter.record_rate_limit(exc.retry_after_seconds)
+                    raise
+                await self._shared_limiter.record_success()
+                return response
+        except (Exception, asyncio.CancelledError) as exc:
+            if response is not None:
+                # Only the bookkeeping after a paid reply failed.
+                add_usage(exc, response.cost)
+            raise
 
     async def _timed_post(self, payload: dict[str, Any]) -> LLMResponse:
         await self._await_throttle()
@@ -393,7 +414,10 @@ class OpenAICompatibleProvider(LLMProvider):
             )
         except httpx.HTTPError as exc:
             reason = "请求超时" if isinstance(exc, httpx.TimeoutException) else "连接失败"
-            failure = ProviderTransientError(f"{self._name} {reason}({_error_types(exc)})")
+            failure = ProviderTransientError(
+                f"{self._name} {reason}({_error_types(exc)})",
+                request_sent=not isinstance(exc, _NOT_SENT),
+            )
         # 在 except 之外抛出,异常链里才不会留下 httpx 的原始异常:它的消息可能引用
         # 地址、对方的回复,甚至整条 Authorization 头(h11 报非法请求头时就是如此)。
         if failure is not None:
@@ -502,6 +526,34 @@ class OpenAICompatibleProvider(LLMProvider):
         )
 
     def _to_response(self, data: dict[str, Any], latency_ms: float) -> LLMResponse:
+        try:
+            content, tool_calls = self._read_message(data)
+        except ProviderProtocolError as exc:
+            # The reply cannot be used, but the usage it reports is what it cost at least.
+            with suppress(ProviderProtocolError):
+                add_usage(exc, self._read_usage(data)[0])
+            raise
+        cost, accounting = self._read_usage(data)
+        return LLMResponse(
+            content=content,
+            tool_calls=tool_calls,
+            # 用**服务端回传的** model 串;它与请求串不一致就是模型漂移的证据。
+            model=str(data.get("model") or self._model),
+            prompt_tokens=cost.prompt_tokens,
+            completion_tokens=cost.completion_tokens,
+            cached_input_tokens=cost.cached_input_tokens,
+            usage_known=cost.usage_known,
+            latency_ms=latency_ms,
+            cost_usd=cost.usd,
+            raw={
+                "provider": self._name,
+                "finish_reason": data["choices"][0].get("finish_reason"),
+                "reported_model": data.get("model") if isinstance(data.get("model"), str) else None,
+                **accounting,
+            },
+        )
+
+    def _read_message(self, data: dict[str, Any]) -> tuple[str, list[LLMToolCall]]:
         choices = data.get("choices")
         if not isinstance(choices, list) or not choices:
             hint = ",对方返回的是 error" if "error" in data else ""
@@ -519,8 +571,10 @@ class OpenAICompatibleProvider(LLMProvider):
             raise ProviderProtocolError(
                 f"{self._name} 的 message.content 不是字符串:{type(content).__name__}"
             )
-        tool_calls = _native_tool_calls(message, provider=self._name)
+        return content, _native_tool_calls(message, provider=self._name)
 
+    def _read_usage(self, data: dict[str, Any]) -> tuple[CostRecord, dict[str, Any]]:
+        """What the reply says it cost, and how that was worked out for the record."""
         usage_value = data.get("usage")
         usage = usage_value if isinstance(usage_value, dict) else {}
         usage_known = _is_token_count(usage.get("prompt_tokens")) and _is_token_count(
@@ -555,10 +609,7 @@ class OpenAICompatibleProvider(LLMProvider):
         )
         cached_input_tokens = min(_as_int(prompt_details.get("cached_tokens")), prompt_tokens)
 
-        raw: dict[str, Any] = {
-            "provider": self._name,
-            "finish_reason": choices[0].get("finish_reason"),
-            "reported_model": data.get("model") if isinstance(data.get("model"), str) else None,
+        accounting: dict[str, Any] = {
             "usage": usage,
             "usage_accounting": {
                 "mode": self._usage_accounting_mode.value,
@@ -577,21 +628,15 @@ class OpenAICompatibleProvider(LLMProvider):
         if self._pricing is not None:
             cost = self._pricing.cost_for(prompt_tokens, completion_tokens, cached_input_tokens)
             # 把单价一起留档:厂商调价后,只有这条记录能说明当时算的是哪一档。
-            raw["pricing"] = self._pricing.model_dump()
-
-        return LLMResponse(
-            content=content,
-            tool_calls=tool_calls,
-            # 用**服务端回传的** model 串;它与请求串不一致就是模型漂移的证据。
-            model=str(data.get("model") or self._model),
+            accounting["pricing"] = self._pricing.model_dump()
+        record = CostRecord(
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             cached_input_tokens=cached_input_tokens,
             usage_known=usage_known,
-            latency_ms=latency_ms,
-            cost_usd=cost,
-            raw=raw,
+            usd=cost,
         )
+        return record, accounting
 
 
 def _message_payload(message: LLMMessage) -> dict[str, Any]:
@@ -726,6 +771,11 @@ def _retry_after(response: httpx.Response) -> float | None:
     return seconds if seconds >= 0 else None
 
 
+# Far above any real request. A price for a much larger count is infinite, and a stored record
+# with an infinite amount cannot be read back.
+_MAX_TOKEN_COUNT = 2**53
+
+
 def _is_token_count(value: Any) -> bool:
     """远端回传的 token 计数是否可信。
 
@@ -735,7 +785,7 @@ def _is_token_count(value: Any) -> bool:
     而 `usage_known` 正是 Token 预算与 Gate 证据赖以成立的那个标志位。
     Provider 在信任边界之外,畸形回包必须当作未知而不是当作 1。
     """
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MAX_TOKEN_COUNT
 
 
 def _as_int(value: Any) -> int:

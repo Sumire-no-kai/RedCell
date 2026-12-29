@@ -115,6 +115,10 @@ class ReportData(RedCellModel):
     @property
     def estimated_cost_known(self) -> bool:
         """Unknown price is never rendered as a confirmed zero-dollar bill."""
+        return self.prices_known and self.run.usage.usage_known
+
+    @property
+    def prices_known(self) -> bool:
         conditions = self.run.experiment_conditions
         if conditions is None:
             return False

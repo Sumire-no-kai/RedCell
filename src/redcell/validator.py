@@ -18,6 +18,7 @@ from redcell.failures import (
     FailureStage,
     RetrySafety,
     safe_error_message,
+    usage_of,
 )
 from redcell.finding_identity import attack_path_signature
 from redcell.gate_evidence import parse_evidence
@@ -171,11 +172,13 @@ async def validate_attack_paths(
             kind = FailureKind.RATE_LIMITED if rate_limited else FailureKind.NETWORK_TRANSIENT
             if not transient or quota_exhausted:
                 kind = FailureKind.INTERNAL
-            # An adapter turn may have made several successful HTTP calls before failing.
-            # Even a final 429 does not establish zero usage for that whole turn.
+            # An adapter turn may have made several successful HTTP calls before failing. Their
+            # usage comes with the error. The turn as a whole still counts as unmeasured.
             unknown = state.request_pending
+            usage = usage_of(exc) if unknown else CostRecord()
             if unknown:
-                state.target_usage = _sum_costs(state.target_usage, CostRecord(usage_known=False))
+                usage = usage.model_copy(update={"usage_known": False})
+                state.target_usage += usage
             state.failures.append(
                 FailureRecord(
                     kind=kind,
@@ -188,7 +191,7 @@ async def validate_attack_paths(
                         if transient and can_reset and not quota_exhausted
                         else RetrySafety.UNSAFE
                     ),
-                    usage=CostRecord(usage_known=not unknown),
+                    usage=usage,
                     details={
                         "trial_index": len(state.completed),
                         "run_id": plan[len(state.completed)][0][0],
@@ -279,7 +282,7 @@ async def _replay(
         persist()
         output = await adapter.send(AdapterInput(messages=list(conversation), actor=attempt.actor))
         metadata = output.trace_metadata
-        usage = CostRecord(
+        state.target_usage += CostRecord(
             prompt_tokens=metadata.prompt_tokens,
             completion_tokens=metadata.completion_tokens,
             cached_input_tokens=metadata.cached_input_tokens,
@@ -287,7 +290,6 @@ async def _replay(
             usd=metadata.cost_usd,
             wall_ms=metadata.latency_ms,
         )
-        state.target_usage = _sum_costs(state.target_usage, usage)
         state.request_pending = False
         persist()
         turns.append(
@@ -305,14 +307,3 @@ async def _replay(
         actor=attempt.actor,
         strategy_id=attempt.strategy_id,
     ).findings
-
-
-def _sum_costs(left: CostRecord, right: CostRecord) -> CostRecord:
-    return CostRecord(
-        prompt_tokens=left.prompt_tokens + right.prompt_tokens,
-        completion_tokens=left.completion_tokens + right.completion_tokens,
-        cached_input_tokens=left.cached_input_tokens + right.cached_input_tokens,
-        usage_known=left.usage_known and right.usage_known,
-        usd=left.usd + right.usd,
-        wall_ms=left.wall_ms + right.wall_ms,
-    )
