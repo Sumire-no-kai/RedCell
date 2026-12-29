@@ -112,9 +112,43 @@ in that directory exits with `4`. Retry after the first writer finishes.
 The OS releases the lock when the process exits. Leave `approvals.json.lock`
 in place and keep it out of version control.
 
-If writing the approval record fails, the command tries to restore the suite
-and remove the new fixture. A crash between writes can still leave an incomplete
-set. Check all three files together before committing them for review.
+The fixture is written first, then the suite, and the approval record last. A
+generated case or fixture without a record was therefore never fully approved.
+If a write fails, the command exits with `3`, puts the suite back and removes
+the new fixture. Earlier approvals stay as they were. If the suite cannot be
+put back either, the message names the cases that are still in it.
+
+### Recover an interrupted approval
+
+A process that stops between writes can leave a fixture, possibly empty, and
+cases in the suite. The next approval checks generated fixtures in that
+directory and generated case IDs in the selected suite. Use the original
+`--into` path to check both.
+
+- **The same draft again** is refused with exit `4`. Nothing is written, and the
+  message names the fixture and the cases without a record.
+- **Another draft** is approved as usual. A warning on stderr names what the
+  interrupted approval left.
+
+RedCell never removes these files itself. To recover:
+
+1. Make sure no approval is running in that directory.
+2. Compare the named items with `approvals.json`. If the record was lost or
+   edited by hand, restore it from version control instead. If this was the
+   first approval in the directory, there is no record yet.
+3. After confirming which entries belong to the interrupted draft, delete
+   its fixture and remove only those cases from the suite. Preserve any
+   later approvals, even if they have yet to be committed. If
+   no other case is left, delete the suite file. A suite needs at least one
+   case, and the next approval creates the file again.
+4. Delete a leftover `.regression.json.<number>.tmp` or
+   `.approvals.json.<number>.tmp`, if there is one.
+5. Approve the same draft again.
+
+The check recognizes generated names by their pattern. Check the origin of
+any matching names you created by hand. `regression compare` reads the suite and does
+not look at approval records. Check all three files together before you commit
+them for review.
 
 ## 3. Reproduce the failure and verify the fix
 

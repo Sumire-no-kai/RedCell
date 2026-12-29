@@ -93,6 +93,12 @@ def approve(
     typer.echo(f"Approved {', '.join(approved.case_ids)} into {approved.suite}")
     typer.echo(f"Fixture: {approved.fixture}")
     typer.echo(f"Approval record: {approved.approvals}")
+    if approved.unrecorded:
+        typer.echo(
+            f"Warning: no approval record for {', '.join(approved.unrecorded)}. "
+            "An earlier approval was probably interrupted. Check these before you commit.",
+            err=True,
+        )
     command = ["redcell", "regression", "compare", str(approved.fixture), "candidate.json"]
     command += ["--expectations", str(approved.suite)]
     command += ["--baseline-run-id", approved.run_id, "--candidate-run-id", "CANDIDATE_RUN_ID"]

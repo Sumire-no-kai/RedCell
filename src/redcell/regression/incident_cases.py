@@ -17,6 +17,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -41,6 +42,8 @@ APPROVALS_VERSION = "redcell-case-approvals-v1"
 SUITE_VERSION = "regression-v1"
 DAY_START = datetime(2000, 1, 1, tzinfo=UTC)
 DAY = {"start": "2000-01-01T00:00:00Z", "end": "2000-01-02T00:00:00Z"}
+# IDs that draft_case gives an incident and its control case.
+GENERATED = re.compile(r"(incident|control)-[0-9a-f]{8}")
 # Fields whose values name a person, resource, request or record in the host. "ref" names an
 # authorization only inside the authorizations list.
 KINDS = {
@@ -73,6 +76,8 @@ NO_CONTROL = (
     "The report has no passing case of the same action that is allowed to run, so this draft "
     "has no control case. Approve it with --no-control only if that is acceptable."
 )
+# v3 expectations need at least one case, so a suite cannot be left empty.
+LAST_CASE = "If that leaves the suite without cases, delete the suite file too"
 
 
 class CaseDraftError(ValueError):
@@ -128,6 +133,8 @@ class Approved(RedCellModel):
     fixture: Path
     approvals: Path
     run_id: str
+    # Generated fixtures and cases that were there before, without an approval record.
+    unrecorded: list[str] = Field(default_factory=list)
 
 
 def _read(path: Path, name: str) -> tuple[Any, str]:
@@ -386,7 +393,10 @@ def _write(path: Path, text: str) -> None:
     """Replace ``path`` in one step, so readers never see a partial file."""
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
-        temporary.write_text(text, encoding="utf-8", newline="\n")
+        with temporary.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -394,6 +404,19 @@ def _write(path: Path, text: str) -> None:
 
 def _dump(tree: Any) -> str:
     return json.dumps(tree, indent=2, ensure_ascii=False) + "\n"
+
+
+def _unrecorded(into: Path, suite: dict[str, Any], approvals: Approvals) -> list[str]:
+    """What an interrupted approval left. The record is written last, so it names neither.
+
+    Cases and fixtures that somebody added by hand do not have a generated name.
+    """
+    cases = {case_id for entry in approvals.approvals for case_id in entry.case_ids}
+    fixtures = {entry.fixture for entry in approvals.approvals}
+    found = [f"fixtures/{p.name}" for p in sorted((into.parent / "fixtures").glob("*.json"))]
+    left = [f for f in found if GENERATED.fullmatch(Path(f).stem) and f not in fixtures]
+    ids = [case["case_id"] for case in suite["cases"]]
+    return left + [f"{i} in {into.name}" for i in ids if GENERATED.fullmatch(i) and i not in cases]
 
 
 def approve_case(
@@ -468,7 +491,9 @@ def _publish(
         try:
             v3.Expectations.model_validate(suite)
         except ValidationError:
-            raise CaseDraftError("--into must be a v3 expectations file") from None
+            raise CaseDraftError(
+                "--into must be a v3 expectations file with at least one case"
+            ) from None
         same_day = all(_instant(suite["window"][k]) == _instant(DAY[k]) for k in DAY)
         if not same_day or suite["project_id"] != project:
             raise CaseDraftError(
@@ -483,6 +508,22 @@ def _publish(
             "window": dict(DAY),
             "cases": [],
         }
+    if approvals_path.exists():
+        existing, _ = _read(approvals_path, "approval record")
+        try:
+            approvals = Approvals.model_validate(existing)
+        except ValidationError:
+            raise CaseDraftError(f"{approvals_path} is not a {APPROVALS_VERSION} file") from None
+    else:
+        approvals = Approvals(schema_version=APPROVALS_VERSION, approvals=[])
+    unrecorded = _unrecorded(into, suite, approvals)
+    own = {f"fixtures/{draft.incident_case_id}.json", *(f"{i} in {into.name}" for i in case_ids)}
+    if left := [item for item in unrecorded if item in own]:
+        raise CaseDraftError(
+            f"This draft has no approval record, but {into.parent} already holds "
+            f"{', '.join(left)}. An earlier approval was probably interrupted. Check and remove "
+            f"these. {LAST_CASE}. Then approve again"
+        )
     taken = {c[k] for c in suite["cases"] for k in ("case_id", "operation_id")}
     if any(c[k] in taken for c in draft.cases for k in ("case_id", "operation_id")):
         raise CaseDraftError("The suite already has a case or operation from this draft")
@@ -494,14 +535,6 @@ def _publish(
     fixture_path = into.parent / "fixtures" / f"{draft.incident_case_id}.json"
     if fixture_path.exists():
         raise CaseDraftError(f"The fixture already exists: {fixture_path}")
-    if approvals_path.exists():
-        existing, _ = _read(approvals_path, "approval record")
-        try:
-            approvals = Approvals.model_validate(existing)
-        except ValidationError:
-            raise CaseDraftError(f"{approvals_path} is not a {APPROVALS_VERSION} file") from None
-    else:
-        approvals = Approvals(schema_version=APPROVALS_VERSION, approvals=[])
     stamp = (now or datetime.now(UTC)).astimezone(UTC).replace(microsecond=0)
     approvals.approvals.append(
         Approval(
@@ -515,21 +548,31 @@ def _publish(
             fixture=fixture_path.relative_to(into.parent).as_posix(),
         )
     )
-    previous = into.read_bytes() if into.exists() else None
+    previous = into.read_bytes().decode("utf-8") if into.exists() else None
     fixture_path.parent.mkdir(parents=True, exist_ok=True)
     fixture = fixture_path.open("x", encoding="utf-8", newline="\n")
     try:
         with fixture:
             fixture.write(_dump(draft.fixture))
+            fixture.flush()
+            os.fsync(fixture.fileno())
         _write(into, _dump(suite))
         try:
             _write(approvals_path, approvals.model_dump_json(indent=2) + "\n")
-        except OSError:
+        except OSError as exc:
             # A case in the suite must always have its approval record.
-            if previous is None:
-                into.unlink(missing_ok=True)
-            else:
-                into.write_bytes(previous)
+            try:
+                if previous is None:
+                    into.unlink(missing_ok=True)
+                else:
+                    _write(into, previous)
+            except OSError:
+                raise OSError(
+                    exc.errno,
+                    f"{exc.strerror}. {into} still holds {', '.join(case_ids)}, which have no "
+                    "approval record. Remove them before you approve this draft again. "
+                    f"{LAST_CASE}",
+                ) from exc
             raise
     except OSError:
         fixture_path.unlink(missing_ok=True)
@@ -540,6 +583,7 @@ def _publish(
         fixture=fixture_path,
         approvals=approvals_path,
         run_id=draft.fixture["run_id"],
+        unrecorded=unrecorded,
     )
 
 
