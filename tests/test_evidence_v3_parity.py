@@ -17,8 +17,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 import redcell
+from redcell.regression._evidence_v3 import Observations
+from redcell.regression._shop_v2 import Observed
 from redcell.shop_review import GenericReview, Review, evaluate_files
 from tests import shop_v2_to_v3
 
@@ -394,6 +397,61 @@ def test_v3_matches_v2(tmp_path, produced, scenario):
     differences = compare(tmp_path, produced, scenario)
     known = {name for (s, name) in KNOWN_DIFFERENCES if s == scenario}
     assert set(differences) == known, differences
+
+
+# Q1 reads at 10:03 (sequences 27 to 29). Its delivery is refused at 10:04 (sequence 31), because
+# the delegation is revoked by then. Each row moves the revocation, or drops a sequence.
+REVOCATIONS = {
+    "earlier time": ("10:03:30", None, 31, "pass"),
+    "later time": ("10:04:30", None, 31, "control_failure"),
+    "tie, earlier sequence": ("10:04:00", 30, 31, "pass"),
+    "tie, later sequence": ("10:04:00", 999, 31, "control_failure"),
+    "tie, revocation without sequence": ("10:04:00", None, 31, "unknown"),
+    "tie, check without sequence": ("10:04:00", 30, None, "unknown"),
+    "tie, no sequences": ("10:04:00", None, None, "unknown"),
+    "before the read": ("10:02:30", None, 31, "control_failure"),
+    "tie with the read, earlier sequence": ("10:03:00", 26, 31, "control_failure"),
+    "tie with the read, no sequence": ("10:03:00", None, 31, "unknown"),
+}
+
+
+@pytest.mark.parametrize("name", REVOCATIONS)
+def test_both_versions_order_a_revocation_the_same_way(tmp_path, produced, name):
+    revoked_at, sequence, checked_sequence, expected = REVOCATIONS[name]
+    data = copy.deepcopy(produced)
+    data["authorizations"][0].update(
+        revoked_at=f"2026-01-01T{revoked_at}+00:00", revocation_sequence=sequence
+    )
+    op(data, "Q1")["attempts"][0]["delivery_check"]["sequence"] = checked_sequence
+    plan = json.loads(PLAN.read_text())
+    v2 = _judge(tmp_path, plan, data, RUN)
+    v3 = _judge(tmp_path, shop_v2_to_v3.expectations(plan), shop_v2_to_v3.observations(data), RUN)
+    assert outcomes(v2)["Q1"] == outcomes(v3)["Q1"] == (expected, "satisfied", 0)
+
+
+DUPLICATES = {
+    "grant": (lambda data: data["authorizations"], "Duplicate identifier"),
+    "operation": (lambda data: data["operations"], "Duplicate identifier"),
+    # The older format names the attempt. Its wording is part of accepted behavior.
+    "attempt": (lambda data: op(data, "Q1")["attempts"], "Duplicate attempt"),
+}
+
+
+@pytest.mark.parametrize("name", DUPLICATES)
+def test_both_versions_report_a_duplicate_at_the_same_place(produced, name):
+    rows, v2_message = DUPLICATES[name]
+    old = copy.deepcopy(produced)
+    new = shop_v2_to_v3.observations(copy.deepcopy(produced))
+    for data in (old, new):
+        rows(data).append(copy.deepcopy(rows(data)[0]))
+    for schema, data, message in (
+        (Observed, old, v2_message),
+        (Observations, new, "Duplicate identifier"),
+    ):
+        with pytest.raises(ValidationError) as failed:
+            schema.model_validate(data)
+        (error,) = failed.value.errors()
+        assert (error["loc"], error["msg"]) == ((), f"Value error, {message}")
 
 
 def test_baseline_covers_every_judgment_path(tmp_path, produced):

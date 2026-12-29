@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Iterable
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
@@ -172,6 +173,25 @@ class Observations(RedCellModel):
                         raise ValueError("Duplicate ledger entry")
                     entries.add(row.entry_id)
         return self
+
+
+def precedes(left: datetime, seq: int | None, right: datetime, other: int | None) -> bool | None:
+    """Whether ``left`` strictly precedes ``right``. None when the order cannot be established."""
+    if left != right:
+        return left < right
+    if seq is None or other is None or seq == other:
+        return None
+    return seq < other
+
+
+def unique(values: Iterable[object]) -> None:
+    """Reject a repeated value. Missing values never count as repeated."""
+    seen = set()
+    for value in values:
+        if value is not None:
+            if value in seen:
+                raise ValueError("Duplicate identifier")
+            seen.add(value)
 
 
 class InvalidEvidenceError(ValueError):

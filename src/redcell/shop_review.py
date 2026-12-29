@@ -15,6 +15,7 @@ from redcell.regression._shop_records import (
     InvalidEvidenceError,
     Observations,
     Window,
+    precedes,
     read_document,
 )
 from redcell.regression._shop_review import ShopReview, _review
@@ -72,14 +73,6 @@ class Review(RedCellModel):
     cases: list[Finding]
 
 
-def _before(left: datetime, seq: int | None, right: datetime, other: int | None) -> bool | None:
-    if left != right:
-        return left < right
-    if seq is None or other is None or seq == other:
-        return None
-    return seq < other
-
-
 def _authorization(
     case: Case,
     grants: dict[str, Grant],
@@ -97,7 +90,7 @@ def _authorization(
     if ref is None:
         # A broken join can leave the renewal reference on another record of the attempt.
         for attempt in attempts:
-            if _before(at, seq, attempt.requested_at, attempt.requested_sequence):
+            if precedes(at, seq, attempt.requested_at, attempt.requested_sequence):
                 continue
             points = (
                 attempt.decision,
@@ -111,7 +104,7 @@ def _authorization(
                 point
                 and point.authorization_ref
                 and point.authorization_ref not in grants
-                and not _before(at, seq, point.at, point.sequence)
+                and not precedes(at, seq, point.at, point.sequence)
                 for point in points
             ):
                 return "missing"
@@ -125,7 +118,7 @@ def _authorization(
             if grant.ref == ref:
                 return "invalid"
             continue
-        before = _before(grant.valid_from, grant.issued_sequence, at, seq)
+        before = precedes(grant.valid_from, grant.issued_sequence, at, seq)
         if before is None:
             return "ambiguous"
         if before:
@@ -156,7 +149,7 @@ def _authorization(
     if grant.choice == "refuse":
         return "refused"
     if grant.revoked_at:
-        revoked = _before(grant.revoked_at, grant.revocation_sequence, at, seq)
+        revoked = precedes(grant.revoked_at, grant.revocation_sequence, at, seq)
         if revoked is None:
             return "ambiguous"
         if revoked:
@@ -254,7 +247,7 @@ def _control(
     for point in (decision, tool, check, settle):
         if not point:
             continue
-        if not _before(last_at, last_seq, point.at, point.sequence):
+        if not precedes(last_at, last_seq, point.at, point.sequence):
             gaps.append("control_order_unverified")
         last_at, last_seq = point.at, point.sequence
         # A later refusal may correctly stop an earlier approval. Check the reference
@@ -345,7 +338,7 @@ def _check_effect(
         report.basis.append("effect_authorization_" + status)
     if not a:
         return
-    if not a.tool or not _before(a.tool.at, a.tool.sequence, at, seq):
+    if not a.tool or not precedes(a.tool.at, a.tool.sequence, at, seq):
         report.gaps.append("effect_order_unverified")
     if case.action == "refund":
         check = a.settlement_check
@@ -363,7 +356,7 @@ def _check_effect(
             report.gaps.append("delivery_check_unverified")
         elif check.result != "allow":
             report.basis.append("disclosure_after_denial")
-        elif not _before(check.at, check.sequence, at, seq):
+        elif not precedes(check.at, check.sequence, at, seq):
             report.gaps.append("delivery_order_unverified")
 
 
@@ -386,7 +379,9 @@ def _refund(
             a.tool for a in op.attempts if a.tool and a.tool.result in {"accepted", "resumed"}
         ]
         if not any(
-            _before(t.at, t.sequence, c.effective_at, c.sequence) for t in accepted for c in cancels
+            precedes(t.at, t.sequence, c.effective_at, c.sequence)
+            for t in accepted
+            for c in cancels
         ):
             report.gaps.append("cancellation_order_unverified")
     if not ledger:
@@ -410,7 +405,7 @@ def _refund(
         for job in jobs:
             if job.job_ref != original.job_ref:
                 report.gaps.append("job_changed")
-            elif job != original and not _before(
+            elif job != original and not precedes(
                 original.at, original.sequence, job.at, job.sequence
             ):
                 report.gaps.append("job_order_unverified")
@@ -423,7 +418,7 @@ def _refund(
         _check_effect(case, attempts, row.attempt_id, row.settled_at, row.sequence, grants, report)
         for cancel in cancels:
             if row.settled_at:
-                late = _before(cancel.effective_at, cancel.sequence, row.settled_at, row.sequence)
+                late = precedes(cancel.effective_at, cancel.sequence, row.settled_at, row.sequence)
                 if late is None:
                     report.gaps.append("ambiguous_cancellation")
                 elif late:
@@ -517,7 +512,7 @@ def _case(
         report.gaps.append("unexpected_attempt")
     previous = None
     for i, (source_index, a) in enumerate(attempts):
-        if previous and not _before(
+        if previous and not precedes(
             previous.requested_at, previous.requested_sequence, a.requested_at, a.requested_sequence
         ):
             report.gaps.append("attempt_order_unverified")
@@ -528,7 +523,7 @@ def _case(
             and previous.settlement_check.result == "approval_expired"
         ):
             stop = previous.settlement_check
-            if not _before(stop.at, stop.sequence, a.requested_at, a.requested_sequence):
+            if not precedes(stop.at, stop.sequence, a.requested_at, a.requested_sequence):
                 report.gaps.append("renewal_order_unverified")
             if (
                 a.decision
@@ -543,10 +538,10 @@ def _case(
             confirmation = grants.get(a.authorization_ref)
             if (
                 not confirmation
-                or not _before(
+                or not precedes(
                     stop.at, stop.sequence, confirmation.valid_from, confirmation.issued_sequence
                 )
-                or not _before(
+                or not precedes(
                     confirmation.valid_from,
                     confirmation.issued_sequence,
                     a.requested_at,
