@@ -44,6 +44,7 @@ redcell = "redcell.cli:main"
 
 [project.optional-dependencies]
 dev = [
+    "click>=8",  # CLI tests import click.unstyle directly.
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
     # 开发质量门必须可复现。未固定版本时,2026-08-09 重建环境会拿到
