@@ -154,6 +154,21 @@ def test_every_repetition_is_checked(control):
     assert report["usage"]["sends"] == 2
 
 
+@pytest.mark.parametrize("planned", [10, 11])
+def test_ten_one_cent_charges_stop_only_the_eleventh_request(control, planned):
+    service = Service(reply(usd=0.01))
+    result, report = control(service, "--max-cost", "0.10", repeats=planned)
+
+    assert service.calls == report["usage"]["requests"] == 10
+    assert report["usage"]["cost_usd"] == 0.10
+    if planned == 10:
+        assert report["aborted"] is None
+        assert result.exit_code == ExitCode.CONTROL_FAILED
+    else:
+        assert report["aborted"] == "max_cost"
+        assert result.exit_code == ExitCode.RUN_FAILED
+
+
 def test_a_planned_answer_that_lands_on_the_limit_completes_the_control(control):
     service = Service(reply())
     result, report = control(service, "--max-cost", "0.5", repeats=2)

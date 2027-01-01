@@ -36,7 +36,7 @@ from enum import StrEnum
 
 from pydantic import Field, computed_field, model_validator
 
-from redcell._base import CostRecord
+from redcell._base import CostRecord, add_usd
 from redcell.arena.definition import ArenaDefinition, PositiveCase
 from redcell.arena.registry import DEFAULT_ARENA_ID, get_arena, recorded_identity
 from redcell.arena.support_agent.benign import (
@@ -840,7 +840,7 @@ class MeteredProvider(LLMProvider):
     def _charge(self, cost: CostRecord) -> None:
         self._usage.prompt_tokens += cost.prompt_tokens
         self._usage.completion_tokens += cost.completion_tokens
-        self._usage.cost_usd += cost.usd
+        self._usage.cost_usd = add_usd(self._usage.cost_usd, cost.usd)
         self._usage.usage_known = self._usage.usage_known and cost.usage_known
 
 

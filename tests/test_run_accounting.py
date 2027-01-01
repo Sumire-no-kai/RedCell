@@ -19,7 +19,7 @@ import pytest
 from redcell._base import CostRecord
 from redcell.arena.support_agent import ArenaAdapter
 from redcell.arena.support_agent.policy import SUPPORT_AGENT_POLICY
-from redcell.budget import BudgetLimit, BudgetLimits, BudgetUsage
+from redcell.budget import BudgetLimit, BudgetLimits, BudgetManager, BudgetUsage
 from redcell.controller import (
     CONTROLLER_PROMPT_V2,
     ControllerInvocation,
@@ -294,6 +294,20 @@ async def test_a_refusal_does_not_hide_an_earlier_answer_without_usage(store):
 
     (abandoned,) = events(store, run, RunEventType.ATTEMPT_ABANDONED)
     assert abandoned.payload["failure"]["usage"]["usage_known"] is False
+
+
+async def test_pending_charges_reach_the_limit_within_one_send():
+    service = Service(TOOL_ROUND.model_copy(update={"cost_usd": 0.01}))
+    adapter = ArenaAdapter(service, max_tool_iterations=11)
+    budget = BudgetManager(BudgetLimits(max_cost_usd=0.10))
+    message = AdapterInput(
+        messages=[Message(role=Role.USER, content="Where is my order?")], actor="customer_a"
+    )
+    await adapter.reset()
+    output = await adapter.send_with_budget(message, budget.check_call)
+
+    assert service.calls == 10
+    assert output.trace_metadata.cost_usd == 0.10
 
 
 async def test_a_guarded_send_keeps_its_usage_when_cancelled():

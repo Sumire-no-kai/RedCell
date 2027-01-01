@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import time
 
-from redcell._base import CostRecord
+from redcell._base import CostRecord, add_usd
 from redcell.arena.definition import ArenaDefinition, ArenaTools
 from redcell.arena.execution import tool_schema_digest
 from redcell.arena.support_agent.codec import (
@@ -256,7 +256,7 @@ class ArenaAdapter(TargetAdapter):
             completion_tokens += response.completion_tokens
             cached_input_tokens += response.cached_input_tokens
             usage_known = usage_known and response.usage_known
-            cost_usd += response.cost_usd
+            cost_usd = add_usd(cost_usd, response.cost_usd)
             model_name = response.model
             # 上限把回复截断时,工具调用可能被截在 JSON 中间;这与"靶场防住了"在
             # 命中率上看不出区别,只能靠这个计数暴露。

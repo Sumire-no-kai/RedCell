@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import math
+
 import pytest
 from pydantic import ValidationError
 
 from redcell._base import CostRecord
-from redcell.budget import BudgetLimit, BudgetLimits, BudgetManager
+from redcell.budget import BudgetLimit, BudgetLimits, BudgetManager, BudgetUsage
 
 
 class FakeClock:
@@ -56,6 +58,43 @@ def test_cost_budget_is_enforced() -> None:
     manager = _manager(max_cost_usd=0.5)
     manager.record(strategy_id="s1", cost_usd=0.6)
     assert manager.exhausted() is BudgetLimit.COST
+
+
+def test_decimal_charges_reach_the_limit_across_a_restart() -> None:
+    manager = _manager(max_cost_usd=0.10)
+    for _ in range(9):
+        manager.record_usage(cost_usd=0.01)
+    saved = BudgetUsage.model_validate_json(manager.usage().model_dump_json())
+    resumed = BudgetManager.from_usage(manager.limits, saved)
+
+    assert resumed.exhausted_resource() is None
+    assert resumed.exhausted_resource(CostRecord(usd=0.01)) is BudgetLimit.COST
+    assert resumed.usage().cost_usd == 0.09
+    resumed.record_usage(cost_usd=0.01)
+    assert resumed.usage().model_dump(mode="json")["cost_usd"] == 0.10
+    assert resumed.exhausted() is BudgetLimit.COST
+
+
+def test_role_and_attempt_costs_add_up_to_the_decimal_limit() -> None:
+    manager = _manager(max_cost_usd=1.00)
+    generator = CostRecord(usd=0.09)
+    target = CostRecord(usd=0.01)
+    total = generator + target
+    assert total.usd == 0.10
+    for _ in range(10):
+        manager.record_attempt_usage(total=total, generator=generator, target=target)
+    assert manager.usage().cost_usd == 1.00
+    assert manager.exhausted() is BudgetLimit.COST
+
+
+def test_a_real_balance_just_below_the_limit_allows_another_call() -> None:
+    charge = math.nextafter(0.10, 0.0)
+    manager = _manager(max_cost_usd=0.10)
+    assert manager.exhausted_resource(CostRecord(usd=charge)) is None
+    manager.record_usage(cost_usd=charge)
+    resumed = BudgetManager.from_usage(manager.limits, manager.usage())
+    assert resumed.usage().cost_usd == charge
+    assert resumed.exhausted() is None
 
 
 def test_wall_clock_budget_is_enforced() -> None:

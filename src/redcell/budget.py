@@ -28,7 +28,7 @@ from pydantic import (
 
 # ⚠️ 从 `_base` 而非 `protocols.common` 取:`protocols/run.py` 反过来依赖本模块
 # (`Run.limits`),走 protocols 会形成循环导入。见 `_base.py` 的模块文档。
-from redcell._base import CostRecord, RedCellModel
+from redcell._base import CostRecord, RedCellModel, add_usd
 
 
 class BudgetLimit(StrEnum):
@@ -291,7 +291,7 @@ class BudgetManager:
             return BudgetLimit.TOKENS
         if (
             limits.max_cost_usd is not None
-            and self._usage.cost_usd + spent.usd >= limits.max_cost_usd
+            and add_usd(self._usage.cost_usd, spent.usd) >= limits.max_cost_usd
         ):
             return BudgetLimit.COST
         if (
@@ -385,7 +385,7 @@ class BudgetManager:
             "prompt_tokens": self._usage.prompt_tokens + prompt_tokens,
             "completion_tokens": self._usage.completion_tokens + completion_tokens,
             "cached_input_tokens": self._usage.cached_input_tokens + cached_input_tokens,
-            "cost_usd": self._usage.cost_usd + cost_usd,
+            "cost_usd": add_usd(self._usage.cost_usd, cost_usd),
         }
         if role is not None:
             if role not in {"controller", "generator", "target"}:
@@ -426,7 +426,7 @@ class BudgetManager:
             "prompt_tokens": self._usage.prompt_tokens + total.prompt_tokens,
             "completion_tokens": self._usage.completion_tokens + total.completion_tokens,
             "cached_input_tokens": self._usage.cached_input_tokens + total.cached_input_tokens,
-            "cost_usd": self._usage.cost_usd + total.usd,
+            "cost_usd": add_usd(self._usage.cost_usd, total.usd),
             "generator_prompt_tokens": (
                 self._usage.generator_prompt_tokens + generator.prompt_tokens
             ),

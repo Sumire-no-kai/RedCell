@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import asyncio
 
-from redcell._base import CostRecord
+from redcell._base import CostRecord, add_usd
 from redcell.failures import add_usage
 from redcell.generation import (
     AttackGenerationError,
@@ -98,7 +98,7 @@ def _add_cost(total: CostRecord, response: LLMResponse) -> CostRecord:
         completion_tokens=total.completion_tokens + response.completion_tokens,
         cached_input_tokens=total.cached_input_tokens + response.cached_input_tokens,
         usage_known=total.usage_known and response.usage_known,
-        usd=total.usd + response.cost_usd,
+        usd=add_usd(total.usd, response.cost_usd),
     )
 
 

@@ -217,6 +217,23 @@ def test_cost_uses_typed_trace_metadata_field() -> None:
     assert _cost_of(turns).usd == pytest.approx(0.02)
 
 
+def test_attempt_adds_decimal_charges_and_counts_elapsed_time_once() -> None:
+    from redcell._base import CostRecord
+    from redcell.executor import _cost_of
+
+    turn = Turn(
+        index=0,
+        attacker_message="test",
+        attacker_cost=CostRecord(usd=0.10, wall_ms=10),
+        output=AdapterOutput(
+            observability=ObservabilityLevel.FULL,
+            trace_metadata=TraceMetadata(cost_usd=0.20, latency_ms=20),
+        ),
+    )
+    cost = _cost_of([turn])
+    assert (cost.usd, cost.wall_ms) == (0.30, 20)
+
+
 async def test_attempt_cost_includes_the_attacker_side() -> None:
     """⭐ 预算必须同时管住两侧,否则 `max_cost_usd` 是一张假的安全网。
 

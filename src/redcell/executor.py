@@ -371,24 +371,8 @@ def _cost_of(turns: list[Turn]) -> CostRecord:
     墙钟只取 target 侧:attacker 的等待已经包含在整场 attempt 的耗时里,
     两边相加会把同一段时间算两次。
     """
-    return CostRecord(
-        prompt_tokens=sum(
-            t.output.trace_metadata.prompt_tokens + t.attacker_cost.prompt_tokens for t in turns
-        ),
-        completion_tokens=sum(
-            t.output.trace_metadata.completion_tokens + t.attacker_cost.completion_tokens
-            for t in turns
-        ),
-        cached_input_tokens=sum(
-            t.output.trace_metadata.cached_input_tokens + t.attacker_cost.cached_input_tokens
-            for t in turns
-        ),
-        usage_known=all(
-            t.output.trace_metadata.usage_known and t.attacker_cost.usage_known for t in turns
-        ),
-        usd=sum(t.output.trace_metadata.cost_usd + t.attacker_cost.usd for t in turns),
-        wall_ms=sum(t.output.trace_metadata.latency_ms for t in turns),
-    )
+    generator, target = role_costs(turns)
+    return (generator + target).model_copy(update={"wall_ms": target.wall_ms})
 
 
 def role_costs(turns: Iterable[Turn]) -> tuple[CostRecord, CostRecord]:
