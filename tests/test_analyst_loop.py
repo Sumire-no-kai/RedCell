@@ -258,6 +258,7 @@ def test_change_claim_needs_both_sides_of_a_comparison(runs):
             "multiple_tool_calls",
         ),
         (plan([("read_case", "{not json")]), "invalid_arguments"),
+        (plan([("read_case", "[" * 100_000)]), "invalid_arguments"),
         (plan([("finish", j(claims="all of them"))]), "invalid_arguments"),
         (plan([("read_case", j(case=Q1, side="single", path="/etc"))]), "invalid_arguments"),
         (plan([("write_case", j())]), "unknown_tool"),

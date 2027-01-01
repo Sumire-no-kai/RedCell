@@ -75,16 +75,21 @@ def _provider(
             raise typer.Exit(4) from exc
     try:
         settings = role_settings(AnalystSettings)
-        provider = settings.build(name="analyst")
-    except (ProviderConfigError, SettingsError, ValidationError) as exc:
+        provider = settings.build(name="analyst") if settings.is_configured() else None
+    except ProviderConfigError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(4) from exc
+    except (SettingsError, ValidationError):
+        provider = None
+    if provider is None:
         typer.echo(
             "Live mode needs REDCELL_ANALYST_PROVIDER, BASE_URL, API_KEY and MODEL.", err=True
         )
-        raise typer.Exit(4) from exc
+        raise typer.Exit(4)
     try:
         endpoint = urlsplit(settings.base_url)
-        # Keep the port and IPv6 brackets, never the user information or query.
-        host = endpoint.netloc.rpartition("@")[2] if endpoint.hostname else None
+        # Keep the port and IPv6 brackets. The settings refuse user information in the address.
+        host = endpoint.netloc if endpoint.hostname else None
     except ValueError:
         host = None
     if not host:

@@ -433,6 +433,45 @@ def test_compare_default_archive_lookup_rejects_clobber_and_keeps_missing_model_
     assert len(calls) == 1
 
 
+def test_a_reviewer_address_with_credentials_is_explained_and_not_used(monkeypatch, tmp_path):
+    base, candidate = evidence_pair()
+    candidate.cases[0].settlement = None
+    archive = EvidenceArchive(records=[settlement_of(observations("candidate-id", instant(19)))])
+    paths = [tmp_path / name for name in ("baseline.json", "candidate.json", "archive.json")]
+    for target, data in zip(paths, [base, candidate, archive], strict=True):
+        target.write_text(data.model_dump_json())
+    monkeypatch.chdir(tmp_path)
+    for name, value in (
+        ("PROVIDER", "example"),
+        ("BASE_URL", "http://user:synthetic-secret@127.0.0.1:9/v1"),
+        ("API_KEY", "not-a-real-key"),
+        ("MODEL", "example-model"),
+    ):
+        monkeypatch.setenv(f"REDCELL_REVIEWER_{name}", value)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "regression",
+            "compare",
+            *map(str, paths[:2]),
+            "--change",
+            "Local archive check",
+            "--evidence-archive",
+            str(paths[2]),
+            "--evidence-mode",
+            "model",
+        ],
+    )
+
+    assert result.exit_code == 3, result.output
+    investigation = json.loads(result.stdout)["investigation"]
+    assert investigation["reviewer_issue"] == "reviewer_not_configured"
+    assert investigation["model_calls"] == 0
+    assert "REDCELL_REVIEWER_BASE_URL must not contain a user name" in result.stderr
+    assert "synthetic-secret" not in result.output
+
+
 def test_reviewer_timeout_keeps_recovered_candidate_failure():
     base, candidate = evidence_pair()
     base.cases[0].cancellation = None

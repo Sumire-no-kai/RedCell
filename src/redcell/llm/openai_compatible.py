@@ -9,12 +9,19 @@ Kimi / 硅基流动,以及 Gemini 的兼容端点,全都接受同一套 `chat/co
 重试次数上限本身还是未定项。provider 内部再退避一次会得到两层叠加的等待,
 而日志里只看得见一层 —— 排查时对不上号。这里只负责**把失败分类清楚**,
 让上层照既定策略决定重试几次。
+
+异常与日志只带我们自己能担保的事实:错误类别、HTTP 状态、响应字节数、请求编号、
+等待秒数。响应正文和 httpx 的原始消息都不转述 —— 异常会进终端、SQLite 和报告,
+而那些文字由对方决定,可能回显提示词、业务数据或请求头。
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
+import ssl
 import time
+from ipaddress import ip_address
 from typing import Any, Literal
 
 import httpx
@@ -121,6 +128,45 @@ class ProviderProtocolError(RuntimeError):
     """
 
 
+_AT_IN_PATH_ONLY = re.compile(r"https?://(\[[^]/?#@]*\]|[^:/?#@]+)(:\d*)?/", re.IGNORECASE)
+
+
+def base_url_problem(base_url: str) -> str | None:
+    """服务地址里除了地址还有别的东西时,说明不允许什么;没有就返回 None。
+
+    地址会原样写进快照、限流键、指纹和报告,所以凭据只能放在 API_KEY 里;带查询串时,
+    后面拼上的请求路径也是错的。说明里不重复地址的任何部分。
+
+    路径里的 `@` 合法;在它之前读不出主机和端口时,一律当作用户信息。
+    """
+    if (
+        "?" in base_url
+        or "#" in base_url
+        or ("@" in base_url and not _AT_IN_PATH_ONLY.match(base_url))
+    ):
+        return "must not contain a user name, password, query string or fragment"
+    return None
+
+
+def is_unencrypted_remote(base_url: str) -> bool:
+    """请求是否会不加密地离开本机。
+
+    本机只认 `localhost` 和字面的回环 IP。不解析域名,所以局域网地址、`0.0.0.0` 和指向本机的
+    别名都不算本机。主机名按 httpx 的读法取,它才是真正发请求的一方。
+    """
+    try:
+        url = httpx.URL(base_url)
+    except httpx.InvalidURL:  # httpx 不会向这样的地址发请求。
+        return False
+    host = url.raw_host.decode("ascii")  # `url.host` 会解码 `xn--` 域名,解不开时抛错。
+    if url.scheme != "http" or host == "localhost":
+        return False
+    try:
+        return not ip_address(host).is_loopback
+    except ValueError:
+        return True
+
+
 class OpenAICompatibleProvider(LLMProvider):
     """通过 `POST {base_url}/chat/completions` 调用任意 OpenAI 兼容端点。
 
@@ -189,6 +235,8 @@ class OpenAICompatibleProvider(LLMProvider):
                 使用 total-prompt。模式属于实验条件，不按 Provider 名称暗猜。
             client: 供测试注入 `httpx.MockTransport`,从而全程不联网、不花钱。
         """
+        if problem := base_url_problem(base_url):
+            raise ProviderConfigurationError(f"{name} base_url {problem}.")
         self._base_url = base_url.rstrip("/")
         self._model = model
         self._api_key = api_key
@@ -332,6 +380,7 @@ class OpenAICompatibleProvider(LLMProvider):
 
     async def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
         client = self._ensure_client()
+        failure: ProviderTransientError | None = None
         try:
             response = await client.post(
                 f"{self._base_url}/chat/completions",
@@ -342,48 +391,51 @@ class OpenAICompatibleProvider(LLMProvider):
                 },
                 timeout=self._timeout,
             )
-        except httpx.TimeoutException as exc:
-            raise ProviderTransientError(f"{self._name} 请求超时:{exc}") from exc
         except httpx.HTTPError as exc:
-            raise ProviderTransientError(f"{self._name} 连接失败:{exc}") from exc
+            reason = "请求超时" if isinstance(exc, httpx.TimeoutException) else "连接失败"
+            failure = ProviderTransientError(f"{self._name} {reason}({_error_types(exc)})")
+        # 在 except 之外抛出,异常链里才不会留下 httpx 的原始异常:它的消息可能引用
+        # 地址、对方的回复,甚至整条 Authorization 头(h11 报非法请求头时就是如此)。
+        if failure is not None:
+            raise failure
 
-        self._raise_for_status(response)
+        self._raise_for_status(response, payload)
 
         try:
             data = response.json()
-        except ValueError as exc:
-            raise ProviderProtocolError(
-                f"{self._name} 返回了 200 但不是合法 JSON(前 200 字符:{response.text[:200]!r})"
-            ) from exc
-        if not isinstance(data, dict):
-            raise ProviderProtocolError(
-                f"{self._name} 返回的顶层结构不是对象:{type(data).__name__}"
-            )
-        return data
+        except (ValueError, RecursionError):
+            problem = "不是可解析的 JSON"  # 解析异常自带整份原文,同样不进异常链。
+        else:
+            if isinstance(data, dict):
+                return data
+            problem = f"顶层结构不是对象:{type(data).__name__}"
+        raise ProviderProtocolError(
+            f"{self._name} 返回了 HTTP {response.status_code},但{problem}{self._facts(response)}"
+        )
 
-    def _raise_for_status(self, response: httpx.Response) -> None:
+    def _raise_for_status(self, response: httpx.Response, payload: dict[str, Any]) -> None:
         status = response.status_code
         if status < 400:
             return
 
-        detail = response.text[:300]
+        facts = self._facts(response)
         if status in (401, 403):
-            self._log_failure(status, "configuration", "认证失败")
+            self._log_failure(response, "configuration", "认证失败")
             raise ProviderConfigurationError(
                 f"{self._name} 认证失败(HTTP {status})——"
-                f"检查 API key 是否有效、是否已开通该模型。{detail}"
+                f"检查 API key 是否有效、是否已开通该模型。{facts}"
             )
         if status == 404:
-            self._log_failure(status, "configuration", "端点或模型不存在")
+            self._log_failure(response, "configuration", "端点或模型不存在")
             raise ProviderConfigurationError(
-                f"{self._name} 端点或模型不存在(HTTP 404)——检查 base_url 与 model 串。{detail}"
+                f"{self._name} 端点或模型不存在(HTTP 404)——检查 base_url 与 model 串。{facts}"
             )
         if status == 429:
             retry_after = _retry_after(response)
             exhausted = _is_daily_quota_exhausted(response)
             kind = "quota_exhausted" if exhausted else "rate_limited"
             self._log_failure(
-                status,
+                response,
                 kind,
                 "当日配额耗尽" if exhausted else "触发限流",
                 retry_after=retry_after,
@@ -394,24 +446,40 @@ class OpenAICompatibleProvider(LLMProvider):
                 else ""
             )
             raise ProviderRateLimitedError(
-                f"{self._name} 触发限流(HTTP 429)。{hint}{detail}",
+                f"{self._name} 触发限流(HTTP 429)。{hint}{facts}",
                 retry_after_seconds=retry_after,
                 daily_quota_exhausted=exhausted,
             )
         if status >= 500:
             retry_after = _retry_after(response)
-            self._log_failure(status, "network_transient", "服务端错误", retry_after=retry_after)
+            self._log_failure(response, "network_transient", "服务端错误", retry_after=retry_after)
             raise ProviderTransientError(
-                f"{self._name} 服务端错误(HTTP {status})。{detail}",
+                f"{self._name} 服务端错误(HTTP {status})。{facts}",
                 retry_after_seconds=retry_after,
             )
         # 其余 4xx:请求本身有问题,重试不会变好。
-        self._log_failure(status, "configuration", "请求被拒绝")
-        raise ProviderConfigurationError(f"{self._name} 拒绝了请求(HTTP {status})。{detail}")
+        self._log_failure(response, "configuration", "请求被拒绝")
+        named = _named_fields(response, payload)
+        hint = f"错误信息提到了我们发送的参数:{', '.join(named)}。" if named else ""
+        raise ProviderConfigurationError(f"{self._name} 拒绝了请求(HTTP {status})。{hint}{facts}")
+
+    def _facts(self, response: httpx.Response) -> str:
+        """回复中可以放心转述的部分:大小,以及向对方报障时要用的请求编号。"""
+        request_id = self._request_id(response)
+        suffix = f",请求编号 {request_id}" if request_id else ""
+        return f"(响应 {len(response.content)} 字节{suffix})"
+
+    def _request_id(self, response: httpx.Response) -> str | None:
+        """响应头也由对方填写,所以只认编号的形状,且不能是我们密钥的一部分。"""
+        for header in ("x-request-id", "request-id"):
+            value = response.headers.get(header, "")
+            if _REQUEST_ID.fullmatch(value) and value not in self._api_key:
+                return value
+        return None
 
     def _log_failure(
         self,
-        status: int,
+        response: httpx.Response,
         kind: str,
         reason: str,
         *,
@@ -426,21 +494,21 @@ class OpenAICompatibleProvider(LLMProvider):
             "provider_request_failed",
             provider=self._name,
             model=self._model,
-            status=status,
+            status=response.status_code,
             kind=kind,
             reason=reason,
             retry_after_seconds=retry_after,
+            request_id=self._request_id(response),
         )
 
     def _to_response(self, data: dict[str, Any], latency_ms: float) -> LLMResponse:
         choices = data.get("choices")
         if not isinstance(choices, list) or not choices:
-            raise ProviderProtocolError(f"{self._name} 的响应里没有 choices:{_preview(data)}")
+            hint = ",对方返回的是 error" if "error" in data else ""
+            raise ProviderProtocolError(f"{self._name} 的响应里没有 choices{hint}")
         message = choices[0].get("message") if isinstance(choices[0], dict) else None
         if not isinstance(message, dict):
-            raise ProviderProtocolError(
-                f"{self._name} 的 choices[0] 里没有 message:{_preview(data)}"
-            )
+            raise ProviderProtocolError(f"{self._name} 的 choices[0] 里没有 message")
 
         content = message.get("content")
         if content is None:
@@ -464,8 +532,10 @@ class OpenAICompatibleProvider(LLMProvider):
         hidden_output_tokens = 0
         if self._usage_accounting_mode is UsageAccountingMode.TOTAL_MINUS_PROMPT_V1:
             if not usage_known or not _is_token_count(provider_total_tokens):
+                counts = ("prompt_tokens", "completion_tokens", "total_tokens")
+                missing = [name for name in counts if not _is_token_count(usage.get(name))]
                 raise ProviderProtocolError(
-                    f"{self._name} 的 total-minus-prompt-v1 缺少完整 usage:{_preview(usage)}"
+                    f"{self._name} 的 total-minus-prompt-v1 缺少完整 usage:{', '.join(missing)}"
                 )
             total_tokens = _as_int(provider_total_tokens)
             visible_total = prompt_tokens + provider_completion_tokens
@@ -566,9 +636,7 @@ def _native_tool_calls(message: dict[str, Any], *, provider: str) -> list[LLMToo
         # 调用 id 由服务端生成,是下一轮 role=tool 回复的配对键;重复 id 让回复无法配对,
         # 属于协议损坏而不是模型行为,和缺字段一样直接报错。
         if call_id in seen_ids:
-            raise ProviderProtocolError(
-                f"{provider} 的 message.tool_calls[{index}].id 重复:{call_id}"
-            )
+            raise ProviderProtocolError(f"{provider} 的 message.tool_calls[{index}].id 重复")
         seen_ids.add(call_id)
         extra_content = raw.get("extra_content")
         if extra_content is not None and not isinstance(extra_content, dict):
@@ -581,6 +649,41 @@ def _native_tool_calls(message: dict[str, Any], *, provider: str) -> list[LLMToo
             )
         )
     return parsed
+
+
+_REQUEST_ID = re.compile(r"req_[0-9A-Za-z]{8,60}|[0-9A-Fa-f-]{20,64}")
+"""常见的编号形状。下限 20 位,避开卡号这类更短的纯数字。"""
+
+
+def _error_types(exc: BaseException) -> str:
+    """连接错误的类型,外加最底层的原因(例如证书校验失败),不含任何消息文字。"""
+    root = exc
+    inner: BaseException | None = exc
+    # CancelledError 只是超时的实现方式,SSLWantReadError 只表示 TLS 还在等数据。
+    # 它们和后面的异常都不是原因。
+    while inner is not None and not isinstance(
+        inner, (asyncio.CancelledError, ssl.SSLWantReadError)
+    ):
+        root = inner
+        if isinstance(root, BaseExceptionGroup):
+            # 域名有多个地址时逐个尝试、IPv6 在前;它常常只是本机没有路由,所以取最后一个。
+            inner = root.exceptions[-1]
+        else:
+            # httpcore 不用 `raise ... from`,底层原因只挂在 __context__ 上。
+            inner = root.__cause__ or root.__context__
+    return "/".join(dict.fromkeys((type(exc).__name__, type(root).__name__)))
+
+
+def _named_fields(response: httpx.Response, payload: dict[str, Any]) -> list[str]:
+    """拒绝理由点到了哪几个**我们自己发送的**参数名。
+
+    HTTP 400 多半是某个参数不被该模型接受,有参数名就够定位;名单只取自请求,
+    所以对方写什么都不会被转述出来。
+    """
+    # 中文与参数名之间常常没有空格,JSON 的 \uXXXX、\n 转义也会和它连成一个词。
+    text = re.sub(r"\\(?:u[0-9A-Fa-f]{4}|[bfnrt])", " ", response.text)
+    words = set(re.findall(r"\w+", text, re.ASCII))
+    return [name for name in payload if name in words]
 
 
 _DAILY_QUOTA_MARKERS = ("perday", "per_day", "requestsperday")
@@ -637,7 +740,3 @@ def _is_token_count(value: Any) -> bool:
 
 def _as_int(value: Any) -> int:
     return value if _is_token_count(value) else 0
-
-
-def _preview(data: dict[str, Any]) -> str:
-    return repr(data)[:200]

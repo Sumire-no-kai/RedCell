@@ -71,6 +71,7 @@ from redcell.feedback_attacker import (
 )
 from redcell.generation import AttackGenerator, TemplateAttackGenerator
 from redcell.llm.base import LLMProvider
+from redcell.llm.openai_compatible import base_url_problem
 from redcell.llm.scripted import ScriptedProvider
 from redcell.mutation import LLMMutationGenerator
 from redcell.protocols.adapter import AdapterOutput
@@ -127,6 +128,8 @@ from redcell.versions import (
 
 app = typer.Typer(
     add_completion=False,
+    # Local variables hold prompts and replies, and older Typer releases may print them.
+    pretty_exceptions_show_locals=False,
     help=(
         "Security verification and release regression for tool-using AI agents. "
         "For authorized testing only. Use pytest in a test environment or import v3 files. "
@@ -327,6 +330,15 @@ def _providers(
         max_tokens=pair.attacker_max_tokens,
     )
     return pair.target, generator, pair
+
+
+def _check_recorded_base_url(role: str, recorded: ProviderRunConfiguration) -> None:
+    """旧记录照常可读,但里面不合规的地址不能再用;继续之前说明原因,而不是只报配置不一致。"""
+    if problem := base_url_problem(recorded.base_url):
+        raise ProviderConfigError(
+            f"The {role} base_url recorded in this run {problem}, so the run cannot continue. "
+            "Start a new run with a plain address."
+        )
 
 
 ArenaOption = Annotated[
@@ -676,15 +688,15 @@ def run(
         raise typer.BadParameter("--env-file 只在 --online 时有意义")
     try:
         target_provider, generator, providers = _providers(online, env_file)
+        declared_controller_timeout_seconds = (
+            role_settings(ControllerSettings, env_file).request_timeout_seconds if online else None
+        )
     except ProviderConfigError as exc:
         typer.secho(f"配置被拒绝:{exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(ExitCode.BAD_CONFIG) from exc
 
     controller_provider = None
     controller_configuration = None
-    declared_controller_timeout_seconds = (
-        role_settings(ControllerSettings, env_file).request_timeout_seconds if online else None
-    )
     if selector is SearchSelector.LLM:
         if not online:
             raise typer.BadParameter("--search llm 需要 --online 与独立 REDCELL_CONTROLLER_* 配置")
@@ -1128,6 +1140,10 @@ def resume(
     conditions = stored.experiment_conditions
     controller_provider = None
     try:
+        _check_recorded_base_url("target", conditions.target)
+        _check_recorded_base_url("attacker", conditions.attacker)
+        if conditions.controller is not None:
+            _check_recorded_base_url("controller", conditions.controller.provider)
         target_provider, generator, providers = _providers(conditions.online, env_file)
         defense = DefenseLevel(conditions.arena.defense)
         declared_controller_timeout_seconds = (
@@ -1711,6 +1727,7 @@ def validate_paths(
         typer.secho("Validation 配置被拒绝:未知的冻结 defense。", fg=typer.colors.RED, err=True)
         raise typer.Exit(ExitCode.BAD_CONFIG)
     try:
+        _check_recorded_base_url("target", reference.target)
         target, target_configuration = load_target(env_file)
     except ProviderConfigError as exc:
         typer.secho(f"Target 配置被拒绝:{exc}", fg=typer.colors.RED, err=True)

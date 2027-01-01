@@ -5,6 +5,17 @@
 
 ***
 
+## 2026-12-30 10:46 AEDT · 模型服务的报错与地址 · 移植到 f18e0c3
+
+- **报错内容。** 模型服务出错时，报错原来会带上最多 300 个字符的回复。报错会进终端、运行记录和报告，而回复可能含有提示词、业务数据或请求头。现在只写错误类型、HTTP 状态、回复大小、校验过的请求编号，以及被点名的、我们自己发送的参数。重试分类、等待时间和当日配额判断不变。没有提供查看原文的开关，否则同样的内容又会进日志。
+- **服务地址。** 地址会写进运行记录和限流键，所以带用户名、密码、查询串或片段的地址一律拒绝，发请求之前就停止。旧记录可以照常查看，但这样的运行不能续跑。没有选择“保存时去掉这些部分”，因为记录里的地址会与实际使用的不同。
+- **不加密的地址。** 非本机的 `http://` 地址仍可使用，每个进程在 stderr 提示一次。局域网地址也提示。不解析域名。
+- **证书。** 文档写明受信任的证书来自哪里、怎样检查和升级 `certifi`。历史约束文件不改，否则旧结果无法离线复现。移植时发现这一节仍说 `http://` 地址没有警告，与新行为矛盾，已改正。
+- **已知限度。** 写在路径里的密钥分辨不出来。设置了系统代理时，发往本机的请求也可能经过代理。
+- 相关 405 项测试在新基线上通过，Ruff 与 Black 通过。没有调用真实服务。
+
+---
+
 ## 2026-12-29 18:51 AEDT · Offline portfolio · Step 05 · Corrections after a second review
 
 - **Hidden misses.** An unstable original test removed a case from the paired results and left only its ID. A fault that the direct assertion always caught and RedCell always missed was therefore invisible. `unstable_details` now gives the result of each check, or `unstable` where status or reason changed. Denominators and rates stay as they were, since a majority vote would hide the disagreement. On 20,000 random worksheets the old and new scripts accepted the same 6,590 and agreed on every original field.

@@ -492,8 +492,10 @@ def run_preflight(
         try:
             roles = load_role_settings(Path(plan_env_file) if plan_env_file else None)
         except ProviderConfigError as exc:
+            missing_file = plan_env_file and not Path(plan_env_file).is_file()
+            name = "gate_plan_env_file" if missing_file else "role_configuration"
             return PreflightReport(
-                checks=[PreflightCheck(name="gate_plan_env_file", passed=False, detail=str(exc))]
+                checks=[PreflightCheck(name=name, passed=False, detail=str(exc))]
             )
     expected_roles = {role.value for role in BillingRole}
     role_names = [name for name, _settings in roles]
