@@ -39,6 +39,8 @@ class RunStore:
     """
 
     def __init__(self, url: str = DEFAULT_URL, *, echo: bool = False) -> None:
+        if url.startswith("sqlite") and "?" in url:
+            _validate_sqlite_options(url)
         connect_args = {"timeout": 30} if url.startswith("sqlite") else {}
         self._engine = create_engine(
             url,
@@ -499,6 +501,20 @@ class RunStore:
     def queries_to_first_impact_success(self, run_id: str) -> int | None:
         """首次 Impact 成功的位置;未成功返回 None。"""
         return self.success_metrics(run_id).queries_to_first_impact_success
+
+
+def _validate_sqlite_options(url: str) -> None:
+    # SQLAlchemy returns repeated options as tuples. sqlite3 takes the two
+    # integer options as signed C ints. Reject bad input before opening the store.
+    query = make_url(url).query
+    for name in ("timeout", "detect_types", "cached_statements"):
+        value = query.get(name)
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            raise ValueError(f"Repeated SQLite option: {name}")
+        if name != "timeout" and not -(2**31) <= int(value) < 2**31:
+            raise ValueError(f"SQLite option out of range: {name}")
 
 
 def open_problem(url: str, exc: Exception) -> str:

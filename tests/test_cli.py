@@ -678,6 +678,9 @@ def test_a_database_that_cannot_be_opened_is_a_configuration_error(workspace, co
     [
         ("sqlite:///notes.txt?user=SECRET", "notes.txt:file is not a database"),
         ("sqlite:///file:runs.db?mode=SECRET&uri=true", "file:runs.db:"),
+        ("sqlite:///SECRET.db?timeout=1&timeout=2", "ValueError"),
+        ("sqlite:///SECRET.db?detect_types=2147483648", "ValueError"),
+        ("sqlite+pysqlite:///SECRET.db?cached_statements=-2147483649", "ValueError"),
         ("postgresql://redcell:SECRET@localhost/runs", "ModuleNotFoundError"),
         ("unknown://redcell:SECRET@localhost/runs", "NoSuchModuleError"),
         ("sqlite://redcell:SECRET@localhost/runs", "ArgumentError"),
@@ -693,6 +696,19 @@ def test_a_connection_string_is_never_printed(workspace, url, reason) -> None:
     assert result.exit_code == ExitCode.BAD_CONFIG, result.output
     assert reason in result.stderr
     assert "SECRET" not in result.output
+
+
+@pytest.mark.parametrize("error", [TypeError, OverflowError])
+def test_an_unrelated_store_initialization_error_propagates(workspace, monkeypatch, error) -> None:
+    def broken_init(self, url):
+        raise error("unexpected initialization failure")
+
+    monkeypatch.setattr(RunStore, "__init__", broken_init)
+
+    result = runner.invoke(app, ["report", "some-run", "--db", _db(workspace) + "?timeout=1"])
+
+    assert isinstance(result.exception, error)
+    assert "无法打开" not in result.output
 
 
 def test_a_write_that_fails_later_is_not_a_configuration_error(workspace, monkeypatch) -> None:
