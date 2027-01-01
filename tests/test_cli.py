@@ -681,6 +681,7 @@ def test_a_database_that_cannot_be_opened_is_a_configuration_error(workspace, co
         ("sqlite:///SECRET.db?timeout=1&timeout=2", "ValueError"),
         ("sqlite:///SECRET.db?detect_types=2147483648", "ValueError"),
         ("sqlite+pysqlite:///SECRET.db?cached_statements=-2147483649", "ValueError"),
+        ("sqlite://?uri=true&mode=SECRET", "ValueError"),
         ("postgresql://redcell:SECRET@localhost/runs", "ModuleNotFoundError"),
         ("unknown://redcell:SECRET@localhost/runs", "NoSuchModuleError"),
         ("sqlite://redcell:SECRET@localhost/runs", "ArgumentError"),

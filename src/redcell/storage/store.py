@@ -506,7 +506,10 @@ class RunStore:
 def _validate_sqlite_options(url: str) -> None:
     # SQLAlchemy returns repeated options as tuples. sqlite3 takes the two
     # integer options as signed C ints. Reject bad input before opening the store.
-    query = make_url(url).query
+    parsed = make_url(url)
+    query = parsed.query
+    if "uri" in query and not parsed.database:
+        raise ValueError("The SQLite uri option needs a database path")
     for name in ("timeout", "detect_types", "cached_statements"):
         value = query.get(name)
         if value is None:
