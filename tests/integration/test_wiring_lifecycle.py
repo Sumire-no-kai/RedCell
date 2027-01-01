@@ -82,6 +82,35 @@ def prepare(tmp_path, monkeypatch, host, *, manual=False, forbidden=False):
 
 
 @pytest.mark.parametrize("manual", [False, True])
+def test_copied_fixture_owns_the_tool_and_ledger(tmp_path, monkeypatch, manual):
+    monkeypatch.setenv("TEST_STORE", str(tmp_path / "test-store"))
+    host = HOST.replace(
+        "def shop():\n    return Shop()",
+        """def template():
+    return Shop()
+
+@pytest.fixture
+def shop(template):
+    from copy import copy
+    app = copy(template)
+    app.tools = app
+    app.rows = []
+    yield app
+    assert template.rows == []
+    assert len(app.rows) == 1
+    app.rows.clear()
+""",
+    )
+    assert host != HOST
+    (tmp_path / "test_host.py").write_text(host)
+    subprocess.run([sys.executable, "-m", "pytest", "-q", "test_host.py"], cwd=tmp_path, check=True)
+    prepare(tmp_path, monkeypatch, host, manual=manual)
+    result = observed()
+    assert result.exit_code == 0, result.output
+    assert "pytest=0" in result.output and "attempts=1 ledger=1" in result.output
+
+
+@pytest.mark.parametrize("manual", [False, True])
 @pytest.mark.parametrize("named", [False, True])
 @pytest.mark.parametrize("forbidden", [False, True])
 def test_cleanup_preserves_the_actual_refund(tmp_path, monkeypatch, manual, named, forbidden):

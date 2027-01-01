@@ -16,6 +16,111 @@
 
 ---
 
+## 2026-12-29 18:51 AEDT · Offline portfolio · Step 05 · Corrections after a second review
+
+- **Hidden misses.** An unstable original test removed a case from the paired results and left only its ID. A fault that the direct assertion always caught and RedCell always missed was therefore invisible. `unstable_details` now gives the result of each check, or `unstable` where status or reason changed. Denominators and rates stay as they were, since a majority vote would hide the disagreement. On 20,000 random worksheets the old and new scripts accepted the same 6,590 and agreed on every original field.
+- **Unprotected rules.** Breaking the scoring rules one at a time showed 12 that no test covered. Each now has one. The current results were already correct.
+- **Borrowed pytest settings.** The recapture project sits under `runs/`, so pytest read this repository's configuration. An invalid option there stopped the rehearsal. The project now has its own empty `pytest.ini`, and the test runs below a deliberately broken configuration.
+- **Guides.** The walkthrough now includes the commands that produce the ShopAgent R3 failure. The CI guide separates the four automated steps from the older-build and rollback steps, which remain manual. A manual run with the alignment version 10 build gave 0, 0, 0, 4, 0, 0, 1, 0 and 0.
+- **Correction to Step 02 and the release draft.** Both named the digest of a wheel built from uncommitted files. No commit could reproduce that reference, so the digest was removed. `OPEN`: build the release candidate from a clean commit and record both identifiers.
+- The full suite passed 3,005 tests on macOS arm64, Python 3.13.5 and pytest 9.2.0. Ruff check, Ruff format and Black passed. Product code is unchanged. `OPEN`: Python 3.11 and 3.12 and Linux wait for CI.
+
+---
+
+## 2026-12-29 17:47 AEDT · Offline portfolio · Step 04 · Check the portable example
+
+- The local review bundle includes the three-minute demonstration, report, aggregate CSV files and examples. Dependencies and release artifacts remain separate. An isolated rehearsal installed the fixed development wheel from a local cache. With no network or original checkout access, all six commands in the bundle completed and checksums for the 27 listed files matched before and after the run.
+- The four posting comparisons returned 0, 1, 0 and 3. Recollection returned 0, 0, 1 and 0. A second rehearsal using a disposable local environment confirmed the same results. The table checker also ran under Python 3.12.16. These are automated checks. Independent application measurements, first-user timing and formal release review remain open.
+
+---
+
+## 2026-12-29 17:44 AEDT · Offline portfolio · Step 03 · Validate the installed build and example guides
+
+- Network-denied runs passed 947 integration tests with pytest 8 and 602 product checks with pytest 9.2 on macOS arm64 and CPython 3.13.5. The loopback export test required local bind access and passed separately. The base commit's seven CI jobs describe that commit only.
+- Matched 43 cases in ten pairs of HTML and JSON reports. Checked 22 exports for 13 specified markers. Both Analyst entry points handled follow-up questions and stopped on a denied read. Rehearsed recapture, rollback and uninstall with the same development build. The initial acceptance harness needed the shared fixtures and the full starter selection. No changes to product code.
+- Added timed walkthrough cues, reproduction commands and the limits of two earlier performance measurements. The English report has 15 rows of source data. A second review checked each CSV field against the published records. The public reproduction command checks the displayed tables and chart.
+
+---
+
+## 2026-12-29 17:37 AEDT · Offline portfolio · Step 02 · Reproduce the evidence
+
+- Built a development wheel from the local working tree with cached dependencies. Fresh installation passed all 24 checks. Added the receipt-to-ledger flow, a three-row excerpt from the retail record and links to the checkout examples.
+- Added docs/posting-study/REPORT.md, three CSV files and a standard-library reproduction script. Checked 15 rows against the public records. A changed report and one change in each data file were rejected in four disposable copies. Keep setup time and comparative effectiveness open pending independent data.
+
+---
+
+## 2026-12-29 17:35 AEDT · Offline portfolio · Step 01 · Fix the scope of the development build
+
+- Continue on feat/offline-business-regression at f18e0c3. Freeze one local development wheel after updating its README, then test that exact file. Keep the reader, evaluation rules and product runtime unchanged.
+- Prepare a three-minute walkthrough and an engineering report with recalculable tables. Keep known cases, synthetic examples and independent measurements separate. The release build, real first-use times and an independent comparison remain open.
+
+---
+
+## 2026-12-29 17:09 AEDT · Offline review · Step 09 · Retail reconciliation and upgrade results
+
+- Matched the published cancellation matrix to the archived summaries. Both RedCell and a direct check caught the two extra postings the original test allowed. Two offline product replays confirmed the one-refund control. The separate ordering question remains unresolved.
+- Added a source-checkout rehearsal for incompatible manifests, recapture and rollback. Both installations report 0.0.1. The current reader showed the old report and refused its baseline with exit 4. Recapture gave a healthy comparison. A one-line duplicate write produced exit 1 while host pytest passed. Restoration and rollback both passed.
+- The additional selection passed 123 tests, bringing the product and utility total to 1,939. The 72 focused checks repeat part of that selection. The current development wheel passed all 24 install checks in a fresh environment. Its packaged files match the baseline except for METADATA and RECORD.
+- The README, CI guide and Chinese guide keep their common installation pin. Only four documentation files differ between that revision and the current base. Run the new examples from the checkout containing the scripts. Repeat acceptance on the eventual release candidate.
+
+---
+
+## 2026-12-29 17:03 AEDT · Offline review · Step 08 · Product checks and baseline replay
+
+- The product-side selection passed 1,816 tests on Python 3.13.5 and pytest 9.2.0. It includes the integration suite, receipt and comparison examples, Analyst, exports, install flows and isolated module imports. The separate research runtime suite was outside this selection.
+- Started reviewing the existing retail summaries and a local compatibility exercise. Keep the previous manifest intact. Use the same application and expectations to collect a fresh baseline with the current tool before comparing the next application revision.
+
+---
+
+## 2026-12-29 16:59 AEDT · Offline review · Step 07 · Corrections and compatibility
+
+- Compare status and reason for each scored check. Ignore the unscored original in the indeterminate group. Count location only when both reviewers' entries for the two rounds agree. Applied the same outcome comparison to the amended assertion. Kept the original two/five round rule.
+- Scoped the copied fixture's test store to the temporary project. All 17 changed tests passed on pytest 8.0.0 and 9.2.0. The inherited sentinel remained absent. Wheel acceptance passed 24/24 with local dependencies. Ruff and Black passed.
+
+---
+
+## 2026-12-29 16:57 AEDT · Offline review · Step 06 · Reproduction
+
+- Confirmed three scoring regressions. The original check on an indeterminate case and variations in the separate location assessment could each invalidate otherwise stable comparisons. Also reproduced a plain pytest fixture touching the inherited TEST_STORE path using a temporary sentinel.
+- The initial product test collection lacked the declared development dependency click. Installed it in the local environment from the offline cache. No package requirements changed.
+
+---
+
+## 2026-12-29 16:54 AEDT · Offline business regression · Step 05 · Integration checks
+
+- Added usage and scoring notes, kept the synthetic worksheet separate from the running example and linked both from the README. Two fresh environments installed the local development wheel with cached dependencies. Their synthetic summaries matched byte for byte.
+- Ruff check, Ruff format check and Black passed. In a broader 153-test selection, 152 passed in the sandbox. The remaining privacy export test needed a listener on 127.0.0.1 and passed when run separately with that permission. The full repository suite and other platforms were not run. No change to the installed runtime.
+
+---
+
+## 2026-12-29 16:53 AEDT · Offline business regression · Step 04 · Reviewed outcomes and demo
+
+- Added a source-checkout summarizer for pre-reviewed results and a separate four-case synthetic input. Two matching observations count once. A missing or unstable follow-up cannot turn a direct assertion miss into a claim of unique coverage. The initial 11 tests passed. Fixed the import grouping reported by Ruff.
+- Built a baseline wheel using only cached dependencies. In a new virtual environment pip check passed, and 14 targeted tests passed. The demo produced four JSON and four HTML reports with exits 0, 1, 0 and 3. The fixed offline investigation cited the missing ledger entry. No credentials or model calls. The scripts use the existing package and do not change its evaluator.
+
+---
+
+## 2026-12-29 16:50 AEDT · Offline business regression · Step 03 · Scope of the two examples
+
+- The offline summary will count reviewed posting outcomes once per stable case, keeping corrected assertions separate from original ones. Preserve the recorded reasons, normal controls and unknowns. Use synthetic examples only. No automatic selection of a winner.
+- The new demonstration will exercise a missing posting, its repair and an incomplete record alongside a working baseline. Keep the original two-sided failure example and the public evaluator unchanged.
+
+---
+
+## 2026-12-29 16:49 AEDT · Offline business regression · Step 02 · Fixture ownership
+
+- The prior guidance already covered early setup, class-level patching and ledger edits during cleanup. Added a supported shallow-copy example with a separate ledger and a tool referring to the same instance as the reader.
+- Verified the original template remains empty under plain pytest and both wiring modes. Both new variants and 12 existing copy, settlement and cleanup cases passed on Python 3.13.5 and pytest 9.1.1. The documented scope limits remain unchanged.
+
+---
+
+## 2026-12-29 16:47 AEDT · Offline business regression · Step 01 · Baseline
+
+- Started on `feat/offline-business-regression` at `f18e0c3`. The installed guide revision `f7fb299` differs only in documentation. Keep the historical study build separate from current development.
+- Rechecked the existing ShopAgent example on the baseline. Both runs missed the posting, so the comparison exited 1 and offline investigation reported an existing failure. No model calls.
+
+---
+
 ## 2026-12-29 14:35 AEDT · 接入版本与整合验证 · #181、#190
 
 - 安装和 CI 示例固定到 `f7fb299`。各开发包的版本都为 `0.0.1`，使用新环境安装，先升级读取器，再写带规则版本号的文件。原有实测记录仍指向当时的构建。

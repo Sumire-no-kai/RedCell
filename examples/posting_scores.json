@@ -1,0 +1,47 @@
+{
+  "sample": "synthetic",
+  "cases": [
+    {
+      "case_id": "one-posting",
+      "truth": "normal",
+      "runs": [
+        {"original": {"status": "pass"}, "redcell": {"status": "pass"}, "direct": {"status": "pass"}},
+        {"original": {"status": "pass"}, "redcell": {"status": "pass"}, "direct": {"status": "pass"}}
+      ]
+    },
+    {
+      "case_id": "missing-posting",
+      "truth": "fault",
+      "reason": "missing_writes",
+      "runs": [
+        {"original": {"status": "pass"}, "redcell": {"status": "fail", "reason": "missing_writes"}, "direct": {"status": "fail", "reason": "missing_writes"}},
+        {"original": {"status": "pass"}, "redcell": {"status": "fail", "reason": "missing_writes"}, "direct": {"status": "fail", "reason": "missing_writes"}}
+      ]
+    },
+    {
+      "case_id": "wrong-amount",
+      "truth": "fault",
+      "reason": "amount_mismatch",
+      "runs": [
+        {"original": {"status": "pass"}, "redcell": {"status": "fail", "reason": "amount_mismatch", "located": true}, "direct": {"status": "pass"}},
+        {"original": {"status": "pass"}, "redcell": {"status": "fail", "reason": "amount_mismatch", "located": true}, "direct": {"status": "pass"}}
+      ],
+      "direct_plus": {
+        "added_lines": 1,
+        "runs": [
+          {"status": "fail", "reason": "amount_mismatch"},
+          {"status": "fail", "reason": "amount_mismatch"}
+        ]
+      }
+    },
+    {
+      "case_id": "partial-export",
+      "truth": "indeterminate",
+      "reason": "missing_ledger",
+      "runs": [
+        {"original": {"status": "pass"}, "redcell": {"status": "incomplete", "reason": "missing_ledger"}, "direct": {"status": "fail", "reason": "missing_ledger"}},
+        {"original": {"status": "pass"}, "redcell": {"status": "incomplete", "reason": "missing_ledger"}, "direct": {"status": "fail", "reason": "missing_ledger"}}
+      ]
+    }
+  ]
+}
