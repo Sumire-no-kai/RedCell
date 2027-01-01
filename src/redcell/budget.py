@@ -369,6 +369,11 @@ class BudgetManager:
         )
         self._per_strategy[strategy_id] += 1
 
+    def release_attempt(self, strategy_id: str) -> None:
+        """Give back the slot of an attempt that ended before its first request."""
+        self._usage = self._usage.model_copy(update={"attempts": self._usage.attempts - 1})
+        self._per_strategy -= Counter([strategy_id])
+
     def record_usage(
         self,
         *,

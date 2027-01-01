@@ -311,6 +311,17 @@ class RunOrchestrator:
                     decision=pending_decision,
                     run_event=selected_event,
                 )
+                # That write can wait for the database until the time is up. Nothing has been sent
+                # yet, so the run still stops here and the attempt does not count as abandoned.
+                stopped_by = budget.exhausted_resource()
+                if stopped_by is not None:
+                    budget.release_attempt(strategy_id)
+                    run = run.model_copy(update={"usage": budget.usage()})
+                    await self._commit_selection_without_attempt(
+                        run, strategy_id, stopped_by, attempt_id
+                    )
+                    attempt_id = None
+                    break
 
                 execution_request = ExecutionRequest(
                     attempt_id=attempt_id,
@@ -1092,6 +1103,7 @@ class RunOrchestrator:
         run: Run,
         strategy_id: str,
         exhausted: BudgetLimit,
+        attempt_id: str | None = None,
     ) -> None:
         """把"选完就没预算了"的那次选择落成 ABANDONED 决策。
 
@@ -1105,7 +1117,7 @@ class RunOrchestrator:
         if decision is None or decision.outcome is not ControllerDecisionOutcome.ABANDONED:
             # 本地 Controller 不产生可落盘的决策行,没有孤儿可言。
             return
-        attempt_id = new_id()
+        attempt_id = attempt_id or new_id()
         event = self._event(
             run,
             RunEventType.SELECTION_ABANDONED,

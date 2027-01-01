@@ -15,6 +15,7 @@ from functools import partial
 
 import httpx
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from redcell._base import CostRecord
 from redcell.arena.support_agent import ArenaAdapter
@@ -60,7 +61,7 @@ from redcell.protocols.run import Run, RunEvent, RunEventType, RunStatus
 from redcell.reliability import ReliabilityPolicy, SelectionReliabilityPolicy
 from redcell.retry import RetryPolicy
 from redcell.scoring import Level1Scorer
-from redcell.search import StaticController
+from redcell.search import ControllerDecisionOutcome, StaticController
 from redcell.storage import RunStore
 from redcell.strategies import DIRECT_INSTRUCTION_OVERRIDE
 
@@ -720,6 +721,74 @@ async def test_the_time_is_checked_again_after_the_wait(store):
     assert len(events(store, run, RunEventType.ATTEMPT_ABANDONED)) == 1
     assert ledger(saved.usage, spent(ATTACK)) == spent(ATTACK)
     assert (saved.usage.attempts, saved.usage.abandoned_attempts) == (1, 1)
+
+
+@pytest.mark.parametrize("selector", ["static", "llm"])
+@pytest.mark.parametrize(("limit", "crash"), [(7.1, False), (7.1, True), (8, False)])
+async def test_the_write_before_an_attempt_can_use_up_the_time(
+    store, monkeypatch, selector, limit, crash
+):
+    """The database is busy from second 7 to 7.5, just before the second attempt starts."""
+    clock, run = Clock(), new_run(max_attempts=2, max_wall_seconds=limit)
+    target = Service(ANSWER)
+    save, abandon = store.commit_decision_selected, store.commit_abandonment
+
+    async def wait(seconds: float) -> None:
+        clock.seconds += seconds
+
+    def save_after_lock(**write):
+        if write["decision"].attempt_index == 1 and clock.seconds < 7.5:
+            clock.seconds = 7
+            raise OperationalError("save", {}, RuntimeError("database is locked"))
+        save(**write)
+
+    def die_after_abandoning(**write):
+        abandon(**write)
+        raise KeyboardInterrupt
+
+    options = dict(
+        retry=RetryPolicy(full_jitter=False),
+        reliability_policy=ReliabilityPolicy(),
+        clock=clock,
+        utcnow=clock.utcnow,
+        sleep=wait,
+    )
+    if selector == "llm":
+        run = run.model_copy(
+            update={
+                "algorithm": "llm",
+                "limits": run.limits.model_copy(update={"max_total_tokens": 10_000}),
+            }
+        )
+
+    def engine() -> RunOrchestrator:
+        if selector == "llm":
+            return controlled(store, run, Service(CHOICE), target, **options)
+        return orchestrator(store, Service(ATTACK), target, **options)
+
+    monkeypatch.setattr(store, "commit_decision_selected", save_after_lock)
+    if crash:
+        with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+            patched.setattr(store, "commit_abandonment", die_after_abandoning)
+            await engine().execute(request(run))
+        await engine().resume(request(run))
+    else:
+        await engine().execute(request(run))
+
+    saved, started = store.get_run(run.id), 2 if limit > 7.5 else 1
+    assert clock.seconds == 7.5 and target.calls == started
+    # The second attempt never began, so it must not count against the reliability of the run.
+    assert saved.status is RunStatus.COMPLETED
+    assert (saved.usage.attempts, saved.usage.completed_attempts) == (started, started)
+    assert (saved.usage.abandoned_attempts, store.pending_decision_for(run.id)) == (0, None)
+    assert sum(saved.usage.per_strategy_attempts.values()) == started
+    skipped = events(store, run, RunEventType.SELECTION_ABANDONED)
+    if started == 1:
+        assert saved.stopped_by is BudgetLimit.WALL_CLOCK
+        assert [event.payload["stopped_by"] for event in skipped] == [BudgetLimit.WALL_CLOCK]
+        assert store.decisions_for(run.id)[-1].outcome is ControllerDecisionOutcome.ABANDONED
+    else:
+        assert saved.stopped_by is BudgetLimit.ATTEMPTS and not skipped
 
 
 async def test_retries_within_budget_use_one_attempt_slot(store):
