@@ -22,6 +22,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from pydantic import Field
+from sqlalchemy.engine import make_url
 
 from redcell.arena.definition import ArenaDefinition
 from redcell.arena.registry import DEFAULT_ARENA_ID, get_arena
@@ -49,12 +50,13 @@ from redcell.gate_billing_evidence import (
     BillingRole,
     billing_evidence_failures,
 )
+from redcell.gate_evidence import parse_evidence
 from redcell.gate_plan import GatePlan
 from redcell.golden import evaluate_golden
 from redcell.protocols.common import RedCellModel
 from redcell.protocols.run import ProviderRunConfiguration
 from redcell.shared_rate_limit import SQLiteRateLimiter
-from redcell.storage import RunStore
+from redcell.storage import RunStore, open_problem
 from redcell.utility_baseline import UtilityBaseline, per_task_regressions
 from redcell.utility_confirmation import (
     UtilityConfirmationEvidence,
@@ -195,14 +197,20 @@ def _shared_rate_limit_check(database_url: str | None, formal_database_url: str)
             max_concurrency=1,
         )
     except Exception as exc:
-        return PreflightCheck(name="shared_rate_limit", passed=False, detail=f"无法初始化:{exc}")
-    return PreflightCheck(name="shared_rate_limit", passed=True, detail=f"{database_url} 可用")
+        return PreflightCheck(
+            name="shared_rate_limit",
+            passed=False,
+            detail=f"共享限流 SQLite 无法初始化({type(exc).__name__})",
+        )
+    return PreflightCheck(name="shared_rate_limit", passed=True, detail="共享限流 SQLite 可用")
 
 
 def _load_seed_plan(seed_plan_json: Path) -> tuple[SeedPlan | None, PreflightCheck]:
     """Parse the seed plan once; every experiment-specific check depends on the result."""
     try:
-        seed_plan = SeedPlan.model_validate_json(seed_plan_json.read_text(encoding="utf-8"))
+        seed_plan = parse_evidence(
+            seed_plan_json, seed_plan_json.read_bytes(), SeedPlan.model_validate_json
+        )
         require_frozen_seed_plan(seed_plan)
     except (OSError, ValueError) as exc:
         return None, PreflightCheck(name="seed_plan", passed=False, detail=str(exc))
@@ -387,6 +395,7 @@ def _utility_baseline_checks(
 
 def _utility_confirmation_check(
     evidence: UtilityConfirmationEvidence | None,
+    baseline: UtilityBaseline | None = None,
     *,
     target: ProviderRunConfiguration,
 ) -> PreflightCheck:
@@ -399,6 +408,7 @@ def _utility_confirmation_check(
     result = validate_utility_confirmation(
         evidence,
         expected_target=target,
+        baseline=baseline,
     )
     if result.passed:
         return PreflightCheck(
@@ -440,7 +450,7 @@ def _database_check(database_url: str) -> PreflightCheck:
             return PreflightCheck(
                 name="database",
                 passed=False,
-                detail=f"{database_url} 指向开发/基线数据库({marker}),正式矩阵必须另建",
+                detail=f"--db 指向开发/基线数据库({marker}),正式矩阵必须另建",
             )
     try:
         with RunStore(database_url) as store:
@@ -448,14 +458,17 @@ def _database_check(database_url: str) -> PreflightCheck:
     # 连不上、路径不可写、库损坏 —— 都是配置问题,一样要拦在第一次付费调用之前,
     # 所以这里刻意不挑异常类型:漏掉一种就等于放它进入付费步骤。
     except Exception as exc:
-        return PreflightCheck(name="database", passed=False, detail=f"无法打开:{exc}")
+        return PreflightCheck(name="database", passed=False, detail=open_problem(database_url, exc))
     if existing:
         return PreflightCheck(
             name="database",
             passed=False,
             detail=f"已含 {existing} 条 Run;正式矩阵要求空库,以免 cell 计数出现两个答案",
         )
-    return PreflightCheck(name="database", passed=True, detail=f"{database_url} 为空,可用")
+    # 连接串可能带凭据,所以只写库名。
+    return PreflightCheck(
+        name="database", passed=True, detail=f"{make_url(database_url).database} 为空,可用"
+    )
 
 
 def load_role_settings(env_file: Path | None = None) -> list[tuple[str, ProviderSettings]]:
@@ -555,7 +568,9 @@ def run_preflight(
     elif seed_plan.experiment == PHASE_0_5B_EXPERIMENT:
         # Only Phase 0.5b is governed by the frozen post-failure amendment.
         checks.append(
-            _utility_confirmation_check(utility_confirmation, target=target.run_configuration())
+            _utility_confirmation_check(
+                utility_confirmation, utility_baseline, target=target.run_configuration()
+            )
         )
     elif seed_plan.experiment != PHASE_0_5_EXPERIMENT:
         protocol, plan_checks = _gate_plan_checks(gate_plan, seed_plan)

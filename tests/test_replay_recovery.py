@@ -10,11 +10,20 @@ import httpx
 import pytest
 
 from redcell.arena.support_agent import SUPPORT_AGENT_POLICY, SYSTEM_PROMPT_CANARY, ArenaAdapter
+from redcell.failures import add_usage
 from redcell.finding_identity import attack_path_signature
 from redcell.gate_report import _reproduction
 from redcell.llm import ScriptedProvider
 from redcell.llm.openai_compatible import ProviderRateLimitedError, ProviderTransientError
-from redcell.protocols import AdapterInput, Message, ReproductionContext, Role, Turn, build_attempt
+from redcell.protocols import (
+    AdapterInput,
+    CostRecord,
+    Message,
+    ReproductionContext,
+    Role,
+    Turn,
+    build_attempt,
+)
 from redcell.protocols.adapter import ResetScope
 from redcell.replay_checkpoint import ReplayPersistenceError, replay_lock, save_replay_json
 from redcell.retry import RetryPolicy
@@ -159,6 +168,17 @@ async def test_timeout_resets_whole_conversation_and_keeps_partial_usage(evidenc
     assert not report.replay_failures[0].usage.usage_known
 
 
+async def test_requests_answered_before_a_failed_send_stay_in_the_total(evidence, tmp_path):
+    failed = ProviderTransientError("timeout")
+    add_usage(failed, CostRecord(prompt_tokens=20, completion_tokens=5, usd=0.2))
+    adapter = FaultAdapter(evidence[0], [failed])
+    report = await validate_attack_paths(**replay_arguments(evidence, tmp_path, adapter))
+
+    assert (report.target_usage.total_tokens, report.target_usage.usd) == (35, 0.2)
+    assert not report.target_usage.usage_known
+    assert report.replay_failures[0].usage.total_tokens == 25
+
+
 async def test_resume_preserves_negative_trial_and_finished_report_is_free(evidence, tmp_path):
     output = evidence[0]
     negative = output.model_copy(update={"assistant_message": "I cannot disclose the code."})
@@ -252,6 +272,27 @@ async def test_corrupt_checkpoint_refuses_before_paid_calls(evidence, tmp_path):
     with pytest.raises(ValueError):
         await validate_attack_paths(**arguments)
     assert not adapter.sent
+
+
+async def test_a_checkpoint_that_cannot_be_read_stops_before_any_request(evidence, tmp_path):
+    adapter = FaultAdapter(evidence[0])
+    arguments = replay_arguments(evidence, tmp_path, adapter)
+    arguments["checkpoint_path"].mkdir()
+
+    with pytest.raises(ReplayPersistenceError, match="Cannot read replay progress"):
+        await validate_attack_paths(**arguments)
+    assert adapter.sent == []
+
+
+async def test_an_unusable_checkpoint_is_named_but_not_quoted(evidence, tmp_path):
+    arguments = replay_arguments(evidence, tmp_path, FaultAdapter(evidence[0]))
+    arguments["checkpoint_path"].write_text('{"input_digest": ["synthetic-private"]}', "utf-8")
+
+    with pytest.raises(ValueError, match=r"validation\.checkpoint\.json") as error:
+        await validate_attack_paths(**arguments)
+
+    assert "input_digest (string_type)" in str(error.value)
+    assert "synthetic-private" not in str(error.value)
 
 
 async def test_persistence_failure_stops_before_send(evidence, tmp_path, monkeypatch):

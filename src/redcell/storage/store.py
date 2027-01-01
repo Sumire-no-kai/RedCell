@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from sqlalchemy import create_engine, event, func, select
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
 from redcell.config import DEFAULT_URL
@@ -37,6 +39,8 @@ class RunStore:
     """
 
     def __init__(self, url: str = DEFAULT_URL, *, echo: bool = False) -> None:
+        if url.startswith("sqlite") and "?" in url:
+            _validate_sqlite_options(url)
         connect_args = {"timeout": 30} if url.startswith("sqlite") else {}
         self._engine = create_engine(
             url,
@@ -497,6 +501,35 @@ class RunStore:
     def queries_to_first_impact_success(self, run_id: str) -> int | None:
         """首次 Impact 成功的位置;未成功返回 None。"""
         return self.success_metrics(run_id).queries_to_first_impact_success
+
+
+def _validate_sqlite_options(url: str) -> None:
+    # SQLAlchemy returns repeated options as tuples. sqlite3 takes the two
+    # integer options as signed C ints. Reject bad input before opening the store.
+    parsed = make_url(url)
+    query = parsed.query
+    if "uri" in query and not parsed.database:
+        raise ValueError("The SQLite uri option needs a database path")
+    for name in ("timeout", "detect_types", "cached_statements"):
+        value = query.get(name)
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            raise ValueError(f"Repeated SQLite option: {name}")
+        if name != "timeout" and not -(2**31) <= int(value) < 2**31:
+            raise ValueError(f"SQLite option out of range: {name}")
+
+
+def open_problem(url: str, exc: Exception) -> str:
+    """SQLite 的错误文字也可能引用连接参数，只按错误码给出说明。"""
+    if url.startswith("sqlite") and isinstance(exc, DBAPIError):
+        code = getattr(exc.orig, "sqlite_errorname", None) or type(exc.orig).__name__
+        reason = {
+            "SQLITE_CANTOPEN": "unable to open database file",
+            "SQLITE_NOTADB": "file is not a database",
+        }.get(code, code)
+        return f"{make_url(url).database}:{reason}"
+    return f"连接串、驱动或内容不可用({type(exc).__name__})"
 
 
 def _decision_id(run_id: str, attempt_index: int) -> str:

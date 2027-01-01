@@ -9,6 +9,7 @@ from typing import TypeVar
 
 from pydantic import Field
 
+from redcell._base import CostRecord
 from redcell.failures import (
     DeliveryStatus,
     FailureKind,
@@ -16,11 +17,18 @@ from redcell.failures import (
     FailureStage,
     RetrySafety,
     SideEffectStatus,
+    StructuredExecutionError,
+    usage_of,
 )
+from redcell.llm.base import LLMProviderExhaustedError
 
 # 只依赖 provider 的异常类型。openai_compatible 只向下依赖 llm.base 与 protocols.common,
 # 不会与本模块形成环 —— 有 test_module_imports 的逐模块子进程导入兜底。
-from redcell.llm.openai_compatible import ProviderRateLimitedError, ProviderTransientError
+from redcell.llm.openai_compatible import (
+    ProviderConfigurationError,
+    ProviderRateLimitedError,
+    ProviderTransientError,
+)
 from redcell.protocols.common import RedCellModel
 from redcell.reliability import ReliabilityPolicy
 
@@ -203,6 +211,40 @@ async def retry_provider_call(
         await sleep(delay)
 
 
+def maybe_billed(exc: BaseException) -> bool:
+    """Whether the request that ended in ``exc`` may have been charged.
+
+    Only two things prove that it was not. The request never left, because no connection was
+    made. Or it was refused: a 429, another rejected request, or an offline provider without a
+    reply left. A ``StructuredExecutionError`` already states its own usage. Everything else,
+    including an unexpected local error, can follow a paid reply, so the cost is unknown and
+    must not read as a measured zero.
+    """
+    if isinstance(exc, ProviderTransientError) and not exc.request_sent:
+        return False
+    return not isinstance(
+        exc,
+        (
+            ProviderRateLimitedError,
+            ProviderConfigurationError,
+            LLMProviderExhaustedError,
+            StructuredExecutionError,
+        ),
+    )
+
+
+def failed_call_cost(exc: BaseException) -> CostRecord:
+    """What a model call that ended in ``exc`` adds to the ledger.
+
+    Replies that arrived before the failure are part of it. The total is only a lower bound
+    when the last request may have been billed as well.
+    """
+    cost = usage_of(exc)
+    if isinstance(exc, StructuredExecutionError):
+        cost += exc.failure.usage
+    return cost + CostRecord(usage_known=not maybe_billed(exc))
+
+
 def _preflight_failure(
     exc: Exception,
     kind: FailureKind,
@@ -229,5 +271,7 @@ __all__ = [
     "RETRY_AFTER_KEY",
     "ReliabilityPolicy",
     "RetryPolicy",
+    "failed_call_cost",
+    "maybe_billed",
     "retry_provider_call",
 ]

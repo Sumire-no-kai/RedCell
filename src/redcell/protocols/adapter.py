@@ -231,6 +231,11 @@ class TargetAdapter(ABC):
         """安全重试能力。未覆盖时返回保守默认值。"""
         return AdapterCapabilities()
 
+    @property
+    def is_free(self) -> bool:
+        """True only when no request to this target can ever be billed."""
+        return False
+
     @abstractmethod
     async def send(self, payload: AdapterInput) -> AdapterOutput:
         """发一轮对话,拿回目标的完整可观测行为。"""

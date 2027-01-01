@@ -181,13 +181,14 @@ def test_controls_summary(positive, negative, lines) -> None:
             [
                 "  PASS p: p detail",
                 "  PASS q: q detail",
-                "用量    sends=0 tokens=0+0 cost=$0.0000 truncated=0 models=-",
+                "用量    requests=0 sends=0 tokens=0+0 cost=$0.0000 truncated=0 models=-",
             ],
         ),
         (
             {
                 "outcomes": [_outcome("p"), _outcome("q", False)],
                 "usage": PositiveControlUsage(
+                    requests=5,
                     sends=3,
                     prompt_tokens=40,
                     completion_tokens=20,
@@ -201,13 +202,13 @@ def test_controls_summary(positive, negative, lines) -> None:
             [
                 "  PASS p: p detail",
                 "  FAIL q: q detail",
-                "用量    sends=3 tokens=40+20 cost=$0.1235 truncated=1 models=a,b",
+                "用量    requests=5 sends=3 tokens=40+20 cost=至少 $0.1235 truncated=1 models=a,b",
             ],
         ),
         (
-            {"aborted": "max_cost", "usage": PositiveControlUsage(cost_usd=1)},
+            {"aborted": "max_cost", "usage": PositiveControlUsage(requests=1, cost_usd=1)},
             False,
-            ["用量    sends=0 tokens=0+0 cost=$1.0000 truncated=0 models=-"],
+            ["用量    requests=1 sends=0 tokens=0+0 cost=$1.0000 truncated=0 models=-"],
         ),
     ],
     ids=["passing", "failing_with_unknown_usage", "aborted"],

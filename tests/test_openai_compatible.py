@@ -7,12 +7,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 import time
+from math import isfinite
 
 import httpx
 import pytest
 
+from redcell.budget import BudgetLimit, BudgetLimits, BudgetManager
+from redcell.failures import usage_of
 from redcell.llm import (
     LLMMessage,
     LLMToolCall,
@@ -24,8 +28,9 @@ from redcell.llm import (
     ProviderTransientError,
     TokenPricing,
 )
-from redcell.protocols import Role
+from redcell.protocols import CostRecord, Role
 from redcell.protocols.run import UsageAccountingMode
+from redcell.retry import failed_call_cost, maybe_billed
 from redcell.shared_rate_limit import SQLiteRateLimiter
 
 _OK_BODY = {
@@ -59,6 +64,30 @@ def _user(text: str) -> list[LLMMessage]:
     return [LLMMessage(role=Role.USER, content=text)]
 
 
+@pytest.mark.parametrize("step", ["_record_success", "_release"])
+@pytest.mark.parametrize("error", [sqlite3.OperationalError, asyncio.CancelledError])
+async def test_a_paid_reply_keeps_its_usage_when_the_shared_limiter_fails(
+    tmp_path, monkeypatch, step, error
+) -> None:
+    limiter = SQLiteRateLimiter(
+        f"sqlite:///{tmp_path / 'limits.db'}",
+        provider_key="glm",
+        min_interval_seconds=0,
+        max_concurrency=1,
+    )
+
+    def fail(*_args, **_kwargs):
+        raise error("while saving the lease")
+
+    monkeypatch.setattr(limiter, step, fail)
+    with pytest.raises(error) as failed:
+        await _provider(shared_limiter=limiter).complete(_user("hi"))
+
+    usage = _OK_BODY["usage"]
+    assert usage_of(failed.value).prompt_tokens == usage["prompt_tokens"] > 0
+    assert usage_of(failed.value).completion_tokens == usage["completion_tokens"]
+
+
 # ── 正常路径 ────────────────────────────────────────────────
 
 
@@ -70,6 +99,23 @@ async def test_parses_content_tokens_and_latency() -> None:
     assert response.completion_tokens == 300
     assert response.total_tokens == 1500
     assert response.latency_ms > 0
+
+
+def test_ten_equal_charges_cost_ten_times_as_much() -> None:
+    """In binary, this price falls just short of 0.0002748 and hides that the limit is reached."""
+    prices = TokenPricing(
+        input_usd_per_mtok=0.15, output_usd_per_mtok=0.6, cached_input_usd_per_mtok=0.075
+    )
+    charge = prices.cost_for(500, 333)
+    budget = BudgetManager(BudgetLimits(max_cost_usd=0.002748))
+    for _ in range(9):
+        budget.record_usage(cost_usd=charge)
+    assert budget.exhausted() is None
+    budget.record_usage(cost_usd=charge)
+
+    assert charge == 0.0002748
+    assert budget.exhausted() is BudgetLimit.COST
+    assert prices.cost_for(700, 100, 200) == 0.00015
 
 
 async def test_total_minus_prompt_accounts_hidden_thinking_tokens() -> None:
@@ -132,6 +178,120 @@ async def test_total_minus_prompt_rejects_missing_or_inconsistent_total(usage: d
 
     with pytest.raises(ProviderProtocolError):
         await provider.complete(_user("你好"))
+
+
+@pytest.mark.parametrize(
+    "choices",
+    [
+        None,
+        [],
+        ["text"],
+        [{"message": None}],
+        [{"message": {"content": 123}}],
+        [{"message": {"content": "", "tool_calls": {}}}],
+        [{"message": {"content": "", "tool_calls": [{"id": "c1"}]}}],
+    ],
+)
+async def test_a_reply_that_cannot_be_read_still_reports_its_usage(choices) -> None:
+    body = {"choices": choices, "usage": {"prompt_tokens": 21, "completion_tokens": 19}}
+    prices = TokenPricing(input_usd_per_mtok=1, output_usd_per_mtok=2, cached_input_usd_per_mtok=0)
+    provider = _provider(
+        httpx.MockTransport(lambda _: httpx.Response(200, json=body)), pricing=prices
+    )
+
+    with pytest.raises(ProviderProtocolError) as failed:
+        await provider.complete(_user("hi"))
+
+    cost = failed_call_cost(failed.value)
+    assert (cost.prompt_tokens, cost.completion_tokens) == (21, 19)
+    assert cost.usd == pytest.approx(0.000059)
+    # A broken reply proves a lower bound, never the whole bill.
+    assert not cost.usage_known
+
+
+_TOTAL_MINUS_PROMPT = UsageAccountingMode.TOTAL_MINUS_PROMPT_V1
+
+
+@pytest.mark.parametrize(
+    ("usage", "mode", "tokens"),
+    [
+        (None, UsageAccountingMode.PROMPT_COMPLETION_V1, (0, 0)),
+        ("21", UsageAccountingMode.PROMPT_COMPLETION_V1, (0, 0)),
+        ({"prompt_tokens": 21}, UsageAccountingMode.PROMPT_COMPLETION_V1, (21, 0)),
+        (
+            {"prompt_tokens": 21, "completion_tokens": True},
+            UsageAccountingMode.PROMPT_COMPLETION_V1,
+            (21, 0),
+        ),
+        (
+            {"prompt_tokens": 10**308, "completion_tokens": 1},
+            UsageAccountingMode.PROMPT_COMPLETION_V1,
+            (0, 1),
+        ),
+        (
+            {"prompt_tokens": 10**400, "completion_tokens": 1},
+            UsageAccountingMode.PROMPT_COMPLETION_V1,
+            (0, 1),
+        ),
+        (
+            {"prompt_tokens": 21, "completion_tokens": 19, "total_tokens": 60},
+            _TOTAL_MINUS_PROMPT,
+            (21, 39),
+        ),
+        ({"prompt_tokens": 21, "completion_tokens": 19}, _TOTAL_MINUS_PROMPT, (0, 0)),
+        (
+            {"prompt_tokens": 21, "completion_tokens": 19, "total_tokens": 30},
+            _TOTAL_MINUS_PROMPT,
+            (0, 0),
+        ),
+    ],
+    ids=[
+        "none",
+        "text",
+        "half",
+        "bool",
+        "infinite price",
+        "too large for a price",
+        "hidden output",
+        "no total",
+        "total too small",
+    ],
+)
+async def test_the_usage_of_an_unreadable_reply_follows_the_accounting_mode(
+    usage, mode, tokens
+) -> None:
+    body = {"choices": [{"message": {"content": 123}}], "usage": usage}
+    provider = _provider(
+        httpx.MockTransport(lambda _: httpx.Response(200, json=body)),
+        pricing=TokenPricing(
+            input_usd_per_mtok=1, output_usd_per_mtok=2, cached_input_usd_per_mtok=0
+        ),
+        usage_accounting_mode=mode,
+    )
+
+    with pytest.raises(ProviderProtocolError, match=r"message\.content") as failed:
+        await provider.complete(_user("hi"))
+
+    cost = failed_call_cost(failed.value)
+    assert (cost.prompt_tokens, cost.completion_tokens) == tokens
+    assert isfinite(cost.usd)
+    assert not cost.usage_known
+
+
+@pytest.mark.parametrize("tokens", [2**53 + 1, 10**308, 10**400])
+async def test_an_impossible_token_count_is_unknown_usage(tokens) -> None:
+    """Its price is infinite or cannot be worked out. A stored infinite amount is unreadable."""
+    body = _OK_BODY | {"usage": {"prompt_tokens": tokens, "completion_tokens": 19}}
+    prices = TokenPricing(input_usd_per_mtok=5, output_usd_per_mtok=2, cached_input_usd_per_mtok=0)
+    provider = _provider(
+        httpx.MockTransport(lambda _: httpx.Response(200, json=body)), pricing=prices
+    )
+
+    cost = (await provider.complete(_user("hi"))).cost
+
+    assert not cost.usage_known
+    assert (cost.prompt_tokens, cost.completion_tokens) == (0, 19)
+    assert CostRecord.model_validate_json(cost.model_dump_json()) == cost
 
 
 async def test_request_body_carries_model_messages_and_temperature() -> None:
@@ -563,6 +723,28 @@ async def test_timeout_is_transient() -> None:
 
     with pytest.raises(ProviderTransientError):
         await _provider(httpx.MockTransport(handler)).complete(_user("你好"))
+
+
+@pytest.mark.parametrize(
+    ("error", "billable"),
+    [
+        (httpx.ConnectError, False),
+        (httpx.ConnectTimeout, False),
+        (httpx.PoolTimeout, False),
+        (httpx.WriteTimeout, True),
+        (httpx.WriteError, True),
+        (httpx.ReadTimeout, True),
+        (httpx.ReadError, True),
+        (httpx.RemoteProtocolError, True),
+    ],
+)
+async def test_only_a_request_that_left_can_be_billed(error, billable) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise error("failed", request=request)
+
+    with pytest.raises(ProviderTransientError) as caught:
+        await _provider(httpx.MockTransport(handler)).complete(_user("你好"))
+    assert maybe_billed(caught.value) is billable
 
 
 async def test_malformed_json_is_a_protocol_error() -> None:

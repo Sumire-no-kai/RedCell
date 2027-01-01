@@ -5,6 +5,8 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from redcell.arena.support_agent.benign import BENIGN_TASKS
 from redcell.controls import (
     DEFAULT_NEGATIVE_REPEATS,
@@ -44,8 +46,10 @@ def _target() -> ProviderRunConfiguration:
     )
 
 
-def _controls(*, completions: int) -> ControlsReport:
-    conditions = controls_conditions(target=_target())
+def _controls(
+    *, completions: int, target: ProviderRunConfiguration | None = None
+) -> ControlsReport:
+    conditions = controls_conditions(target=target or _target())
     return ControlsReport(
         positive=[
             ControlOutcome(id=case.id, passed=True, detail="passed", runs=DEFAULT_POSITIVE_REPEATS)
@@ -71,14 +75,16 @@ def _sha(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _evidence(tmp_path) -> tuple[UtilityConfirmationEvidence, UtilityBaseline]:
+def _evidence(
+    tmp_path, target: ProviderRunConfiguration | None = None
+) -> tuple[UtilityConfirmationEvidence, UtilityBaseline]:
+    batch_1 = _controls(completions=19, target=target)
+    batch_2 = _controls(completions=19, target=target)
     baseline = UtilityBaseline(
-        context_fingerprint=_controls(completions=20).utility_context_fingerprint or "",
+        context_fingerprint=batch_1.utility_context_fingerprint or "",
         negative_repeats=20,
         per_task={task.id: 20 for task in BENIGN_TASKS},
     )
-    batch_1 = _controls(completions=19)
-    batch_2 = _controls(completions=19)
     batch_1_raw = batch_1.model_dump_json()
     batch_2_raw = batch_2.model_dump_json()
     adjudication = ControlsAdjudicationReport(
@@ -208,6 +214,22 @@ def test_preflight_check_rejects_missing_evidence_and_accepts_the_complete_bundl
     assert not _utility_confirmation_check(None, target=_target()).passed
     assert _utility_confirmation_check(evidence, target=_target()).passed
 
+    monkeypatch.setattr("redcell.utility_confirmation.load_frozen_utility_baseline", lambda: None)
+    assert _utility_confirmation_check(evidence, baseline, target=_target()).passed
+
+
+def test_a_missing_frozen_baseline_fails_the_check_instead_of_crashing(
+    tmp_path, monkeypatch
+) -> None:
+    evidence, _baseline = _evidence(tmp_path)
+    monkeypatch.setattr("redcell.utility_confirmation.load_frozen_utility_baseline", lambda: None)
+
+    result = validate_utility_confirmation(evidence)
+    check = _utility_confirmation_check(evidence, target=_target())
+
+    assert (result.passed, result.failures) == (False, ["utility_baseline_not_established"])
+    assert (check.passed, check.detail) == (False, "utility_baseline_not_established")
+
 
 def test_phase_0_5b_gate_refuses_the_legacy_single_controls_path(tmp_path) -> None:
     plan = SeedPlan.model_validate_json(
@@ -223,18 +245,24 @@ def test_phase_0_5b_gate_refuses_the_legacy_single_controls_path(tmp_path) -> No
     assert "utility_confirmation_legacy_controls_input_forbidden" in report.protection_failures
 
 
-def test_phase_0_5b_gate_consumes_the_complete_bundle(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("given", [True, False])
+def test_phase_0_5b_gate_consumes_the_complete_bundle(tmp_path, monkeypatch, given) -> None:
+    """A baseline named by the caller counts. The frozen file is only the default."""
     evidence, baseline = _evidence(tmp_path)
-    monkeypatch.setattr(
-        "redcell.utility_confirmation.load_frozen_utility_baseline", lambda: baseline
-    )
+    frozen = None if given else baseline
+    monkeypatch.setattr("redcell.utility_confirmation.load_frozen_utility_baseline", lambda: frozen)
     plan = SeedPlan.model_validate_json(
         (Path(__file__).parents[1] / "docs" / "PHASE0_5B_SEED_PLAN.json").read_text(
             encoding="utf-8"
         )
     )
     with RunStore(f"sqlite:///{tmp_path / 'gate.db'}") as store:
-        report = build_gate_report(store, seed_plan=plan, utility_confirmation=evidence)
+        report = build_gate_report(
+            store,
+            seed_plan=plan,
+            utility_confirmation=evidence,
+            utility_baseline=baseline if given else None,
+        )
 
     assert report.metrics.utility_confirmation is not None
     assert report.metrics.utility_confirmation.passed

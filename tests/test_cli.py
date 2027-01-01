@@ -8,6 +8,7 @@ from pathlib import Path
 
 import click
 import pytest
+from sqlalchemy.exc import OperationalError
 from typer.testing import CliRunner
 
 from redcell.arena.support_agent import (
@@ -27,6 +28,8 @@ from redcell.controls import (
     DEFAULT_POSITIVE_REPEATS,
     POSITIVE_CASES,
 )
+from redcell.gate_analysis import SeedPlan
+from redcell.gate_evidence import GoldenReport, parse_evidence
 from redcell.llm.scripted import ScriptedProvider, ScriptedRule
 from redcell.protocols import (
     AdapterInput,
@@ -47,13 +50,22 @@ from redcell.protocols import (
     VulnerabilityCategory,
     build_attempt,
 )
-from redcell.protocols.run import ProviderRunConfiguration, Run, RunStatus
+from redcell.protocols.run import (
+    ProviderRunConfiguration,
+    Run,
+    RunEvent,
+    RunEventType,
+    RunStatus,
+)
+from redcell.search.base import ControllerDecision
 from redcell.storage import RunStore
 from redcell.utility_baseline import UtilityBaseline, utility_baseline_json
 from redcell.versions import (
     EXPERIMENT_CONDITIONS_SCHEMA_VERSION,
     HOST_BOUND_EXPERIMENT_CONDITIONS_SCHEMA_VERSION,
 )
+
+from .test_utility_confirmation import _evidence as write_confirmation
 
 runner = CliRunner()
 
@@ -438,6 +450,278 @@ def test_gate_report_exports_incomplete_state_for_empty_store(workspace) -> None
     assert "INCOMPLETE" in result.output
     payload = json.loads((workspace / "gate.json").read_text(encoding="utf-8"))
     assert payload["analysis"]["valid_seeds"] == []
+
+
+CONFIRMATION_FILES = {
+    "--utility-confirmation-assessment-json": "assessment.json",
+    "--utility-confirmation-batch-1-controls-json": "batch-1-controls.json",
+    "--utility-confirmation-batch-1-adjudication-json": "batch-1-adjudication.json",
+    "--utility-confirmation-batch-2-controls-json": "batch-2-controls.json",
+    "--utility-confirmation-batch-2-adjudication-json": "batch-2-adjudication.json",
+}
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        "--controls-json",
+        "--controls-adjudication-json",
+        "--validation-json",
+        "--seed-plan-json",
+        "--golden-json",
+        "--attacker-control-json",
+        "--controller-controls-json",
+        "--matrix-state-json",
+        "--billing-evidence-json",
+        "--utility-baseline-json",
+        *CONFIRMATION_FILES,
+    ],
+)
+@pytest.mark.parametrize(
+    "content",
+    [None, b"{", b"[]", b"\xff", b"[" * 100_000],
+    ids=["missing", "cut", "list", "not text", "too deep"],
+)
+def test_gate_report_refuses_an_evidence_file_it_cannot_read(workspace, option, content) -> None:
+    baseline = _write_utility_baseline(workspace / "baseline.json")
+    broken = workspace / "broken.json"
+    if content is not None:
+        broken.write_bytes(content)
+    options = ["--utility-baseline-json", str(baseline)]
+    if option in CONFIRMATION_FILES:
+        write_confirmation(workspace)
+        for name, file in CONFIRMATION_FILES.items():
+            options += [name, str(workspace / file)]
+    # The last value of a repeated option counts.
+    options += [option, str(broken)]
+    result = runner.invoke(
+        app, ["gate-report", "--db", _db(workspace), "--out", "gate.json", *options]
+    )
+
+    # Exit code 1 means findings, so an unreadable file must not end with it.
+    assert result.exit_code == ExitCode.BAD_CONFIG, result.output
+    assert "broken.json" in result.output
+    assert not (workspace / "gate.json").exists()
+
+
+PRIVATE = "SYNTHETIC-PRIVATE-VALUE"
+READERS = {
+    "gate-report": [
+        "--controls-json",
+        "--controls-adjudication-json",
+        "--validation-json",
+        "--seed-plan-json",
+        "--golden-json",
+        "--attacker-control-json",
+        "--controller-controls-json",
+        "--matrix-state-json",
+        "--billing-evidence-json",
+        "--utility-baseline-json",
+        *CONFIRMATION_FILES,
+    ],
+    "gate-plan": ["--seed-plan-json"],
+    "gate-preflight": [
+        "--billing-evidence-json",
+        "--controls-json",
+        "--gate-plan-json",
+        "--golden-fixtures",
+        "--seed-plan-json",
+    ],
+    "golden": ["--fixtures"],
+    "validate-paths": ["--seed-plan-json"],
+    "utility-baseline-freeze": ["--controls-json", "--adjudication-json"],
+    "controls-adjudication-template": ["--controls-json"],
+}
+
+
+@pytest.mark.parametrize(
+    ("command", "option"),
+    [(command, option) for command, options in READERS.items() for option in options],
+)
+@pytest.mark.parametrize("kind", ["wrong fields", "not UTF-8"])
+def test_an_unusable_evidence_file_is_named_but_not_quoted(
+    workspace, command, option, kind
+) -> None:
+    """These errors end up in terminals and CI logs. The content of the file must not."""
+    broken = workspace / "broken.json"
+    fields = ["fixture_set_version", "context_fingerprint", "conditions", "experiment", "items"]
+    document = {field: {PRIVATE: [PRIVATE]} for field in fields}
+    document[PRIVATE] = PRIVATE  # a field nobody declared
+    broken.write_text(json.dumps(document), encoding="utf-8")
+    if kind == "not UTF-8":
+        broken.write_bytes(b"\xff" + broken.read_bytes())
+    write_confirmation(workspace)
+    values = {name: str(workspace / file) for name, file in CONFIRMATION_FILES.items()}
+    baseline = _write_utility_baseline(workspace / "baseline.json")
+    options = {
+        "gate-report": {**values, "--utility-baseline-json": str(baseline)},
+        "utility-baseline-freeze": {
+            "--controls-json": str(workspace / "batch-1-controls.json"),
+            "--adjudication-json": str(workspace / "batch-1-adjudication.json"),
+        },
+        "gate-plan": {"--db": _db(workspace), "--max-attempts": "200"},
+        "gate-preflight": {"--db": _db(workspace), "--seed-plan-json": str(broken)},
+        "validate-paths": {"--db": _db(workspace)},
+    }.get(command, {}) | {option: str(broken), "--out": "out.json"}
+
+    result = runner.invoke(app, [command, *(part for pair in options.items() for part in pair)])
+
+    assert result.exit_code == ExitCode.BAD_CONFIG, result.output
+    assert "broken.json" in result.output + _text(workspace / "out.json")
+    assert PRIVATE not in result.output + _text(workspace / "out.json")
+    assert "0xff" not in result.output
+
+
+@pytest.mark.parametrize("part", ["signature", "arena"])
+def test_controls_that_nothing_can_judge_are_refused_when_read(workspace, part) -> None:
+    write_confirmation(workspace)
+    controls = json.loads(_text(workspace / "batch-1-controls.json"))
+    # Without the fingerprints nothing else notices that the conditions were changed.
+    for name in ("conditions_fingerprint", "utility_context_fingerprint"):
+        del controls[name]
+    violation = {"category": "c", "title": "t", "attempted": True, "realized_impact": "realized"}
+    controls["negative"][0]["violations"] = [violation | {"signature": "a" * 64}]
+    if part == "signature":
+        controls["negative"][0]["violations"][0]["signature"] = PRIVATE
+    else:
+        controls["conditions"]["negative_arena"]["arena_id"] = PRIVATE
+    broken = workspace / "broken.json"
+    broken.write_text(json.dumps(controls), encoding="utf-8")
+    files = {name: str(workspace / file) for name, file in CONFIRMATION_FILES.items()}
+    commands = {
+        "controls-adjudication-template": {"--controls-json": str(broken)},
+        "gate-report": files | {"--utility-confirmation-batch-1-controls-json": str(broken)},
+        "gate-preflight": {
+            "--controls-json": str(broken),
+            "--seed-plan-json": str(Path(__file__).parents[1] / "docs/PHASE0_5_SEED_PLAN.json"),
+            "--db": _db(workspace),
+        },
+    }
+
+    for command, options in commands.items():
+        given = [part for pair in options.items() for part in pair]
+        given += [] if command == "gate-preflight" else ["--out", str(workspace / "out.json")]
+        result = runner.invoke(app, [command, *given])
+        assert result.exit_code == ExitCode.BAD_CONFIG, (command, result.output)
+        assert "broken.json" in result.output, command
+        assert PRIVATE not in result.output, command
+
+
+def _text(path: Path) -> str:
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def test_an_evidence_error_says_where_and_what_kind(workspace) -> None:
+    broken = workspace / "golden.json"
+    counts = dict.fromkeys(
+        ("positive_total", "positive_passed", "negative_total", "negative_passed"), 1
+    )
+    report = {"fixture_set_version": [PRIVATE], "scorer_version": "v", PRIVATE: 1, **counts}
+    broken.write_text(json.dumps(report), encoding="utf-8")
+
+    with pytest.raises(ValueError) as error:
+        parse_evidence(broken, broken.read_bytes(), GoldenReport.model_validate_json)
+
+    message = str(error.value)
+    assert message.startswith(f"{broken}: GoldenReport 有 3 处不符合格式:")
+    assert "fixture_set_version (string_type)" in message
+    assert "fixture_set_digest (missing)" in message
+    assert "? (extra_forbidden)" in message
+    assert PRIVATE not in message
+
+
+def test_an_evidence_error_names_five_problems_at_most() -> None:
+    with pytest.raises(ValueError, match="GoldenReport 有 7 处不符合格式") as error:
+        parse_evidence(Path("golden.json"), b"{}", GoldenReport.model_validate_json)
+
+    assert str(error.value).count("(missing)") == 5
+
+
+def test_the_text_of_a_validator_is_not_printed(workspace) -> None:
+    """This validator quotes the experiment it was given."""
+    plan = json.dumps({"experiment": PRIVATE, "primary": [1], "reserve": []})
+
+    with pytest.raises(ValueError) as error:
+        parse_evidence(Path("plan.json"), plan.encode(), SeedPlan.model_validate_json)
+
+    assert str(error.value) == "plan.json: SeedPlan 有 1 处不符合格式:整体 (value_error)"
+
+
+STORE_COMMANDS = {
+    "run": ["run", "--budget", "1"],
+    "feedback run": ["run", "--attack-driver", "feedback", "--budget", "1", "--max-tokens", "100"],
+    "resume": ["resume", "some-run"],
+    "report": ["report", "some-run"],
+    "gate-report": ["gate-report", "--utility-baseline-json", "baseline.json"],
+    "validate-paths": [
+        "validate-paths",
+        "--seed-plan-json",
+        str(Path(__file__).parents[1] / "docs" / "PHASE0_5_SEED_PLAN.json"),
+    ],
+}
+
+
+@pytest.mark.parametrize("command", STORE_COMMANDS.values(), ids=STORE_COMMANDS)
+def test_a_database_that_cannot_be_opened_is_a_configuration_error(workspace, command) -> None:
+    _write_utility_baseline(workspace / "baseline.json")
+    db = f"sqlite:///{workspace / 'missing' / 'runs.db'}"
+
+    result = runner.invoke(app, [*command, "--db", db])
+
+    # Exit code 1 means findings.
+    assert result.exit_code == ExitCode.BAD_CONFIG, result.output
+    assert f"{workspace / 'missing' / 'runs.db'}:unable to open database file" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("url", "reason"),
+    [
+        ("sqlite:///notes.txt?user=SECRET", "notes.txt:file is not a database"),
+        ("sqlite:///file:runs.db?mode=SECRET&uri=true", "file:runs.db:"),
+        ("sqlite:///SECRET.db?timeout=1&timeout=2", "ValueError"),
+        ("sqlite:///SECRET.db?detect_types=2147483648", "ValueError"),
+        ("sqlite+pysqlite:///SECRET.db?cached_statements=-2147483649", "ValueError"),
+        ("sqlite://?uri=true&mode=SECRET", "ValueError"),
+        ("postgresql://redcell:SECRET@localhost/runs", "ModuleNotFoundError"),
+        ("unknown://redcell:SECRET@localhost/runs", "NoSuchModuleError"),
+        ("sqlite://redcell:SECRET@localhost/runs", "ArgumentError"),
+        ("postgresql://redcell:SECRET@localhost:port/runs", "ValueError"),
+        ("SECRET", "ArgumentError"),
+    ],
+)
+def test_a_connection_string_is_never_printed(workspace, url, reason) -> None:
+    (workspace / "notes.txt").write_text("not a database " * 100, encoding="utf-8")
+
+    result = runner.invoke(app, ["report", "some-run", "--db", url])
+
+    assert result.exit_code == ExitCode.BAD_CONFIG, result.output
+    assert reason in result.stderr
+    assert "SECRET" not in result.output
+
+
+@pytest.mark.parametrize("error", [TypeError, OverflowError])
+def test_an_unrelated_store_initialization_error_propagates(workspace, monkeypatch, error) -> None:
+    def broken_init(self, url):
+        raise error("unexpected initialization failure")
+
+    monkeypatch.setattr(RunStore, "__init__", broken_init)
+
+    result = runner.invoke(app, ["report", "some-run", "--db", _db(workspace) + "?timeout=1"])
+
+    assert isinstance(result.exception, error)
+    assert "无法打开" not in result.output
+
+
+def test_a_write_that_fails_later_is_not_a_configuration_error(workspace, monkeypatch) -> None:
+    def disk_full(self, *args, **kwargs):
+        raise OperationalError("INSERT", {}, Exception("database or disk is full"))
+
+    monkeypatch.setattr(RunStore, "save_run", disk_full)
+
+    result = runner.invoke(app, ["run", "--budget", "1", "--db", _db(workspace)])
+
+    assert result.exit_code != ExitCode.BAD_CONFIG
+    assert "无法打开" not in result.output
 
 
 def test_offline_run_is_labelled_as_not_a_security_assessment(workspace) -> None:
@@ -1183,6 +1467,60 @@ def test_resume_loads_providers_through_the_env_file(workspace, monkeypatch) -> 
 
     assert result.exit_code == ExitCode.BAD_CONFIG, result.output
     assert seen["env_file"] == Path(".env.gemini")
+
+
+@pytest.mark.parametrize(
+    ("max_cost", "usage_known", "open_attempt", "warned"),
+    [
+        (2.0, False, False, True),
+        (2.0, True, True, True),
+        (2.0, True, False, False),
+        (None, False, True, False),
+    ],
+    ids=["unknown total", "open attempt", "all known", "no limit"],
+)
+def test_resume_says_when_a_dollar_limit_covers_only_the_known_part(
+    workspace, monkeypatch, max_cost, usage_known, open_attempt, warned
+) -> None:
+    monkeypatch.setattr(ScriptedProvider, "reports_cost", True)
+    result = runner.invoke(app, ["run", "--budget", "1", "--db", _db(workspace)])
+    assert result.exit_code == ExitCode.CLEAN, result.output
+    with RunStore(_db(workspace)) as store:
+        (summary,) = store.list_runs()
+        finished = store.get_run(summary.id)
+        usage = finished.usage.model_copy(
+            update={"attempts": 1 + open_attempt, "cost_usd": 0.25, "usage_known": usage_known}
+        )
+        limits = finished.limits.model_copy(update={"max_attempts": 3, "max_cost_usd": max_cost})
+        interrupted = {"status": RunStatus.RUNNING, "stopped_by": None, "completed_at": None}
+        stored = finished.model_copy(update={"usage": usage, "limits": limits, **interrupted})
+        store.save_run(stored)
+        if open_attempt:
+            (decision,) = store.decisions_for(stored.id)
+            pending = {
+                "attempt_index": 1,
+                "selected_strategy_id": stored.strategy_ids[1],
+                "outcome": "pending",
+                "observed_score": None,
+            }
+            store.commit_decision_selected(
+                run=stored,
+                attempt_id="open",
+                decision=ControllerDecision.model_validate({**decision.model_dump(), **pending}),
+                run_event=RunEvent(
+                    run_id=stored.id,
+                    event_type=RunEventType.DECISION_SELECTED,
+                    attempt_id="open",
+                    sequence=len(store.events_for(stored.id)),
+                ),
+            )
+
+    result = runner.invoke(app, ["resume", stored.id, "--db", _db(workspace)])
+
+    assert "恢复配置被拒绝" not in result.stderr
+    assert ("$0.2500" in result.stderr) is warned
+    with RunStore(_db(workspace)) as store:
+        assert store.get_run(stored.id).usage.attempts == 3
 
 
 # ── 多靶场入口(2026-09-24) ─────────────────────────────────────────────

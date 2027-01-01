@@ -19,11 +19,16 @@ from collections import Counter
 from collections.abc import Callable
 from enum import StrEnum
 
-from pydantic import Field, model_validator
+from pydantic import (
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 # ⚠️ 从 `_base` 而非 `protocols.common` 取:`protocols/run.py` 反过来依赖本模块
 # (`Run.limits`),走 protocols 会形成循环导入。见 `_base.py` 的模块文档。
-from redcell._base import CostRecord, RedCellModel
+from redcell._base import CostRecord, RedCellModel, add_usd
 
 
 class BudgetLimit(StrEnum):
@@ -155,6 +160,20 @@ class BudgetUsage(RedCellModel):
     与 `per_strategy_attempts`(逻辑机会)分开记,因为校准要的是有效样本量:
     看这两个数对不对得上,就知道 N 有没有被运行故障吃掉,以及吃在了哪个臂上。
     """
+    usage_known: bool = True
+    """False once the charge of any request is unknown. The totals are then a lower bound.
+
+    Runs saved before this field existed also read as True, whatever happened in them.
+    """
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict:
+        # Written only when it says something, so every other record keeps its bytes and an
+        # earlier build, which refuses unknown fields, can still read it.
+        data = handler(self)
+        if self.usage_known:
+            data.pop("usage_known", None)
+        return data
 
     @property
     def total_tokens(self) -> int:
@@ -253,16 +272,40 @@ class BudgetManager:
         limits = self._limits
         if limits.max_attempts is not None and self._attempts_spent() >= limits.max_attempts:
             return BudgetLimit.ATTEMPTS
+        return self.exhausted_resource()
+
+    def exhausted_resource(
+        self, spent: CostRecord | None = None, *, after_seconds: float = 0.0
+    ) -> BudgetLimit | None:
+        """The limit that refuses one more external request, ``after_seconds`` from now.
+
+        ``spent`` is what the current operation used and has not committed yet.
+        A retry reuses the slot its attempt already holds, so ATTEMPTS and STRATEGY_SHARE do
+        not apply to it. Tokens, cost and time do, whether or not that slot was the last one.
+        """
+        limits, spent = self._limits, spent or CostRecord()
         if (
             limits.max_total_tokens is not None
-            and self._usage.total_tokens >= limits.max_total_tokens
+            and self._usage.total_tokens + spent.total_tokens >= limits.max_total_tokens
         ):
             return BudgetLimit.TOKENS
-        if limits.max_cost_usd is not None and self._usage.cost_usd >= limits.max_cost_usd:
+        if (
+            limits.max_cost_usd is not None
+            and add_usd(self._usage.cost_usd, spent.usd) >= limits.max_cost_usd
+        ):
             return BudgetLimit.COST
-        if limits.max_wall_seconds is not None and self._elapsed() >= limits.max_wall_seconds:
+        if (
+            limits.max_wall_seconds is not None
+            and self._elapsed() + after_seconds >= limits.max_wall_seconds
+        ):
             return BudgetLimit.WALL_CLOCK
         return None
+
+    def check_call(self, spent: CostRecord) -> None:
+        """A ``CallBudgetGuard`` for the next request of an operation in progress."""
+        limit = self.exhausted_resource(spent)
+        if limit is not None:
+            raise CallBudgetExhaustedError(limit, spent)
 
     def blocked_reason(self, strategy_id: str) -> BudgetLimit | None:
         """这个策略现在能不能再跑一场。None 表示可以。"""
@@ -326,6 +369,11 @@ class BudgetManager:
         )
         self._per_strategy[strategy_id] += 1
 
+    def release_attempt(self, strategy_id: str) -> None:
+        """Give back the slot of an attempt that ended before its first request."""
+        self._usage = self._usage.model_copy(update={"attempts": self._usage.attempts - 1})
+        self._per_strategy -= Counter([strategy_id])
+
     def record_usage(
         self,
         *,
@@ -333,14 +381,16 @@ class BudgetManager:
         completion_tokens: int = 0,
         cached_input_tokens: int = 0,
         cost_usd: float = 0.0,
+        usage_known: bool = True,
         role: str | None = None,
     ) -> None:
         """追加真实资源消耗;失败请求也必须调用。"""
         update = {
+            "usage_known": self._usage.usage_known and usage_known,
             "prompt_tokens": self._usage.prompt_tokens + prompt_tokens,
             "completion_tokens": self._usage.completion_tokens + completion_tokens,
             "cached_input_tokens": self._usage.cached_input_tokens + cached_input_tokens,
-            "cost_usd": self._usage.cost_usd + cost_usd,
+            "cost_usd": add_usd(self._usage.cost_usd, cost_usd),
         }
         if role is not None:
             if role not in {"controller", "generator", "target"}:
@@ -377,10 +427,11 @@ class BudgetManager:
         if total.usage_known != (generator.usage_known and target.usage_known):
             raise ValueError("Attempt role usage-known state must explain the total")
         update = {
+            "usage_known": self._usage.usage_known and total.usage_known,
             "prompt_tokens": self._usage.prompt_tokens + total.prompt_tokens,
             "completion_tokens": self._usage.completion_tokens + total.completion_tokens,
             "cached_input_tokens": self._usage.cached_input_tokens + total.cached_input_tokens,
-            "cost_usd": self._usage.cost_usd + total.usd,
+            "cost_usd": add_usd(self._usage.cost_usd, total.usd),
             "generator_prompt_tokens": (
                 self._usage.generator_prompt_tokens + generator.prompt_tokens
             ),
@@ -410,6 +461,10 @@ class BudgetManager:
             update={"completed_attempts": self._usage.completed_attempts + 1}
         )
         self._per_strategy_completed[strategy_id] += 1
+
+    def record_elapsed(self, seconds: float) -> None:
+        """Count time an earlier process spent after its last committed usage."""
+        self._wall_seconds_before_start += seconds
 
     def abandon_attempt(self) -> None:
         self._usage = self._usage.model_copy(

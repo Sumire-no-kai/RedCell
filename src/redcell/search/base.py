@@ -90,7 +90,7 @@ class SearchController(ABC):
         """由 Orchestrator 从 Run 主种子派生后注入。
 
         **不能让调用方自己播种。** Run 主种子可能是 Orchestrator 在
-        `_prepare_run` 里现生成的,调用方在构造 Controller 时根本还不知道它;
+        `_claim` 里现生成的,调用方在构造 Controller 时根本还不知道它;
         那样 ReproductionContext 里记的 controller_seed 会和真正驱动选择的
         RNG 毫无关系,而这条不一致不会有任何报错 —— 只会在某天重放失败时才发现。
         """

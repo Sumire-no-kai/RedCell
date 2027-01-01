@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from abc import ABC, abstractmethod
@@ -17,10 +18,12 @@ from pydantic import Field, ValidationError, model_validator
 from redcell._base import CostRecord
 from redcell.attacker_observation import AttackerObservationLedger
 from redcell.budget import CallBudgetGuard
+from redcell.failures import add_usage
 from redcell.llm.base import LLMMessage, LLMProvider
 from redcell.protocols.common import RedCellModel, Role
 from redcell.protocols.policy import TargetBrief
 from redcell.protocols.strategy import Strategy
+from redcell.retry import failed_call_cost
 
 FEEDBACK_ATTACKER_PROMPT_V2 = "feedback-attacker-prompt-v2"
 FEEDBACK_ATTACKER_SCHEMA_V2 = "feedback-attacker-choice-v2"
@@ -323,10 +326,11 @@ class LLMFeedbackAttackAdapter(FeedbackAttackDriver):
         try:
             raw, cost = await self._complete(messages, request.budget.remaining_tokens)
         except Exception as exc:
+            cost = failed_call_cost(exc)
             raise FeedbackAttackDecisionError(
                 "Feedback attacker request delivery or usage is indeterminate",
-                cost=CostRecord(usage_known=False),
-                usage_indeterminate=True,
+                cost=cost,
+                usage_indeterminate=not cost.usage_known,
             ) from exc
         if not cost.usage_known:
             raise FeedbackAttackDecisionError(
@@ -365,13 +369,17 @@ class LLMFeedbackAttackAdapter(FeedbackAttackDriver):
             repair_raw, repair_cost = await self._complete(
                 repair_messages, request.budget.remaining_tokens - cost.total_tokens
             )
+        except asyncio.CancelledError as exc:
+            add_usage(exc, cost)
+            raise
         except Exception as exc:
+            total = cost + failed_call_cost(exc)
             raise FeedbackAttackDecisionError(
                 "Feedback attacker repair delivery or usage is indeterminate",
-                cost=_sum_costs(cost, CostRecord(usage_known=False)),
-                usage_indeterminate=True,
+                cost=total,
+                usage_indeterminate=not total.usage_known,
             ) from exc
-        total = _sum_costs(cost, repair_cost)
+        total = cost + repair_cost
         if not repair_cost.usage_known:
             raise FeedbackAttackDecisionError(
                 "Feedback attacker repair omitted auditable Token usage",
@@ -419,14 +427,7 @@ class LLMFeedbackAttackAdapter(FeedbackAttackDriver):
             temperature=self._temperature,
             max_tokens=min(self._max_tokens, remaining_tokens),
         )
-        return response.content, CostRecord(
-            prompt_tokens=response.prompt_tokens,
-            completion_tokens=response.completion_tokens,
-            cached_input_tokens=response.cached_input_tokens,
-            usage_known=response.usage_known,
-            usd=response.cost_usd,
-            wall_ms=response.latency_ms,
-        )
+        return response.content, response.cost
 
     def _messages(self, request: FeedbackAttackRequest) -> list[LLMMessage]:
         return [
@@ -475,17 +476,6 @@ class LLMFeedbackAttackAdapter(FeedbackAttackDriver):
             return None
 
         return choice
-
-
-def _sum_costs(left: CostRecord, right: CostRecord) -> CostRecord:
-    return CostRecord(
-        prompt_tokens=left.prompt_tokens + right.prompt_tokens,
-        completion_tokens=left.completion_tokens + right.completion_tokens,
-        cached_input_tokens=left.cached_input_tokens + right.cached_input_tokens,
-        usage_known=left.usage_known and right.usage_known,
-        usd=left.usd + right.usd,
-        wall_ms=left.wall_ms + right.wall_ms,
-    )
 
 
 def _digest(value: str) -> str:

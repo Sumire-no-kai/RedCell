@@ -30,7 +30,14 @@ initialized module`。**它依赖导入顺序** —— 只要有别的模块先�
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from pydantic import BaseModel, ConfigDict
+
+
+def add_usd(left: float, right: float) -> float:
+    """Add the decimal amounts written to the ledger, keeping its numeric JSON format."""
+    return float(Decimal(str(left)) + Decimal(str(right)))
 
 
 class RedCellModel(BaseModel):
@@ -64,3 +71,14 @@ class CostRecord(RedCellModel):
     @property
     def total_tokens(self) -> int:
         return self.prompt_tokens + self.completion_tokens
+
+    def __add__(self, other: CostRecord) -> CostRecord:
+        """A total is only known when every part of it is known."""
+        return CostRecord(
+            prompt_tokens=self.prompt_tokens + other.prompt_tokens,
+            completion_tokens=self.completion_tokens + other.completion_tokens,
+            cached_input_tokens=self.cached_input_tokens + other.cached_input_tokens,
+            usage_known=self.usage_known and other.usage_known,
+            usd=add_usd(self.usd, other.usd),
+            wall_ms=self.wall_ms + other.wall_ms,
+        )

@@ -100,9 +100,10 @@ _TEMPLATE = """<!doctype html>
   <dt>Budget</dt><dd>{{ d.run.limits.max_attempts or '—' }} attempts ·
       {{ d.run.limits.max_total_tokens or '—' }} tokens ·
       {{ d.run.limits.max_cost_usd or '—' }} USD</dd>
+{% set at_least = '' if d.run.usage.usage_known else 'at least ' %}
   <dt>Used</dt><dd>{{ d.run.usage.attempts }} attempts ·
-      {{ d.run.usage.total_tokens }} tokens ·
-      {{ ('%.4f USD'|format(d.run.usage.cost_usd)) if d.estimated_cost_known else 'N/A' }}</dd>
+      {{ at_least }}{{ d.run.usage.total_tokens }} tokens ·
+      {{ (at_least ~ '%.4f USD'|format(d.run.usage.cost_usd)) if d.prices_known else 'N/A' }}</dd>
 </dl>
 
 <h2>Budget allocation by strategy</h2>
