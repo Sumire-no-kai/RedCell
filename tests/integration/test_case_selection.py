@@ -125,3 +125,34 @@ def test_a_test_path_from_the_hosts_own_options_is_still_reported(tmp_path, monk
     packet = launch(tmp_path, ["test_a.py::test_each[1]", "test_a.py::test_each[2]"])
     assert set(packet.diagnostics) == {"binding_mismatch", "binding_not_executed", "unbound_test"}
     assert sorted(packet.phases) == ["node-1", "node-2"]
+
+
+def test_a_failure_added_by_the_host_is_not_dropped(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    setup_project(tmp_path, "allow")
+    Path("conftest.py").write_text(
+        'def pytest_configure(config):\n    config.args.append("test_extra.py")\n'
+    )
+    Path("test_extra.py").write_text(
+        "from pathlib import Path\n"
+        'def test_extra():\n    Path("ran-extra").touch()\n    assert False\n'
+    )
+
+    output = invoke("test", code=1)
+    assert "pytest=1" in output and Path("ran-extra").exists()
+
+
+@pytest.mark.parametrize(
+    "edit", ["config.args.reverse()", "config.args *= 2", "config.args.clear()"]
+)
+def test_an_ambiguous_or_missing_file_sequence_is_refused_before_execution(tmp_path, edit):
+    (tmp_path / "conftest.py").write_text(f"def pytest_configure(config):\n    {edit}\n")
+    for filename in ("test_a.py", "test_b.py"):
+        (tmp_path / filename).write_text(
+            'from pathlib import Path\ndef test_only():\n    Path("ran-test").touch()\n'
+        )
+
+    with pytest.raises(runner.NoCaptureError) as exc:
+        launch(tmp_path, ["test_a.py::test_only", "test_b.py::test_only"])
+    assert exc.value.code == 4
+    assert not (tmp_path / "ran-test").exists()

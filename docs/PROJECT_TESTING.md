@@ -638,6 +638,10 @@ sandbox. Only run projects you would run with pytest yourself.
   are in a temporary file that only your account can read, and RedCell deletes
   it after the run. If RedCell itself is killed, delete the unfinished folder
   in `.redcell/runs/`.
+- **Test selection.** When RedCell restores exact node IDs, it keeps extra
+  targets before or after the configured file list. If a host hook changes
+  `config.args` so that this list is missing, reordered or ambiguous, the run
+  exits with 4. Keep the configured files together in their original order.
 - **Test IDs.** pytest still puts the full node ID in `PYTEST_CURRENT_TEST` for
   the test and every process it starts, and your own logs may show it. It is
   also in `.redcell/config.toml`. Keep customer names, tokens and other

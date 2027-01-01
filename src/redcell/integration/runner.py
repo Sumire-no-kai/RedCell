@@ -113,7 +113,7 @@ def _launch(project: Path, settings: Settings, job: dict, directory: Path) -> Pa
                 reason = "timeout" if isinstance(exc, subprocess.TimeoutExpired) else "interrupted"
                 raise NoCaptureError(3, reason) from None
         output = request.with_name("events.json")
-        target_error = "Check pytest target, plugins and unsupported worker options"
+        target_error = "Check pytest target, config.args changes, plugins and worker options"
         if not output.exists():
             if rc == 4:
                 raise NoCaptureError(4, target_error)
