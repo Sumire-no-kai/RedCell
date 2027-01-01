@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from sqlalchemy.exc import DatabaseError
+from sqlalchemy.exc import DatabaseError, OperationalError
 
 from redcell.budget import BudgetLimit
 from redcell.controller import ControllerInvocationStatus, UsageStatus
@@ -184,6 +184,61 @@ async def test_the_limits_are_checked_again_after_the_wait(store):
     assert selector.calls == 2
     assert (saved.status, saved.stopped_by) == (RunStatus.COMPLETED, BudgetLimit.WALL_CLOCK)
     assert (saved.usage.retries, saved.usage.usage_known) == (1, True)
+
+
+@pytest.mark.parametrize("before", BEFORE.values(), ids=BEFORE)
+@pytest.mark.parametrize("deadline, crash", [(7.1, False), (7.1, True), (8, False)])
+async def test_the_last_write_before_sending_can_use_up_the_budget(
+    store, monkeypatch, before, deadline, crash
+):
+    clock, run = Clock(), selector_run(max_attempts=2, max_wall_seconds=deadline)
+    selector, target = Service(CHOICE, *before, BUSY, CHOICE), Service(ANSWER)
+    save = store.save_controller_invocation
+
+    async def wait(seconds: float) -> None:
+        clock.seconds += seconds
+
+    def save_after_lock(invocation):
+        if clock.seconds == 7 and invocation.status is ControllerInvocationStatus.REQUESTED:
+            raise OperationalError("save", {}, RuntimeError("database is locked"))
+        save(invocation)
+        if crash and clock.seconds > 7 and invocation.status is ControllerInvocationStatus.FAILED:
+            raise KeyboardInterrupt
+
+    options = dict(
+        retry=RETRY.model_copy(update={"full_jitter": False}),
+        clock=clock,
+        utcnow=clock.utcnow,
+        sleep=wait,
+    )
+    built = controlled(store, run, selector, target, **options)
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "save_controller_invocation", save_after_lock)
+        if crash:
+            with pytest.raises(KeyboardInterrupt):
+                await built.execute(request(run))
+        else:
+            await built.execute(request(run))
+    if crash:
+        await controlled(store, run, selector, target, **options).resume(request(run))
+
+    saved = store.get_run(run.id)
+    assert clock.seconds == 7.5
+    assert saved.status is RunStatus.COMPLETED and saved.usage.usage_known
+    last = store.controller_invocations_for(run.id)[-1]
+    if deadline > clock.seconds:
+        assert (selector.calls, target.calls) == (len(before) + 3, 2)
+        assert last.status is ControllerInvocationStatus.SUCCEEDED
+    else:
+        assert (selector.calls, target.calls) == (len(before) + 2, 1)
+        assert saved.stopped_by is BudgetLimit.WALL_CLOCK
+        assert charged(saved) == bill(CHOICE, *before)
+        assert last.status is ControllerInvocationStatus.FAILED
+        assert last.usage_status is UsageStatus.KNOWN
+        assert last.failure == {
+            "code": "budget_exhausted_before_request",
+            "limit": BudgetLimit.WALL_CLOCK.value,
+        }
 
 
 @pytest.mark.parametrize("before", BEFORE.values(), ids=BEFORE)

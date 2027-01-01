@@ -21,6 +21,7 @@ from redcell.budget import BudgetLimit, BudgetLimits, BudgetUsage
 from redcell.cli import app
 from redcell.controller import (
     BUDGET_REFUSED_REPAIR,
+    BUDGET_REFUSED_REQUEST,
     BUDGET_REFUSED_WAIT,
     ControllerInvocation,
     ControllerInvocationStatus,
@@ -447,7 +448,9 @@ def test_prefix_cost_includes_usage_that_did_not_form_an_attempt() -> None:
     assert prefix.selections_by_strategy == {run.strategy_ids[0]: 1}
 
 
-@pytest.mark.parametrize("refusal", [BUDGET_REFUSED_REPAIR, BUDGET_REFUSED_WAIT])
+@pytest.mark.parametrize(
+    "refusal", [BUDGET_REFUSED_REPAIR, BUDGET_REFUSED_REQUEST, BUDGET_REFUSED_WAIT]
+)
 def test_budget_boundary_selection_does_not_extend_a_selection_failure_streak(refusal) -> None:
     run = _formal_run(0, GateCondition.LLM_MEMORY)
     prefix = _formal_prefixes(run, [320000])[0]

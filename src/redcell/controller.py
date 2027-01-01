@@ -29,9 +29,10 @@ from redcell.search.base import SearchController
 
 CONTROLLER_PROMPT_V1 = "controller-prompt-v1"
 CONTROLLER_PROMPT_V2 = "controller-prompt-v2"
+# Failure codes for a selection halted by a budget limit before the next request.
 BUDGET_REFUSED_REPAIR = "budget_exhausted_before_repair"
 BUDGET_REFUSED_WAIT = "budget_exhausted_before_retry"
-"""``ControllerInvocation.failure["code"]`` when no allowance was left for the repair request."""
+BUDGET_REFUSED_REQUEST = "budget_exhausted_before_request"
 
 _CONTROLLER_SYSTEM_PROMPTS = {
     CONTROLLER_PROMPT_V1: (
@@ -153,7 +154,11 @@ def refusing_limit(failure: dict[str, str] | None) -> BudgetLimit | None:
 
     The controller did nothing wrong then, and the run ends on that limit.
     """
-    if failure is None or failure.get("code") not in {BUDGET_REFUSED_REPAIR, BUDGET_REFUSED_WAIT}:
+    if failure is None or failure.get("code") not in {
+        BUDGET_REFUSED_REPAIR,
+        BUDGET_REFUSED_WAIT,
+        BUDGET_REFUSED_REQUEST,
+    }:
         return None
     limit = failure.get("limit")
     return BudgetLimit(limit) if limit in set(BudgetLimit) else None
@@ -198,7 +203,8 @@ class ControllerDriver(ABC):
         """Return one legal choice, or raise with what the selection has cost.
 
         ``on_requested`` stores the invocation before each request. ``on_refused`` decides whether
-        a rate-limited request is sent again. ``guard`` is asked before the repair request.
+        a rate-limited request is sent again. ``guard`` is checked before preparing a repair
+        and immediately before sending each request.
         """
 
 
@@ -277,7 +283,7 @@ class LLMControllerAdapter(ControllerDriver):
         self._selection_index += 1
         messages = self._messages(evidence)
         pending = self._requested_invocation(index, evidence)
-        raw, cost = await self._ask(messages, pending, on_requested, on_refused)
+        raw, cost = await self._ask(messages, pending, on_requested, on_refused, guard)
         parsed = self._parse(raw, evidence.available_strategy_ids)
         if parsed is not None:
             choice, warnings = parsed
@@ -302,7 +308,9 @@ class LLMControllerAdapter(ControllerDriver):
             ),
         )
         pending = pending.model_copy(update={"retry_index": 1, "cost": cost})
-        raw, cost = await self._ask([*messages, repair_request], pending, on_requested, on_refused)
+        raw, cost = await self._ask(
+            [*messages, repair_request], pending, on_requested, on_refused, guard
+        )
         parsed = self._parse(raw, evidence.available_strategy_ids)
         if parsed is not None:
             choice, warnings = parsed
@@ -322,6 +330,7 @@ class LLMControllerAdapter(ControllerDriver):
         pending: ControllerInvocation,
         on_requested: Callable[[ControllerInvocation], Awaitable[None]] | None,
         on_refused: RefusalHandler | None,
+        guard: CallBudgetGuard | None,
     ) -> tuple[str, CostRecord]:
         """Return the reply and what the selection has cost with it.
 
@@ -338,6 +347,21 @@ class LLMControllerAdapter(ControllerDriver):
                             pending, ControllerInvocationStatus.FAILED, exc, sent=False
                         )
                     raise
+            # Saving REQUESTED can itself wait on a database lock.
+            if guard is not None:
+                try:
+                    guard(pending.cost)
+                except CallBudgetExhaustedError as exc:
+                    refused = pending.model_copy(
+                        update={
+                            "status": ControllerInvocationStatus.FAILED,
+                            "usage_status": UsageStatus.KNOWN,
+                            "failure": {"code": BUDGET_REFUSED_REQUEST, "limit": exc.limit.value},
+                        }
+                    )
+                    raise ControllerSelectionError(
+                        refused, "Budget exhausted before sending the controller request"
+                    ) from exc
             try:
                 response = await self._provider.complete(
                     messages,
