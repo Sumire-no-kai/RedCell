@@ -70,7 +70,18 @@ in its dedicated environment. Archive or delete local evidence under the
 project's retention policy. Keep any application-owned Guard integration
 and its dependencies until the application owner replaces them.
 
-## Wheel review
+### Repeat the comparison check
+
+The [offline upgrade rehearsal](CI.md#rehearse-a-baseline-upgrade) runs
+from a source checkout. The 29 December run used separate installations of
+the older wheel above and the development build from `f18e0c3`. The new
+reader opened the old report and rejected its baseline with exit 4. After
+recapture, the unchanged application passed, a duplicate posting failed
+with `excess_writes:ledger`, and the restored application passed. The older
+environment still accepted its original baseline. Repeat this exercise and
+the uninstall check with the release candidate.
+
+## Wheel review · 26 December
 
 | Check | Observation |
 | --- | --- |
@@ -85,6 +96,32 @@ The [retail check](M3_8_ACCEPTANCE.md) used pytest 9.1.1 in the host. All
 the first case and exit 3 for the pair. Two attempts and one write did not
 prove attempt order. These results establish neither incremental detection
 over strong direct assertions nor first-time setup time.
+
+## Development check · 29 December
+
+The development wheel came from a local checkout with uncommitted changes
+on top of `f18e0c3`.
+On macOS arm64 with CPython 3.13.5 it passed 24 installation checks,
+947 integration tests under pytest 8.0.0 and 602 product checks under
+pytest 9.2.0 with network access denied. A separate export test used a
+loopback-only model stub and passed. Both Analyst entry points ran offline.
+The [three-minute exercise](POSTING_DEMO.md) and [report](posting-study/REPORT.md)
+use files from the checkout. Keep this evidence separate from the
+[base commit CI](https://github.com/Sumire-no-kai/RedCell/actions/runs/52443625531)
+and repeat the matrix on the eventual release candidate. Record the
+candidate's commit and wheel digest after building from a clean checkout.
+
+Two measurement questions remain open.
+
+- [Refund test setup](https://github.com/Sumire-no-kai/RedCell/issues/118#issuecomment-7650944064)
+  averaged 6.3 ms per helper call at `e545bec`. At `f18e0c3`, `evidence_pair`
+  returns the two inputs without computing their comparison. No template
+  cache was added or speedup attributed to this change.
+- [Historical manifest checks](https://github.com/Sumire-no-kai/RedCell/issues/183)
+  at `2a5980a` took a median 1.05 ms of CPU at ten synthetic entries and
+  112.16 ms at 1,000. This measured the scan alone. Lock wait, decoding and
+  total publication time under concurrent writes still need separate
+  measurements before considering an index.
 
 ## Distribution choice
 
