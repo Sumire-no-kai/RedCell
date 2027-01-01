@@ -37,12 +37,18 @@ async def test_controller_contract_report_requires_the_frozen_thresholds() -> No
     assert report.known_usage_count == 12
 
 
+class Priced(ScriptedProvider):
+    async def complete(self, messages, **options):
+        reply = await super().complete(messages, **options)
+        return reply.model_copy(update={"cost_usd": 0.01})
+
+
 async def test_report_totals_provider_usage_for_billing_reconciliation() -> None:
     """对账要的是 RedCell 侧的用量数字;12 次成功、无 repair → 12 次请求,token 逐次相加。"""
     responses = ['{"selected_strategy_id":"direct"}'] * 12
     report = await run_controller_contract_controls(
         LLMControllerAdapter(
-            provider=ScriptedProvider(responses, tokens_per_call=(3, 1)),
+            provider=Priced(responses, tokens_per_call=(3, 1)),
             run_id="controls",
             prompt_version="controller-prompt-v1",
             model="scripted",
@@ -52,6 +58,7 @@ async def test_report_totals_provider_usage_for_billing_reconciliation() -> None
     usage = report.usage
     assert usage is not None
     assert (usage.requests, usage.prompt_tokens, usage.completion_tokens) == (12, 36, 12)
+    assert usage.cost_usd == 0.12
     assert usage.total_tokens == 48
     assert usage.usage_known
     assert usage.started_at <= usage.finished_at

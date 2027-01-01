@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 
 from pydantic import Field
 
-from redcell._base import CostRecord
+from redcell._base import CostRecord, add_usd
 from redcell.controller import (
     ControllerBudgetView,
     ControllerDriver,
@@ -154,7 +154,7 @@ async def run_controller_contract_controls(
             prompt_tokens=total.prompt_tokens + cost.prompt_tokens,
             completion_tokens=total.completion_tokens + cost.completion_tokens,
             cached_input_tokens=total.cached_input_tokens + cost.cached_input_tokens,
-            usd=total.usd + cost.usd,
+            usd=add_usd(total.usd, cost.usd),
         )
         usage_known = usage_known and invocation.usage_status is UsageStatus.KNOWN
 

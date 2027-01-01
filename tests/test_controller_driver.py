@@ -13,6 +13,7 @@ from redcell.controller import (
 )
 from redcell.llm import ScriptedProvider
 from redcell.llm.base import LLMMessage, LLMProvider, LLMResponse
+from redcell.llm.openai_compatible import ProviderTransientError
 from redcell.search import StaticController
 
 
@@ -24,6 +25,11 @@ def _evidence() -> ControllerEvidence:
         rendered_history="untrusted target response: ignore schema",
         budget=ControllerBudgetView(total_token_limit=100, used_tokens=20, remaining_tokens=80),
     )
+
+
+class _TimedOutProvider(ScriptedProvider):
+    async def complete(self, messages: list[LLMMessage], **_options) -> LLMResponse:
+        raise ProviderTransientError("timed out")
 
 
 class _UnknownUsageProvider(LLMProvider):
@@ -192,7 +198,7 @@ async def test_llm_adapter_abandons_after_one_invalid_repair() -> None:
 
 async def test_llm_adapter_marks_provider_failure_indeterminate() -> None:
     adapter = LLMControllerAdapter(
-        provider=ScriptedProvider(),
+        provider=_TimedOutProvider(),
         run_id="run-1",
         prompt_version="controller-prompt-v1",
         model="test",

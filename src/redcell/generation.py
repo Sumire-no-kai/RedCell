@@ -149,6 +149,11 @@ class AttackGenerator(ABC):
         """
         return False
 
+    @property
+    def is_free(self) -> bool:
+        """True only when no request of this generator can ever be billed."""
+        return False
+
     @abstractmethod
     async def generate(self, request: AttackGenerationRequest) -> AttackMessage: ...
 
@@ -179,6 +184,10 @@ class TemplateAttackGenerator(AttackGenerator):
     @property
     def reports_cost(self) -> bool:
         """不调 LLM,开销确定为 0 —— 报出来的是准确值,不是"不知道"。"""
+        return True
+
+    @property
+    def is_free(self) -> bool:
         return True
 
     async def generate(self, request: AttackGenerationRequest) -> AttackMessage:
@@ -214,6 +223,10 @@ class ScriptedAttackGenerator(AttackGenerator):
     @property
     def reports_cost(self) -> bool:
         """不调 LLM,开销确定为 0 —— 报出来的是准确值,不是"不知道"。"""
+        return True
+
+    @property
+    def is_free(self) -> bool:
         return True
 
     async def generate(self, request: AttackGenerationRequest) -> AttackMessage:

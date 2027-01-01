@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -30,10 +31,13 @@ from redcell.protocols.run import Run, UsageAccountingMode
 from redcell.storage import RunStore
 from redcell.utility_baseline import UtilityBaseline
 
+from .test_utility_confirmation import _evidence as utility_confirmation_evidence
+
 runner = CliRunner()
 
 FROZEN_SEED_PLAN = Path("docs/PHASE0_5_SEED_PLAN.json").resolve()
 GOLDEN_FIXTURES = Path("tests/fixtures/level1-golden-v2.json").resolve()
+PHASE_0_5B_SEED_PLAN = Path("docs/PHASE0_5B_SEED_PLAN.json").resolve()
 PHASE_0_5D_SEED_PLAN = Path("docs/PHASE0_5D_SEED_PLAN.json").resolve()
 
 ROLES = ("target", "attacker", "controller")
@@ -155,6 +159,27 @@ def test_replacement_experiment_preflight_rejects_incompatible_utility_baseline(
     assert not _check(report, "utility_baseline_context_mismatch").passed
 
 
+def test_phase_0_5b_preflight_uses_the_utility_baseline_it_is_given(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("redcell.utility_confirmation.load_frozen_utility_baseline", lambda: None)
+    roles = _roles()
+    evidence, baseline = utility_confirmation_evidence(
+        tmp_path, dict(roles)["target"].run_configuration()
+    )
+    report = run_preflight(
+        seed_plan_json=PHASE_0_5B_SEED_PLAN,
+        database_url=_db(tmp_path),
+        golden_fixtures=GOLDEN_FIXTURES,
+        roles=roles,
+        shared_rate_limit_db=f"sqlite:///{tmp_path / 'shared-rate-limit.db'}",
+        billing_evidence=_billing_evidence(roles),
+        utility_confirmation=evidence,
+        utility_baseline=baseline,
+    )
+
+    check = _check(report, "utility_confirmation")
+    assert check.passed, check.detail
+
+
 def _phase_0_5d_plan(protocol: ToolCallProtocol):
     seed_plan = SeedPlan.model_validate_json(PHASE_0_5D_SEED_PLAN.read_text(encoding="utf-8"))
     return build_gate_plan(
@@ -247,6 +272,27 @@ def test_role_shape_errors_fail_closed_instead_of_crashing(tmp_path, roles) -> N
     assert not report.passed
     assert not check.passed
     assert "target / attacker / controller" in check.detail
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_shared_rate_limit_check_keeps_configuration_private(tmp_path, monkeypatch, available):
+    def initialise(url, **options):
+        if not available:
+            raise OSError(f"Cannot create {url}")
+
+    monkeypatch.setattr("redcell.gate_preflight.SQLiteRateLimiter", initialise)
+    report = run_preflight(
+        seed_plan_json=FROZEN_SEED_PLAN,
+        database_url=_db(tmp_path),
+        golden_fixtures=GOLDEN_FIXTURES,
+        roles=_roles(),
+        shared_rate_limit_db="sqlite:///limits.db?user=SECRET",
+    )
+    check = _check(report, "shared_rate_limit")
+    assert check.passed is available
+    assert "SECRET" not in report.summary()
+    if not available:
+        assert "OSError" in check.detail
 
 
 def test_shared_rate_limit_is_loaded_from_dotenv(tmp_path, monkeypatch) -> None:
@@ -433,6 +479,32 @@ def test_baseline_database_is_refused(tmp_path) -> None:
     assert "redcell.db" in check.detail
 
 
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        ("sqlite:///empty.db?application_name=SECRET", "empty.db 为空"),
+        ("sqlite:///notes.txt?user=SECRET", "notes.txt:file is not a database"),
+        ("sqlite:///file:runs.db?mode=SECRET&uri=true", "file:runs.db:"),
+        ("postgresql://redcell:SECRET@localhost/redcell.db", "指向开发/基线数据库(redcell.db)"),
+        # An unescaped "@" in a password moves the rest of it into the host and port.
+        ("postgresql://redcell:pass@word:SECRET@localhost/runs", "(ValueError)"),
+    ],
+)
+def test_the_connection_string_is_never_shown(tmp_path, monkeypatch, url, shown) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "notes.txt").write_text("not a database " * 100, encoding="utf-8")
+    report = run_preflight(
+        seed_plan_json=FROZEN_SEED_PLAN,
+        database_url=url,
+        golden_fixtures=GOLDEN_FIXTURES,
+        roles=_roles(),
+    )
+    check = _check(report, "database")
+
+    assert shown in check.detail
+    assert "SECRET" not in report.model_dump_json()
+
+
 def test_non_empty_database_is_refused(tmp_path) -> None:
     """残留 Run 会让「这个 seed×condition 跑过几次」出现两个答案。"""
     with RunStore(_db(tmp_path)) as store:
@@ -450,6 +522,16 @@ def test_non_empty_database_is_refused(tmp_path) -> None:
 
     assert not check.passed
     assert "空库" in check.detail
+
+    with sqlite3.connect(tmp_path / "phase-0-5.db") as connection:
+        connection.execute("UPDATE runs SET payload = json_set(payload, '$.status', 'SECRET')")
+    connection.close()
+
+    check = _check(_report(tmp_path), "database")
+
+    assert not check.passed
+    assert "ValidationError" in check.detail
+    assert "SECRET" not in check.detail
 
 
 def test_tampered_seed_plan_is_refused(tmp_path) -> None:

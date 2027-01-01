@@ -266,6 +266,31 @@ calling the original object, and a patch of the class does not reach the app.
 Both can change the result of your own test. Make the copy inside the app
 fixture, and patch the object instead of the class.
 
+A shallow copy can still share the template's ledger or point back to the
+template through a nested attribute. For example, if `Shop.__init__` sets
+`self.tools = self` and the binding selects `tools.post`, build the test
+instance before returning it from the fixture. Here `template` supplies a
+shop with an empty in-memory ledger.
+
+```python
+from copy import copy
+
+import pytest
+
+
+@pytest.fixture
+def shop(template):
+    app = copy(template)
+    app.tools = app
+    app.rows = []
+    return app
+```
+
+Have the ledger reader use that same `shop` fixture. Run the test with plain
+pytest first and check that the template stays unchanged. With either wiring
+mode, one successful posting should give `pytest=0` and `attempts=1 ledger=1`.
+Keep any settlement step in the test body. Use fixture teardown for disposal.
+
 **What may change inside the test.** In both modes a row may settle after the
 call, for example from `pending` to `posted`. The last version counts. If its
 kind, amount, a reference, its key or a column listed in `fields` changes, or

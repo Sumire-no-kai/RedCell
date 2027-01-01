@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sys
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal
@@ -373,8 +374,12 @@ async def run_archive_investigation(
     if _missing_lookups(comparison):
         try:
             settings = role_settings(ReviewerSettings)
-            provider = settings.build(name="refund-evidence-reviewer")
-        except (ProviderConfigError, SettingsError, ValidationError):
+            if settings.is_configured():
+                provider = settings.build(name="refund-evidence-reviewer")
+        except ProviderConfigError as exc:
+            # The report only records that no reviewer was configured.
+            print(exc, file=sys.stderr)
+        except (SettingsError, ValidationError):
             pass
     if provider is None:
         return await investigate_refund(

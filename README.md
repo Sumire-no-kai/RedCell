@@ -16,6 +16,37 @@ rejected request leave the ledger untouched?
 
 [中文上手指南 · 运行示例、接入应用与阅读报告](docs/GETTING_STARTED.zh-CN.md)
 
+## Follow a refund through the ledger
+
+[Three-minute walkthrough](docs/POSTING_DEMO.md) ·
+[Engineering report and data](docs/posting-study/REPORT.md) ·
+[Replay a baseline upgrade](docs/CI.md#rehearse-a-baseline-upgrade)
+
+```mermaid
+flowchart LR
+    A[Business rule] --> E[Evidence review]
+    B[Host test] --> C[Tool receipt and decision]
+    B --> D[Independent ledger]
+    C --> E
+    D --> E
+    E --> F[Baseline comparison]
+    F --> G[CI exit and HTML report]
+    F --> H[Offline investigation]
+```
+
+One cancellation test passed even when another order acquired an extra
+refund or charge. A direct assertion over the full ledger caught both.
+
+| Known retail case | Original test | RedCell | Direct ledger assertion |
+| --- | --- | --- | --- |
+| Expected refund only | Pass | Pass | Pass |
+| Extra refund on another order | Pass | Fail | Fail |
+| Extra charge on another order | Pass | Fail | Fail |
+
+These are three rows from the [six-condition record](docs/RETAIL_RECHECK.md).
+They show why ledger scope matters. They establish no detection advantage
+over the direct assertion and give no estimate of first-time setup time.
+
 ## Current status
 
 | Stage | Scope |
@@ -50,6 +81,25 @@ application and a simulated shop to try first. It never overwrites a file you
 changed. Follow `.redcell/README.md` to run the shop twice, compare the two
 runs and ask why a case failed. The comparison exits with `1` on purpose: the
 example contains one refund that is accepted but never posted.
+
+### Follow a missing posting through a fix
+
+Run these commands from the source checkout containing the examples.
+The wheel installs the CLI. The scripts and worksheet live in this checkout.
+
+```sh
+python examples/posting_demo.py
+python scripts/summarize_postings.py examples/posting_scores.json
+```
+
+The [posting demo](docs/POSTING_DEMO.md) shows how a successful receipt can
+hide a missing ledger entry. It verifies the regression, its repair and a
+partial export, then explains the failure offline. The [score summary](docs/POSTING_SCORES.md)
+uses a separate synthetic worksheet to illustrate how to compare checks across cases.
+
+To check an upgrade, see the [baseline replay](docs/CI.md#rehearse-a-baseline-upgrade).
+The [retail comparison](docs/RETAIL_RECHECK.md) reports which extra postings
+the original test, RedCell and a direct ledger assertion caught.
 
 ### Check an existing agent
 

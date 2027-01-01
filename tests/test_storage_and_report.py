@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from redcell.budget import BudgetLimit, BudgetLimits
+from redcell.budget import BudgetLimit, BudgetLimits, BudgetUsage
 from redcell.controller import (
     ControllerInvocation,
     ControllerInvocationStatus,
@@ -596,6 +596,28 @@ def test_report_renders_unknown_pricing_as_na_instead_of_zero(run: Run) -> None:
     assert not data.estimated_cost_known
     assert "N/A" in to_html(data)
     assert "0.0000 USD" not in to_html(data)
+
+
+def test_report_calls_a_total_with_an_unknown_charge_a_lower_bound(run: Run, monkeypatch) -> None:
+    monkeypatch.setattr(ReportData, "prices_known", True)
+    usage = BudgetUsage(prompt_tokens=130, completion_tokens=8, cost_usd=1.2)
+    for known in (True, False):
+        spent = run.model_copy(update={"usage": usage.model_copy(update={"usage_known": known})})
+        data, html = _report(spent), " ".join(to_html(_report(spent)).split())
+
+        assert ("· 138 tokens · 1.2000 USD" in html) is known
+        assert ("at least 138 tokens · at least 1.2000 USD" in html) is not known
+        assert json.loads(to_json(data))["estimated_cost_known"] is known
+
+
+def test_usage_records_an_unknown_charge_and_nothing_else_changes() -> None:
+    known, unknown = BudgetUsage(), BudgetUsage(usage_known=False)
+
+    # A build from before this field refuses unknown keys, so a normal record must not have it.
+    assert "usage_known" not in known.model_dump(mode="json")
+    assert unknown.model_dump(mode="json")["usage_known"] is False
+    for usage in (known, unknown):
+        assert BudgetUsage.model_validate_json(usage.model_dump_json()) == usage
 
 
 def test_html_surfaces_the_unverifiable_impact_warning(run: Run) -> None:

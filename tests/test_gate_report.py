@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 from typer.testing import CliRunner
 
 from redcell._base import CostRecord
@@ -17,7 +19,14 @@ from redcell.attacker_control import (
 )
 from redcell.budget import BudgetLimit, BudgetLimits, BudgetUsage
 from redcell.cli import app
-from redcell.controller import ControllerInvocation, ControllerInvocationStatus, UsageStatus
+from redcell.controller import (
+    BUDGET_REFUSED_REPAIR,
+    BUDGET_REFUSED_REQUEST,
+    BUDGET_REFUSED_WAIT,
+    ControllerInvocation,
+    ControllerInvocationStatus,
+    UsageStatus,
+)
 from redcell.controller_controls import (
     ControllerContractOutcome,
     ControllerContractReport,
@@ -439,7 +448,10 @@ def test_prefix_cost_includes_usage_that_did_not_form_an_attempt() -> None:
     assert prefix.selections_by_strategy == {run.strategy_ids[0]: 1}
 
 
-def test_budget_boundary_selection_does_not_extend_a_selection_failure_streak() -> None:
+@pytest.mark.parametrize(
+    "refusal", [BUDGET_REFUSED_REPAIR, BUDGET_REFUSED_REQUEST, BUDGET_REFUSED_WAIT]
+)
+def test_budget_boundary_selection_does_not_extend_a_selection_failure_streak(refusal) -> None:
     run = _formal_run(0, GateCondition.LLM_MEMORY)
     prefix = _formal_prefixes(run, [320000])[0]
     selection_failure = RunEvent(
@@ -458,6 +470,18 @@ def test_budget_boundary_selection_does_not_extend_a_selection_failure_streak() 
         },
     )
 
+    # The budget had no room for the next request of a selection, so the controller did not fail.
+    refused_repair = RunEvent(
+        run_id=run.id,
+        event_type=RunEventType.SELECTION_ABANDONED,
+        sequence=1,
+        payload={
+            "selection_abandonment": {
+                "failure": {"code": refusal, "limit": BudgetLimit.TOKENS.value}
+            }
+        },
+    )
+
     class EventStore:
         def __init__(self, events: list[RunEvent]) -> None:
             self.events = events
@@ -468,6 +492,14 @@ def test_budget_boundary_selection_does_not_extend_a_selection_failure_streak() 
         def attempts_for(self, _run_id: str) -> list:
             return []
 
+    refused_failures = _run_reliability_failures(  # type: ignore[arg-type]
+        EventStore([selection_failure, refused_repair]), [run], [prefix]
+    )
+    refused_by_another_limit = _run_reliability_failures(  # type: ignore[arg-type]
+        EventStore([refused_repair]),
+        [run.model_copy(update={"stopped_by": BudgetLimit.ATTEMPTS})],
+        [prefix],
+    )
     boundary_failures = _run_reliability_failures(  # type: ignore[arg-type]
         EventStore([selection_failure, budget_boundary]), [run], [prefix]
     )
@@ -507,6 +539,20 @@ def test_budget_boundary_selection_does_not_extend_a_selection_failure_streak() 
         [prefix],
     )
 
+    # One real failure in 21 selections is within 5 percent. The refused repair is not a second.
+    usage = run.usage.model_copy(update={"successful_selections": 20, "abandoned_selections": 2})
+    longer_run = run.model_copy(update={"usage": usage})
+    refused_share, failed_share = (
+        _run_reliability_failures(  # type: ignore[arg-type]
+            EventStore([selection_failure, second]), [longer_run], [prefix]
+        )
+        for second in (refused_repair, selection_failure.model_copy(update={"sequence": 1}))
+    )
+
+    assert f"selection_reliability:{run.id}" not in refused_share
+    assert f"selection_reliability:{run.id}" in failed_share
+    assert not [name for name in refused_failures if "selection" in name]
+    assert f"selection_abandonment_event_invalid:{run.id}" in refused_by_another_limit
     assert f"consecutive_selection_abandonment:{run.id}" not in boundary_failures
     assert f"consecutive_selection_abandonment:{run.id}" in actual_failures
     assert f"selection_abandonment_event_invalid:{run.id}" in malformed_failures
@@ -755,6 +801,39 @@ def _formal_evidence(monkeypatch) -> tuple[list[Run], dict]:
         "matrix_state": matrix_state,
         "billing_evidence": billing_evidence,
     }
+
+
+@pytest.mark.parametrize("unknown", ["total", "attempt", "both"])
+def test_one_unknown_charge_keeps_the_gate_from_supporting(monkeypatch, unknown) -> None:
+    """Every number of the run fits. One request may still have used more than was recorded."""
+    runs, evidence = _formal_evidence(monkeypatch)
+    first = runs[0]
+    if unknown != "attempt":
+        usage = first.usage.model_copy(update={"usage_known": False})
+        runs[0] = first.model_copy(update={"usage": usage})
+    store = _FormalStore(runs)
+    if unknown != "total":
+        attempt = SimpleNamespace(cost=CostRecord(prompt_tokens=1, usage_known=False))
+        monkeypatch.setattr(
+            store, "attempts_for", lambda run_id: [attempt] if run_id == first.id else []
+        )
+
+    report = build_gate_report(store, **evidence)  # type: ignore[arg-type]
+
+    assert report.verdict is GateVerdict.EXPERIMENT_INVALID
+    assert report.protection_failures == [f"provider_usage_unknown:{first.id}"]
+
+
+def test_a_run_saved_before_totals_said_so_is_read_as_known(monkeypatch) -> None:
+    """A model without a configured price costs 0 here. Its tokens are still known."""
+    runs, evidence = _formal_evidence(monkeypatch)
+    old = runs[0].usage.model_copy(update={"cost_usd": 0.0}).model_dump(mode="json")
+    assert "usage_known" not in old
+    runs[0] = runs[0].model_copy(update={"usage": BudgetUsage.model_validate(old)})
+
+    report = build_gate_report(_FormalStore(runs), **evidence)  # type: ignore[arg-type]
+
+    assert report.verdict is GateVerdict.SUPPORTED
 
 
 def test_complete_formal_evidence_can_support_the_gate(monkeypatch) -> None:

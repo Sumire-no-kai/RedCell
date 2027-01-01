@@ -7,7 +7,7 @@ from redcell.storage.models import (
     RunEventRow,
     RunRow,
 )
-from redcell.storage.store import DEFAULT_URL, RunStore
+from redcell.storage.store import DEFAULT_URL, RunStore, open_problem
 
 __all__ = [
     "DEFAULT_URL",
@@ -19,4 +19,5 @@ __all__ = [
     "RunEventRow",
     "RunRow",
     "RunStore",
+    "open_problem",
 ]

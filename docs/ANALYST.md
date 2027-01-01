@@ -86,12 +86,43 @@ three rates explicitly set to zero. A metered provider receives no request at ze
 With a budget, missing usage from a metered provider stops the question with
 `cost_unverifiable` before another request or tool read.
 
+`REDCELL_ANALYST_BASE_URL` holds an address only. An address with a user name, password, query
+string or fragment is refused with exit code 4, and nothing is sent. Put credentials in
+`REDCELL_ANALYST_API_KEY` only.
+
+An `http://` address is allowed, but the API key, the prompts and the replies then travel
+unencrypted. Analyst warns about it on stderr next to the disclosure, unless the host is
+`localhost` or a loopback IP such as `127.0.0.1` or `[::1]`.
+
 Each request resends a longer history and usually costs more than the last. Analyst uses that
 growth to estimate the next request. It offers only `finish` when the cap leaves room for one more request,
 and sends nothing when it leaves none. A finish that turns out dearer than estimated is kept and
 its cost is reported, so the total can exceed the cap by part of one request.
+
 Set `REDCELL_ANALYST_TOOL_CHOICE=auto` for a service that does not accept `required`. Analyst still
 stops a turn that returns no tool call.
+
+### Certificate checks
+
+For an `https://` address, every online command checks the service's certificate. There is no
+option to turn this off. By default the trusted authorities come from the installed `certifi`
+package. If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, HTTPX uses that instead, for example for a
+company proxy.
+
+An `http://` address has no certificate to check. Others on the network can read the API key, the
+questions and the evidence cards. Outside this machine, Analyst prints the warning described above.
+Use `http://` only for a service on the same machine. If a proxy is configured, list that address in
+`NO_PROXY`. Otherwise the requests go through the proxy.
+
+Releases of `certifi` before 2026.10.18 trust authorities whose intermediate keys were compromised
+([GHSA-6q48-6c7w-9gw2](https://github.com/advisories/GHSA-6q48-6c7w-9gw2)). A fresh installation
+gets a later release, but an existing environment keeps the one it has. Check it before going
+online, and upgrade it if it is older:
+
+```bash
+python -c "import certifi; print(certifi.__version__, certifi.where())"
+python -m pip install --upgrade "certifi>=2026.10.18"
+```
 
 ## Limits and stop reasons
 

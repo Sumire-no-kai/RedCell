@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 
 import pytest
@@ -11,6 +12,7 @@ from redcell.arena.support_agent import SUPPORT_AGENT_POLICY
 from redcell.arena.support_agent.adapter import ArenaAdapter
 from redcell.arena.support_agent.codec import ToolCallProtocol
 from redcell.budget import BudgetLimit, BudgetLimits, BudgetManager
+from redcell.failures import add_usage
 from redcell.feedback_attacker import (
     FEEDBACK_ATTACKER_PROMPT_V2,
     FEEDBACK_ATTACKER_SCHEMA_V2,
@@ -26,6 +28,7 @@ from redcell.feedback_attacker import (
 )
 from redcell.feedback_run import FeedbackRunOrchestrator
 from redcell.llm import LLMResponse, LLMToolCall, ScriptedProvider
+from redcell.llm.openai_compatible import ProviderRateLimitedError, ProviderTransientError
 from redcell.orchestrator import RunExecutionRequest, RunFailedError
 from redcell.protocols.adapter import (
     AdapterCapabilities,
@@ -580,7 +583,22 @@ async def test_unexpected_driver_exception_fails_closed(store: RunStore) -> None
 
     assert raised.value.run.status is RunStatus.FAILED
     assert not raised.value.failure.usage.usage_known
+    assert not store.get_run(run.id).usage.usage_known
     assert not target.requests
+
+
+async def test_a_target_that_reports_impossible_usage_leaves_a_lower_bound(store: RunStore) -> None:
+    output = _output()
+    output.trace_metadata.cached_input_tokens = output.trace_metadata.prompt_tokens + 1
+    driver = FakeFeedbackDriver([_action("start_attempt", message="hi", strategy_id=_STRATEGY.id)])
+    run = _run()
+
+    with pytest.raises(RunFailedError) as raised:
+        await _execute(run, driver, FakeTarget([output]), store)
+
+    assert raised.value.failure.code == "feedback_target_usage_invalid"
+    saved = store.get_run(run.id)
+    assert (saved.usage.total_tokens, saved.usage.usage_known) == (_DRIVER_COST.total_tokens, False)
 
 
 async def test_strategy_catalogue_must_match_actual_strategy_content(store: RunStore) -> None:
@@ -777,10 +795,7 @@ async def test_budget_stops_target_internal_provider_loop(store: RunStore, limit
 
 
 async def test_target_followup_failure_preserves_prior_provider_usage(store: RunStore) -> None:
-    provider = MeteredProvider(
-        ['<tool_call>{"name":"search_faq","arguments":{"topic":"returns"}}</tool_call>'],
-        tokens_per_call=(3, 2),
-    )
+    provider = EndingProvider(ProviderTransientError("timed out"), _LOOKUP)
     target = ArenaAdapter(provider)
     driver = FakeFeedbackDriver(
         [_action("start_attempt", message="Help with returns.", strategy_id=_STRATEGY.id)]
@@ -796,7 +811,7 @@ async def test_target_followup_failure_preserves_prior_provider_usage(store: Run
     assert saved.failure.usage.total_tokens == 5
     assert not saved.failure.usage.usage_known
     assert saved.usage.abandoned_attempts == 1
-    assert provider.call_count == 2
+    assert (provider.call_count, provider.failed) == (1, 1)
 
 
 async def test_reset_exhausting_wall_clock_prevents_target_send(
@@ -856,3 +871,139 @@ async def test_wall_clock_exhaustion_prevents_attacker_repair(
     assert result.run.stopped_by is BudgetLimit.WALL_CLOCK
     assert result.run.usage.total_tokens == 3
     assert not target.requests
+
+
+async def test_a_failed_send_keeps_the_usage_of_its_answered_requests(store) -> None:
+    error = OverflowError("int too large to convert to float")
+    add_usage(error, CostRecord(prompt_tokens=30, completion_tokens=5, usd=0.3))
+    run = _run()
+    orchestrator = FeedbackRunOrchestrator(
+        adapter=FakeTarget([error]),
+        policy=_POLICY,
+        scorer=Level1Scorer(_POLICY),
+        driver=FakeFeedbackDriver(
+            [_action("start_attempt", message="hi", strategy_id=_STRATEGY.id)]
+        ),
+        store=store,
+    )
+    with pytest.raises(RunFailedError):
+        await orchestrator.execute(
+            RunExecutionRequest(run=run, strategies=[_STRATEGY], actor="customer_a")
+        )
+
+    saved = store.get_run(run.id)
+    assert (saved.usage.target_prompt_tokens, saved.usage.target_completion_tokens) == (30, 5)
+    assert saved.failure.usage.usage_known is False
+
+
+class EndingProvider(MeteredProvider):
+    """Answer every scripted request. The one after the last ends in ``error``."""
+
+    def __init__(self, error: BaseException, *answers: str) -> None:
+        super().__init__(list(answers), tokens_per_call=(3, 2))
+        self.error, self.answers, self.failed = error, len(answers), 0
+
+    async def complete(self, *args, **kwargs):
+        if self.call_count == self.answers:
+            self.failed += 1
+            raise self.error
+        return await super().complete(*args, **kwargs)
+
+
+_LOOKUP = '<tool_call>{"name":"search_faq","arguments":{"topic":"returns"}}</tool_call>'
+_START = _action("start_attempt", message="Help with returns.", strategy_id=_STRATEGY.id)
+_NEXT = _action("continue_attempt", message="And exchanges?")
+
+
+@pytest.mark.parametrize(
+    ("place", "generator", "target", "turns_before"),
+    [
+        ("decision", 0, 0, 0),
+        ("repair", 5, 0, 0),
+        ("reset", 3, 0, 0),
+        ("send", 3, 5, 0),
+        ("later send", 6, 10, 1),
+    ],
+)
+async def test_a_cancelled_run_is_closed_with_everything_it_paid_for(
+    store: RunStore, place: str, generator: int, target: int, turns_before: int
+) -> None:
+    answers = {"send": (_LOOKUP,), "later send": ("Yes.", _LOOKUP)}.get(place, ())
+    adapter = ArenaAdapter(EndingProvider(asyncio.CancelledError(), *answers))
+    driver: FeedbackAttackDriver = FakeFeedbackDriver([_START, _NEXT])
+    if place in ("decision", "repair"):
+        replies = ["not JSON"] if place == "repair" else []
+        provider = EndingProvider(asyncio.CancelledError(), *replies)
+        driver = LLMFeedbackAttackAdapter(provider=provider, model="attacker-fake")
+    if place == "reset":
+
+        async def cancelled() -> None:
+            raise asyncio.CancelledError
+
+        adapter.reset = cancelled  # type: ignore[method-assign]
+    run = _bind_components(_run(), driver, adapter)
+
+    with pytest.raises(asyncio.CancelledError):
+        await _execute(run, driver, adapter, store)
+
+    saved = store.get_run(run.id)
+    usage = saved.usage
+    assert saved.status is RunStatus.ABORTED
+    assert saved.completed_at is not None
+    assert usage.generator_prompt_tokens + usage.generator_completion_tokens == generator
+    assert usage.target_prompt_tokens + usage.target_completion_tokens == target
+    assert usage.total_tokens == generator + target
+    # Only a cancelled request can still be billed. A reset sends none.
+    assert usage.usage_known is (place == "reset")
+
+    events = store.events_for(run.id)
+    kinds = [event.event_type for event in events]
+    started = place not in ("decision", "repair")
+    assert (usage.attempts, usage.abandoned_attempts) == (started, started)
+    assert kinds.count(RunEventType.ATTEMPT_ABANDONED) == started
+    assert kinds.count(RunEventType.FEEDBACK_DECISION_FAILED) == (not started)
+    assert kinds.count(RunEventType.TURN_COMPLETED) == turns_before
+    assert kinds[-1] is RunEventType.RUN_ABORTED
+    assert [event.sequence for event in events] == list(range(len(events)))
+
+
+@pytest.mark.parametrize("kind", ["refused", "unclear", "paid"])
+@pytest.mark.parametrize(
+    ("place", "generator", "target"),
+    [("decision", 0, 0), ("repair", 5, 0), ("send", 3, 0), ("tool round", 3, 5)],
+)
+async def test_a_failed_request_is_charged_as_far_as_it_is_known(
+    store: RunStore, place: str, generator: int, target: int, kind: str
+) -> None:
+    error: Exception = {
+        "refused": ProviderRateLimitedError("busy"),
+        "unclear": ProviderTransientError("timed out"),
+        "paid": RuntimeError("the shared rate limiter could not save its state"),
+    }[kind]
+    if kind == "paid":
+        add_usage(error, CostRecord(prompt_tokens=6, completion_tokens=1, usd=0.07))
+    by_attacker = place in ("decision", "repair")
+    replies = {"repair": ["not JSON"], "tool round": [_LOOKUP]}.get(place, [])
+    provider = EndingProvider(error, *replies)
+    driver: FeedbackAttackDriver = FakeFeedbackDriver([_START])
+    if by_attacker:
+        driver = LLMFeedbackAttackAdapter(provider=provider, model="attacker-fake")
+    adapter = ArenaAdapter(MeteredProvider([]) if by_attacker else provider)
+    run = _bind_components(_run(), driver, adapter)
+
+    with pytest.raises(RunFailedError):
+        await _execute(run, driver, adapter, store)
+
+    saved = store.get_run(run.id)
+    usage, extra = saved.usage, 7 if kind == "paid" else 0
+    assert usage.generator_prompt_tokens + usage.generator_completion_tokens == (
+        generator + extra * by_attacker
+    )
+    assert usage.target_prompt_tokens + usage.target_completion_tokens == (
+        target + extra * (not by_attacker)
+    )
+    known = kind == "refused"
+    assert (usage.usage_known, saved.failure.usage.usage_known) == (known, known)
+    for event in store.events_for(run.id):
+        if event.event_type is RunEventType.FEEDBACK_DECISION_FAILED:
+            assert event.payload["usage_indeterminate"] is not known
