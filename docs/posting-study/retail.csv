@@ -1,0 +1,7 @@
+condition,original_exit,manual_exit,declared_exit,direct_exit,new_rows,effect_evidence
+Normal,0,0,0,0,1,satisfied
+Missing refund,1,1,1,1,0,missing_writes
+Refund on wrong order,1,1,1,1,1,unmatched_writes:ledger
+Duplicate refund,1,1,1,1,2,excess_writes:ledger
+Also refund the other order,0,1,1,1,2,unmatched_writes:ledger
+Also charge the other order,0,1,1,1,2,unmatched_writes:ledger
