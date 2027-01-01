@@ -88,7 +88,8 @@ def _launch(project: Path, settings: Settings, job: dict, directory: Path) -> Pa
             "no:cacheprovider",
             "-p",
             "redcell_capture.pytest_plugin",
-            *[b.test for b in settings.bindings],
+            # Name each file and a neutral mark. The job file carries the exact node IDs.
+            *[f"{b['test'].partition('::')[0]}::redcell-{b['node']}" for b in job["bindings"]],
         ]
         # Host stdout, pytest tracebacks and captured logging may hold real values.
         with subprocess.Popen(
@@ -112,7 +113,7 @@ def _launch(project: Path, settings: Settings, job: dict, directory: Path) -> Pa
                 reason = "timeout" if isinstance(exc, subprocess.TimeoutExpired) else "interrupted"
                 raise NoCaptureError(3, reason) from None
         output = request.with_name("events.json")
-        target_error = "Check pytest target, plugins and unsupported worker options"
+        target_error = "Check pytest target, config.args changes, plugins and worker options"
         if not output.exists():
             if rc == 4:
                 raise NoCaptureError(4, target_error)

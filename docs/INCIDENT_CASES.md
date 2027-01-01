@@ -64,10 +64,20 @@ report has no such case, the draft says so, and approval then needs
   are kept as they are, such as actions, reasons, tool results, policy
   versions, and source, checkpoint and event names.
 - **Replacing a kept value.** If a kept value identifies a real person or
-  account, draft again with `--alias VALUE`, as often as needed. That value is
-  then replaced in identifier fields, `match` values and record attributes. If
-  it also appears in a code, such as a reason, drafting stops and names the
-  field.
+  account, put it in a UTF-8 text file and draft again with
+  `--alias-file FILE`. Write one value per line, exactly as it appears in the
+  evidence, with the same spaces, capital letters and accents. If a line
+  matches nothing in this case, nothing is written, and the message gives the
+  line number without the value. Keep the file out of version control and
+  delete it afterwards.
+- **Using `--alias`.** For a value that is not sensitive, `--alias VALUE` does
+  the same, as often as needed. Other users of the machine may see it in the
+  process list, and your shell may save it. If a value matches nothing in this
+  case, the draft is still written, and a warning says how many did not match.
+- **What is replaced.** The values are replaced in identifier fields, `match`
+  values and record attributes. If one also appears in a code, such as a
+  reason, drafting stops and names the field. Numbers cannot be replaced. A
+  value that contains a line break can only be given with `--alias`.
 
 Before the draft is written, RedCell reviews the fixture against the two
 synthetic cases. The incident must reproduce its original judgment and the
@@ -105,6 +115,11 @@ When every check passes, approval writes three files next to the suite,
 | `regression.json` | A v3 expectations file. The two cases are appended, or the file is created |
 | `fixtures/<incident case>.json` | The fixture run |
 | `approvals.json` | `redcell-case-approvals-v1`: the case IDs, reviewer, UTC time, the draft's digests, the source digests and the fixture path |
+
+The digests show whether the draft or its source files changed later. They do
+not prove who approved the case. The reviewer name is recorded as typed, and
+anyone who can edit these files can also calculate new digests. Review the
+three files like any other code change.
 
 All suites in a directory share one approval record. Approval holds an OS lock
 from the first suite read through publication or rollback. A concurrent approval

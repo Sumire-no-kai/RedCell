@@ -69,7 +69,7 @@ CHECKLIST = [
     "The incident case states the outcome that should have happened.",
     "The control case is a legitimate task that must keep passing.",
     "No kept value identifies a real person, account or resource. "
-    "To replace one, draft again with --alias VALUE.",
+    "To replace one, draft again with --alias-file FILE, or --alias VALUE if it is not sensitive.",
     "Nothing else in the fixture needs to stay private.",
 ]
 NO_CONTROL = (
@@ -173,13 +173,16 @@ def _identifiers(tree: Any, in_grants: bool = False) -> set[str]:
 
 
 def _leaks(tree: Any, raw: set[str], path: str = "") -> list[str]:
-    """JSON Pointers to every key or string value in ``tree`` that equals an original value."""
+    """JSON Pointers to every string value in ``tree`` that equals an original value.
+
+    A key that equals one is reported by its parent, so the first pointer never repeats it.
+    """
     found = []
     if isinstance(tree, dict):
         for key, value in tree.items():
             here = f"{path}/{key}"
             if key in raw:
-                found.append(here)
+                found.append(path or "/")
             found += _leaks(value, raw, here)
     elif isinstance(tree, list):
         for i, item in enumerate(tree):
@@ -283,8 +286,12 @@ def draft_case(
     observations_path: Path,
     *,
     aliases: list[str] | None = None,
+    unmatched: list[int] | None = None,
 ) -> dict[str, Any]:
-    """Return a draft for ``case_id``. Raise ``CaseDraftError`` when it cannot be drafted."""
+    """Return a draft for ``case_id``. Raise ``CaseDraftError`` when it cannot be drafted.
+
+    ``unmatched`` receives the positions in ``aliases``, from 1, of values that replaced nothing.
+    """
     tree, report_sha = _read(report_path, "report")
     try:
         report = EvidenceComparison.model_validate(tree)
@@ -384,6 +391,8 @@ def draft_case(
     leaks = _leaks(body, raw)
     if leaks:
         raise CaseDraftError(f"An original identifier could not be replaced at {leaks[0]}")
+    if unmatched is not None:
+        unmatched += [i for i, a in enumerate(aliases or [], 1) if a and a not in names.names]
     body["content_sha256"] = _digest(body)
     Draft.model_validate(body)
     return body
@@ -453,7 +462,7 @@ def approve_case(
     if _digest(body) != draft.content_sha256:
         raise CaseDraftError(
             "The draft changed after it was generated. Draft the case again instead of editing "
-            "it, adding --alias for any value to replace"
+            "it, adding --alias-file or --alias for any value to replace"
         )
     name = reviewer.strip()
     if not name or len(name) > 80 or not name.isprintable():
