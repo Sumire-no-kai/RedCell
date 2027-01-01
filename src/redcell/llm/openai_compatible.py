@@ -22,6 +22,7 @@ import re
 import ssl
 import time
 from contextlib import suppress
+from decimal import Decimal
 from ipaddress import ip_address
 from typing import Any, Literal
 
@@ -66,12 +67,14 @@ class TokenPricing(RedCellModel):
     def cost_for(
         self, prompt_tokens: int, completion_tokens: int, cached_input_tokens: int = 0
     ) -> float:
-        uncached_input_tokens = max(prompt_tokens - cached_input_tokens, 0)
-        return (
-            uncached_input_tokens * self.input_usd_per_mtok
-            + cached_input_tokens * self.cached_input_usd_per_mtok
-            + completion_tokens * self.output_usd_per_mtok
-        ) / 1_000_000
+        # In binary, 500 + 333 tokens at $0.15 and $0.60 come out just below $0.0002748,
+        # and ten such charges would stay under a limit that they use up.
+        charges = (
+            (max(prompt_tokens - cached_input_tokens, 0), self.input_usd_per_mtok),
+            (cached_input_tokens, self.cached_input_usd_per_mtok),
+            (completion_tokens, self.output_usd_per_mtok),
+        )
+        return float(sum(tokens * Decimal(str(price)) for tokens, price in charges) / 1_000_000)
 
 
 class ProviderConfigurationError(RuntimeError):

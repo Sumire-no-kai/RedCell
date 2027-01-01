@@ -15,6 +15,7 @@ from math import isfinite
 import httpx
 import pytest
 
+from redcell.budget import BudgetLimit, BudgetLimits, BudgetManager
 from redcell.failures import usage_of
 from redcell.llm import (
     LLMMessage,
@@ -98,6 +99,23 @@ async def test_parses_content_tokens_and_latency() -> None:
     assert response.completion_tokens == 300
     assert response.total_tokens == 1500
     assert response.latency_ms > 0
+
+
+def test_ten_equal_charges_cost_ten_times_as_much() -> None:
+    """In binary, this price falls just short of 0.0002748 and hides that the limit is reached."""
+    prices = TokenPricing(
+        input_usd_per_mtok=0.15, output_usd_per_mtok=0.6, cached_input_usd_per_mtok=0.075
+    )
+    charge = prices.cost_for(500, 333)
+    budget = BudgetManager(BudgetLimits(max_cost_usd=0.002748))
+    for _ in range(9):
+        budget.record_usage(cost_usd=charge)
+    assert budget.exhausted() is None
+    budget.record_usage(cost_usd=charge)
+
+    assert charge == 0.0002748
+    assert budget.exhausted() is BudgetLimit.COST
+    assert prices.cost_for(700, 100, 200) == 0.00015
 
 
 async def test_total_minus_prompt_accounts_hidden_thinking_tokens() -> None:
