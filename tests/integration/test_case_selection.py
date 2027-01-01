@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -127,46 +128,61 @@ def test_a_test_path_from_the_hosts_own_options_is_still_reported(tmp_path, monk
     assert sorted(packet.phases) == ["node-1", "node-2"]
 
 
-@pytest.mark.parametrize(
-    "options,edit,target",
-    [
-        ("", 'config.args.append("test_extra.py")', "test_extra.py"),
-        # Once the repeated file is dropped, its name alone no longer tells whose argument is left.
-        ("test_host.py", "config.args[:] = dict.fromkeys(config.args)", "test_host.py"),
-    ],
-)
-def test_a_failure_added_by_the_host_is_not_dropped(tmp_path, monkeypatch, options, edit, target):
+def test_a_failure_added_by_the_host_is_not_dropped(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("PYTEST_ADDOPTS", options)
     setup_project(tmp_path, "allow")
-    Path("conftest.py").write_text(f"def pytest_configure(config):\n    {edit}\n")
-    with Path(target).open("a") as file:
-        file.write(
-            "\ndef test_extra():\n"
-            '    __import__("pathlib").Path("ran-extra").touch()\n    assert False\n'
-        )
+    Path("conftest.py").write_text(
+        'def pytest_configure(config):\n    config.args.append("test_extra.py")\n'
+    )
+    Path("test_extra.py").write_text(
+        "from pathlib import Path\n"
+        'def test_extra():\n    Path("ran-extra").touch()\n    assert False\n'
+    )
 
     output = invoke("test", code=1)
     assert "pytest=1" in output and Path("ran-extra").exists()
 
 
 @pytest.mark.parametrize(
-    "edit",
+    "options,edit",
     [
-        "config.args.reverse()",
-        "config.args *= 2",
-        'config.args.insert(1, "test_a.py")',
-        "config.args[:] = [str(config.rootpath / arg) for arg in config.args]",
+        # Once the repeated file is dropped, its name alone no longer tells whose argument is left.
+        ("test_a.py", "config.args[:] = dict.fromkeys(config.args)"),
+        ("test_a.py", "pass"),
+        ("", "config.args.reverse()"),
+        ("", "config.args *= 2"),
+        ("", 'config.args.insert(1, "test_a.py")'),
+        ("", "config.args[:] = [str(config.rootpath / arg) for arg in config.args]"),
     ],
 )
-def test_host_hooks_may_rearrange_the_arguments(tmp_path, edit):
-    (tmp_path / "conftest.py").write_text(f"def pytest_configure(config):\n    {edit}\n")
-    for filename in ("test_a.py", "test_b.py"):
-        (tmp_path / filename).write_text("def test_only():\n    pass\n")
+def test_host_arguments_select_what_plain_pytest_selects(tmp_path, monkeypatch, options, edit):
+    """Versions of pytest differ on overlapping arguments, so pytest itself is the reference."""
+    monkeypatch.setenv("PYTEST_ADDOPTS", options)
+    (tmp_path / "conftest.py").write_text(
+        f"def pytest_configure(config):\n    {edit}\n\n"
+        "def pytest_runtest_call(item):\n"
+        '    with open("ran", "a") as file:\n        file.write(item.nodeid + "\\n")\n'
+    )
+    (tmp_path / "test_a.py").write_text(
+        "def test_bound():\n    pass\n\ndef test_failing():\n    assert False\n"
+    )
+    (tmp_path / "test_b.py").write_text("def test_only():\n    pass\n")
+    tests, ran = ["test_a.py::test_bound", "test_b.py"], tmp_path / "ran"
 
-    packet = launch(tmp_path, ["test_a.py::test_only", "test_b.py"])
-    assert packet.pytest_exit_code == 0 and sorted(packet.phases) == ["node-1", "node-2"]
-    assert not {"unbound_test", "binding_mismatch"} & set(packet.diagnostics)
+    def executed() -> list[str]:
+        nodes = ran.read_text().split() if ran.exists() else []
+        ran.unlink(missing_ok=True)
+        return nodes
+
+    command = [sys.executable, "-m", "pytest", "--rootdir=.", "-p", "no:cacheprovider", *tests]
+    expected = subprocess.run(command, cwd=tmp_path, capture_output=True).returncode, executed()
+    if len(set(expected[1])) < len(expected[1]):
+        expected = 4, []  # pytest 8 runs a repeated test twice. RedCell refuses it beforehand.
+    try:
+        code = launch(tmp_path, tests).pytest_exit_code
+    except runner.NoCaptureError as exc:
+        code = exc.code
+    assert (code, executed()) == expected
 
 
 @pytest.mark.parametrize("edit", ["config.args.clear()", 'config.args[0] = "test_a.py"'])
