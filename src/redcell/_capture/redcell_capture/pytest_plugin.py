@@ -30,15 +30,16 @@ def pytest_configure(config):
     ):
         raise pytest.UsageError("Parallel pytest workers and reruns are unsupported")
     tracker = _Tracker(Path(os.environ["REDCELL_JOB"]))
-    # Host options and configure hooks can add targets on either side of our file list.
-    tests = [b["test"] for b in tracker.job["bindings"]]
-    files = [test.partition("::")[0] for test in tests]
-    width = len(files)
-    starts = [i for i in range(len(config.args) - width + 1) if config.args[i : i + width] == files]
-    if len(starts) != 1:
-        raise pytest.UsageError("Cannot identify the bound test files uniquely in config.args")
-    start = starts[0]
-    config.args[start : start + width] = tests
+    # The command names each bound test by its file and a mark. Hosts can list the same file, so the
+    # mark tells our arguments from theirs wherever a hook has moved them.
+    for binding in tracker.job["bindings"]:
+        mark = f"::redcell-{binding['node']}"
+        marked = [i for i, arg in enumerate(config.args) if str(arg).endswith(mark)]
+        if not marked:
+            raise pytest.UsageError("A bound test is missing from config.args")
+        _, separator, name = binding["test"].partition("::")
+        for i in marked:
+            config.args[i] = str(config.args[i]).removesuffix(mark) + separator + name
     config.stash[_TRACKER] = tracker
     config.pluginmanager.register(tracker)
 

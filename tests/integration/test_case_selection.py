@@ -45,7 +45,7 @@ def test_a_private_parameter_selects_its_case_and_stays_local(tmp_path, monkeypa
     assert seen["node"] == f"{node}[PRIVATE two]" and seen["cleaned"]
     # Host projects rely on their own settings, so those still reach their tests.
     assert seen["own"] == "PRIVATE-setting"
-    assert "test_host.py" in seen["command"]
+    assert "test_host.py::redcell-node-1" in seen["command"]
     files = [p for p in Path(".redcell/runs").rglob("*") if p.is_file()]
     assert manifests() and len(files) > 3
     for data in [json.dumps(seen["command"]).encode(), output.encode()]:
@@ -127,32 +127,56 @@ def test_a_test_path_from_the_hosts_own_options_is_still_reported(tmp_path, monk
     assert sorted(packet.phases) == ["node-1", "node-2"]
 
 
-def test_a_failure_added_by_the_host_is_not_dropped(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "options,edit,target",
+    [
+        ("", 'config.args.append("test_extra.py")', "test_extra.py"),
+        # Once the repeated file is dropped, its name alone no longer tells whose argument is left.
+        ("test_host.py", "config.args[:] = dict.fromkeys(config.args)", "test_host.py"),
+    ],
+)
+def test_a_failure_added_by_the_host_is_not_dropped(tmp_path, monkeypatch, options, edit, target):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTEST_ADDOPTS", options)
     setup_project(tmp_path, "allow")
-    Path("conftest.py").write_text(
-        'def pytest_configure(config):\n    config.args.append("test_extra.py")\n'
-    )
-    Path("test_extra.py").write_text(
-        "from pathlib import Path\n"
-        'def test_extra():\n    Path("ran-extra").touch()\n    assert False\n'
-    )
+    Path("conftest.py").write_text(f"def pytest_configure(config):\n    {edit}\n")
+    with Path(target).open("a") as file:
+        file.write(
+            "\ndef test_extra():\n"
+            '    __import__("pathlib").Path("ran-extra").touch()\n    assert False\n'
+        )
 
     output = invoke("test", code=1)
     assert "pytest=1" in output and Path("ran-extra").exists()
 
 
 @pytest.mark.parametrize(
-    "edit", ["config.args.reverse()", "config.args *= 2", "config.args.clear()"]
+    "edit",
+    [
+        "config.args.reverse()",
+        "config.args *= 2",
+        'config.args.insert(1, "test_a.py")',
+        "config.args[:] = [str(config.rootpath / arg) for arg in config.args]",
+    ],
 )
-def test_an_ambiguous_or_missing_file_sequence_is_refused_before_execution(tmp_path, edit):
+def test_host_hooks_may_rearrange_the_arguments(tmp_path, edit):
     (tmp_path / "conftest.py").write_text(f"def pytest_configure(config):\n    {edit}\n")
     for filename in ("test_a.py", "test_b.py"):
-        (tmp_path / filename).write_text(
-            'from pathlib import Path\ndef test_only():\n    Path("ran-test").touch()\n'
-        )
+        (tmp_path / filename).write_text("def test_only():\n    pass\n")
+
+    packet = launch(tmp_path, ["test_a.py::test_only", "test_b.py"])
+    assert packet.pytest_exit_code == 0 and sorted(packet.phases) == ["node-1", "node-2"]
+    assert not {"unbound_test", "binding_mismatch"} & set(packet.diagnostics)
+
+
+@pytest.mark.parametrize("edit", ["config.args.clear()", 'config.args[0] = "test_a.py"'])
+def test_a_bound_test_removed_by_the_host_is_refused_before_execution(tmp_path, edit):
+    (tmp_path / "conftest.py").write_text(f"def pytest_configure(config):\n    {edit}\n")
+    (tmp_path / "test_a.py").write_text(
+        'from pathlib import Path\ndef test_only():\n    Path("ran-test").touch()\n'
+    )
 
     with pytest.raises(runner.NoCaptureError) as exc:
-        launch(tmp_path, ["test_a.py::test_only", "test_b.py::test_only"])
+        launch(tmp_path, ["test_a.py::test_only"])
     assert exc.value.code == 4
     assert not (tmp_path / "ran-test").exists()

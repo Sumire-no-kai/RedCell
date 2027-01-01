@@ -634,14 +634,15 @@ sandbox. Only run projects you would run with pytest yourself.
   common model keys it finds. Start it from a job that only has the test
   settings.
 - **Process list.** Other users of the machine may be able to read command
-  lines. RedCell's pytest command only names the test files. The exact node IDs
-  are in a temporary file that only your account can read, and RedCell deletes
+  lines. RedCell's pytest command only names the test files, each with a mark
+  such as `tests/test_refund.py::redcell-node-1`. The exact node IDs are in a
+  temporary file that only your account can read, and RedCell deletes
   it after the run. If RedCell itself is killed, delete the unfinished folder
   in `.redcell/runs/`.
-- **Test selection.** When RedCell restores exact node IDs, it keeps extra
-  targets before or after the configured file list. If a host hook changes
-  `config.args` so that this list is missing, reordered or ambiguous, the run
-  exits with 4. Keep the configured files together in their original order.
+- **Test selection.** The marks are replaced by the exact node IDs before
+  pytest collects the tests. Targets that your options or hooks add to
+  `config.args` are kept and run as usual. If a hook removes a marked argument,
+  the run exits with 4.
 - **Test IDs.** pytest still puts the full node ID in `PYTEST_CURRENT_TEST` for
   the test and every process it starts, and your own logs may show it. It is
   also in `.redcell/config.toml`. Keep customer names, tokens and other

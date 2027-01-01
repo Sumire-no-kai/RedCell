@@ -88,8 +88,8 @@ def _launch(project: Path, settings: Settings, job: dict, directory: Path) -> Pa
             "no:cacheprovider",
             "-p",
             "redcell_capture.pytest_plugin",
-            # Name the files only. The job file carries the exact node IDs.
-            *[b.test.partition("::")[0] for b in settings.bindings],
+            # Name each file and a neutral mark. The job file carries the exact node IDs.
+            *[f"{b['test'].partition('::')[0]}::redcell-{b['node']}" for b in job["bindings"]],
         ]
         # Host stdout, pytest tracebacks and captured logging may hold real values.
         with subprocess.Popen(
